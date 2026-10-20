@@ -189,8 +189,12 @@ var I18N = {
     "tabs.quota": "Quota",
     "tabs.settings": "Settings",
 
+    "ov.groupMain": "Overview",
+    "ov.groupConn": "Connection",
+    "ov.groupAdv": "Advanced",
     "ov.adapter": "Adapter",
     "ov.baseUrl": "Base URL",
+    "ov.copyUrl": "Copy base URL",
     "ov.status": "Status",
     "ov.publishedModels": "Published models",
     "ov.apiKeys": "API keys",
@@ -199,6 +203,9 @@ var I18N = {
     "ov.discovered": "Discovered models",
     "ov.managed": "Managed by this UI",
     "ov.persisted": "Persisted to config",
+    "ov.srcLabel": "Config source",
+    "ov.srcUi": "UI overlay (this page)",
+    "ov.srcConfig": "Config file",
     "ov.catalogError": "Catalog error",
     "ov.refreshBtn": "Refresh models",
     "ov.refreshDisabled": "Enable the instance to refresh models",
@@ -207,6 +214,7 @@ var I18N = {
 
     "models.search": "Search models…",
     "models.empty": "No models published.",
+    "models.noMatchTitle": "No matches",
     "models.noMatch": "No model matches “{q}”.",
     "models.copy": "Copy public model ID",
     "models.copied": "Copied",
@@ -227,6 +235,7 @@ var I18N = {
     "keys.removeBtn": "Remove",
     "keys.replaceTitle": "Replace all keys",
     "keys.replaceSub": "Replaces the entire key set — existing keys not pasted here are dropped. One per line.",
+    "keys.replaceUnmanaged": "This instance is config-owned — replacing writes a UI-managed override.",
     "keys.replaceBtn": "Replace keys",
     "keys.replaceConfirmTitle": "Replace all keys?",
     "keys.replaceConfirm": "All existing keys for “{id}” will be replaced by the entries you provided.",
@@ -236,6 +245,10 @@ var I18N = {
 
     "quota.title": "Upstream quota",
     "quota.snapshot": "Latest snapshot",
+    "quota.refresh": "Refresh quota",
+    "quota.refreshed": "Quota refreshed.",
+    "quota.retry": "Retry",
+    "quota.fetchFail": "Couldn't load quota",
     "quota.unsupported": "Quota information is not supported by this provider.",
     "quota.error": "Could not read quota",
     "quota.noKeys": "No quota data available.",
@@ -313,7 +326,7 @@ var I18N = {
 
     "sum.providers": "Nhà cung cấp",
     "sum.active": "Đang hoạt động",
-    "sum.models": "Models đã publish",
+    "sum.models": "Model đã công bố",
     "sum.keys": "Khóa API",
 
     "banner.title": "Cần chú ý",
@@ -323,13 +336,13 @@ var I18N = {
     "filter.active": "Hoạt động",
     "filter.disabled": "Đã tắt",
 
-    "card.lastSync": "Đồng bộ {t}",
+    "card.lastSync": "Đồng bộ lần cuối {t}",
     "card.manage": "Quản lý",
     "card.viewModels": "Xem models",
     "card.menu": "Thao tác",
     "card.enable": "Bật",
     "card.disable": "Tắt",
-    "card.refreshModels": "Làm mới models",
+    "card.refreshModels": "Làm mới model",
     "card.delete": "Xóa",
 
     "status.active": "Hoạt động",
@@ -338,7 +351,7 @@ var I18N = {
     "status.unknown": "Không rõ",
 
     "empty.none.title": "Chưa có nhà cung cấp nào",
-    "empty.none.sub": "Kết nối một nhà cung cấp upstream để publish models qua server này.",
+    "empty.none.sub": "Kết nối một nhà cung cấp upstream để công bố model qua server này.",
     "empty.none.cta": "Thêm nhà cung cấp đầu tiên",
     "empty.search.title": "Không có kết quả",
     "empty.search.sub": "Không có nhà cung cấp nào khớp “{q}”.",
@@ -352,7 +365,7 @@ var I18N = {
     "time.dayAgo": "{n} ngày trước",
 
     "adapter.ollamacloud.name": "Ollama Cloud",
-    "adapter.ollamacloud.desc": "Models Ollama hosted — ollama.com, xác thực bằng API key.",
+    "adapter.ollamacloud.desc": "Model Ollama hosted — ollama.com, xác thực bằng API key.",
     "adapter.openai-compat.name": "OpenAI Compatible",
     "adapter.openai-compat.desc": "Endpoint tương thích OpenAI bất kỳ (base URL + key).",
     "adapter.generic.desc": "Adapter nhà cung cấp “{id}”.",
@@ -369,9 +382,9 @@ var I18N = {
     "add.removeKey": "Xóa dòng",
     "add.advanced": "Cài đặt nâng cao",
     "add.refreshInterval": "Chu kỳ làm mới",
-    "add.includeModels": "Models cho phép (include)",
-    "add.includeHint": "Phân tách bằng dấu phẩy. Để trống = publish mọi model phát hiện được.",
-    "add.excludeModels": "Models loại trừ (exclude)",
+    "add.includeModels": "Model cho phép (include)",
+    "add.includeHint": "Phân tách bằng dấu phẩy. Để trống = công bố mọi model phát hiện được.",
+    "add.excludeModels": "Model loại trừ (exclude)",
     "add.customBase": "Base URL tùy chỉnh (ghi đè)",
     "add.private": "Cho phép upstream nội bộ (http / IP private)",
     "add.privateWarn": "Làm giảm bảo vệ SSRF — chỉ bật trong mạng tin cậy. Server vẫn kiểm tra địa chỉ.",
@@ -397,30 +410,38 @@ var I18N = {
     "tabs.quota": "Hạn mức",
     "tabs.settings": "Cài đặt",
 
+    "ov.groupMain": "Thông tin chính",
+    "ov.groupConn": "Kết nối",
+    "ov.groupAdv": "Nâng cao",
     "ov.adapter": "Adapter",
     "ov.baseUrl": "Base URL",
+    "ov.copyUrl": "Sao chép Base URL",
     "ov.status": "Trạng thái",
-    "ov.publishedModels": "Models đã publish",
+    "ov.publishedModels": "Model đã công bố",
     "ov.apiKeys": "Khóa API",
     "ov.lastRefresh": "Làm mới lần cuối",
     "ov.refreshInterval": "Chu kỳ làm mới",
-    "ov.discovered": "Models phát hiện được",
+    "ov.discovered": "Model đã phát hiện",
     "ov.managed": "Quản lý bởi UI này",
     "ov.persisted": "Đã ghi vào config",
+    "ov.srcLabel": "Nguồn cấu hình",
+    "ov.srcUi": "UI overlay (trang này)",
+    "ov.srcConfig": "File cấu hình",
     "ov.catalogError": "Lỗi catalog",
-    "ov.refreshBtn": "Làm mới models",
-    "ov.refreshDisabled": "Bật instance để làm mới models",
+    "ov.refreshBtn": "Làm mới model",
+    "ov.refreshDisabled": "Bật instance để làm mới model",
     "ov.lastRefreshed": "Làm mới lần cuối {t}",
     "ov.refreshDone": "Đã yêu cầu làm mới — catalog cập nhật nền.",
 
     "models.search": "Tìm model…",
-    "models.empty": "Chưa có model nào được publish.",
+    "models.empty": "Chưa có model nào được công bố.",
+    "models.noMatchTitle": "Không có kết quả",
     "models.noMatch": "Không có model khớp “{q}”.",
     "models.copy": "Sao chép public model ID",
     "models.copied": "Đã chép",
     "models.include": "Chỉ gồm",
     "models.exclude": "Loại trừ",
-    "models.disabled": "Instance đang tắt — models đã bị rút.",
+    "models.disabled": "Instance đang tắt — model đã bị rút.",
 
     "keys.add": "Thêm khóa",
     "keys.addPlaceholder": "sk-…",
@@ -435,6 +456,7 @@ var I18N = {
     "keys.removeBtn": "Xóa",
     "keys.replaceTitle": "Thay toàn bộ khóa",
     "keys.replaceSub": "Thay thế toàn bộ tập khóa — các khóa hiện có không được dán lại sẽ bị mất. Mỗi dòng một khóa.",
+    "keys.replaceUnmanaged": "Instance này thuộc config — thay khóa sẽ tạo override do UI quản lý.",
     "keys.replaceBtn": "Thay khóa",
     "keys.replaceConfirmTitle": "Thay toàn bộ khóa?",
     "keys.replaceConfirm": "Toàn bộ khóa hiện có của “{id}” sẽ bị thay bằng các khóa bạn đã nhập.",
@@ -444,6 +466,10 @@ var I18N = {
 
     "quota.title": "Hạn mức upstream",
     "quota.snapshot": "Snapshot gần nhất",
+    "quota.refresh": "Làm mới hạn mức",
+    "quota.refreshed": "Đã làm mới hạn mức.",
+    "quota.retry": "Thử lại",
+    "quota.fetchFail": "Không tải được hạn mức",
     "quota.unsupported": "Nhà cung cấp này không hỗ trợ thông tin hạn mức.",
     "quota.error": "Không đọc được hạn mức",
     "quota.noKeys": "Không có dữ liệu hạn mức.",
@@ -453,8 +479,8 @@ var I18N = {
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Chu kỳ làm mới",
-    "set.include": "Models cho phép (include)",
-    "set.exclude": "Models loại trừ (exclude)",
+    "set.include": "Model cho phép (include)",
+    "set.exclude": "Model loại trừ (exclude)",
     "set.private": "Cho phép upstream nội bộ",
     "set.privateWarn": "Làm giảm bảo vệ SSRF — chỉ bật trong mạng tin cậy. Server vẫn kiểm tra địa chỉ.",
     "set.save": "Lưu thay đổi",
@@ -594,8 +620,8 @@ function adapterIcon(id) {
   return "box";
 }
 
-// Issue items from /status are objects {field, message} while mint_issues
-// are plain strings — never let "[object Object]" reach the DOM.
+// Issue items from /status are objects {field, message, level?} while
+// mint_issues are plain strings — never let "[object Object]" reach the DOM.
 function issueText(i) {
   if (typeof i === "string") return i;
   if (i && typeof i === "object") {
@@ -605,6 +631,47 @@ function issueText(i) {
     try { return JSON.stringify(i); } catch (e) { return String(i); }
   }
   return String(i);
+}
+// Just the message text — for quiet per-instance info notes where the
+// "instances.<id>." field prefix is redundant chrome.
+function issueMsg(i) {
+  if (i && typeof i === "object" && typeof i.message === "string" && i.message)
+    return i.message;
+  return issueText(i);
+}
+function issueLevel(i) {
+  return (i && typeof i === "object" && i.level === "info") ? "info" : "warn";
+}
+// "instances.<id>." prefix routes an info issue to one instance card; the
+// remainder (after the id) is ignored for display.
+function issueInstId(i) {
+  if (!i || typeof i !== "object" || typeof i.field !== "string") return null;
+  var m = /^instances\.([^.]+)\./.exec(i.field);
+  return m ? m[1] : null;
+}
+
+/* ---------- host chrome offset (framed inside CPAMC) ---------- */
+
+var chromeTop = 0;
+// The parent CPAMC renders our iframe at y:0 BEHIND its fixed
+// header.main-header — measure it and push every top-anchored layer down
+// via --chrome-top. Standalone or cross-origin → 0.
+function initChromeOffset() {
+  var h = 0;
+  try {
+    if (window.parent && window.parent !== window && window.parent.document) {
+      var hd = window.parent.document.querySelector("header.main-header") ||
+        window.parent.document.querySelector("header");
+      if (hd) {
+        var r = hd.getBoundingClientRect();
+        h = Math.round((r && r.height) || hd.offsetHeight || 0);
+      }
+    }
+  } catch (e) { h = 0; }
+  if (h < 0 || !isFinite(h)) h = 0;
+  chromeTop = h;
+  document.documentElement.style.setProperty("--chrome-top", h + "px");
+  document.documentElement.classList.toggle("framed", h > 0);
 }
 
 /* ---------- app state ---------- */
@@ -626,7 +693,13 @@ var detail = {
   modelsLoaded: false,
   modelsLoading: false,
   settingsDirty: false,
-  refreshBusy: false
+  refreshBusy: false,
+  quotaBusy: false,      // forced quota refresh in flight
+  quotaTried: false,     // first-open fetch attempted for this instance
+  quotaFetchedAt: null,  // Date.now() of the last client-side refresh
+  quotaError: null,      // last fetch-level failure (distinct from per-key entry.error)
+  keysAddBusy: false,    // add-key submit in flight — guard re-renders
+  keysDraft: ""          // in-flight add-key input value, survives re-renders
 };
 var statusPollTimer = null;
 var menuEl = null, menuAnchor = null;
@@ -984,9 +1057,11 @@ function syncDetailAfterLoad() {
   detail.inst = inst;
   renderDetailHeader();
   // Avoid clobbering in-progress edits: don't rebuild the active panel
-  // while the user is typing in it or the settings form is dirty.
+  // while the user is typing in it, settings are dirty, or an add-key
+  // submit is in flight (its input must survive the re-render).
   var p = $(panelId(detail.tab));
   var busy = (detail.tab === "settings" && detail.settingsDirty) ||
+    (detail.tab === "keys" && detail.keysAddBusy) ||
     (p && p.contains(document.activeElement) &&
      document.activeElement !== document.body);
   if (!busy) renderDetailTab();
@@ -1031,21 +1106,76 @@ function renderSummary() {
 
 /* ---------- banner ---------- */
 
+// Split /status issues: level:"info" items describe expected behavior and
+// must NOT shout in the attention banner — they surface as quiet per-instance
+// notes (see renderOverview) or, when not tied to an instance, one subdued
+// line under the banner. Missing/unknown level = warn (pre-change behavior).
+function splitIssues(st) {
+  var out = { warn: [], infos: [], byInst: {} };
+  ((st && st.issues) || []).forEach(function(i) {
+    if (issueLevel(i) === "info") {
+      var id = issueInstId(i);
+      if (id) (out.byInst[id] = out.byInst[id] || []).push(i);
+      else out.infos.push(i);
+    } else out.warn.push(i);
+  });
+  return out;
+}
+function infoNotesFor(id) {
+  var st = app.status; if (!st) return [];
+  return splitIssues(st).byInst[id] || [];
+}
+
 function renderBanner() {
   var slot = $("bannerSlot"); clear(slot);
   var st = app.status; if (!st) return;
   var items = [];
   if (st.config_error) items.push(String(st.config_error));
-  (st.issues || []).forEach(function(i) { items.push(issueText(i)); });
+  var split = splitIssues(st);
+  split.warn.forEach(function(i) { items.push(issueText(i)); });
   (st.mint_issues || []).forEach(function(i) { items.push(issueText(i)); });
-  if (!items.length) return;
-  var b = el("div", "banner"); b.setAttribute("role", "status");
-  var ic = el("span"); ic.innerHTML = ICONS.warn;
-  var body = el("div");
-  body.appendChild(el("strong", null, t("banner.title") + " — "));
-  body.appendChild(document.createTextNode(items.join("; ")));
-  b.appendChild(ic); b.appendChild(body);
-  slot.appendChild(b);
+  if (items.length) {
+    var b = el("div", "banner"); b.setAttribute("role", "status");
+    var ic = el("span"); ic.innerHTML = ICONS.warn;
+    var body = el("div");
+    body.appendChild(el("strong", null, t("banner.title") + " — "));
+    body.appendChild(document.createTextNode(items.join("; ")));
+    b.appendChild(ic); b.appendChild(body);
+    slot.appendChild(b);
+  }
+  // Info items without an instance target still deserve a whisper.
+  split.infos.forEach(function(i) {
+    var note = el("div", "banner-note");
+    var ic2 = el("span"); ic2.innerHTML = ICONS.info;
+    note.appendChild(ic2);
+    note.appendChild(document.createTextNode(issueMsg(i)));
+    slot.appendChild(note);
+  });
+}
+
+// Merge a fresh instance view (POST .../quota, POST .../refresh, PUT, etc.)
+// into app.status + detail.inst. Accepts either the bare instance object or
+// a {instances:[...]} payload; returns true when a view was applied.
+function mergeInstanceView(view) {
+  if (!view || typeof view !== "object") return false;
+  var inst = null;
+  if (view.id) inst = view;
+  else if (view.instance && view.instance.id) inst = view.instance;
+  else if (view.instances) {
+    for (var i = 0; i < view.instances.length; i++) {
+      if (view.instances[i].id === detail.id) { inst = view.instances[i]; break; }
+    }
+  }
+  if (!inst || !inst.id) return false;
+  var list = (app.status && app.status.instances) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === inst.id) { list[i] = inst; break; }
+  }
+  if (detail.open && detail.id === inst.id) {
+    detail.inst = inst;
+    renderDetailHeader();
+  }
+  return true;
 }
 
 /* ---------- chips / search ---------- */
@@ -1240,6 +1370,8 @@ function openMenu(anchor, inst) {
   if (x < 8) x = 8;
   var y = r.bottom + 6;
   if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  // never slide under the host chrome when framed
+  if (y < chromeTop + 6) y = chromeTop + 6;
   m.style.left = x + "px"; m.style.top = y + "px";
   menuEl = m; menuAnchor = anchor;
   anchor.setAttribute("aria-expanded", "true");
@@ -1556,6 +1688,9 @@ function openDetail(id, tab) {
   detail.tab = TABS.indexOf(tab) >= 0 ? tab : "overview";
   detail.modelsData = null; detail.modelsLoaded = false; detail.modelsLoading = false;
   detail.settingsDirty = false; detail.refreshBusy = false;
+  detail.quotaBusy = false; detail.quotaTried = false; detail.quotaFetchedAt = null;
+  detail.quotaError = null;
+  detail.keysAddBusy = false; detail.keysDraft = "";
   modelQuery = "";
   renderDetailHeader();
   renderTabs();
@@ -1633,8 +1768,14 @@ function selectTab(name, focusTab) {
     p.classList.toggle("hidden", n !== name);
     p.setAttribute("aria-labelledby", "tab-" + n);
   });
-  renderDetailTab();
+  // Each tab starts at the top of the single scroll container.
+  var body = $("drawerBody");
+  if (body) body.scrollTop = 0;
+  // Kick lazy loads BEFORE the first paint so the quota tab shows the
+  // skeleton on first open instead of flashing the unsupported state.
   if (name === "models") ensureModels();
+  if (name === "quota") ensureQuota();
+  renderDetailTab();
 }
 
 function renderDetailTab() {
@@ -1654,57 +1795,58 @@ function renderDetail() {
 
 /* ---- overview ---- */
 
-function renderOverview(inst, p) {
-  clear(p);
-  var cat = inst.catalog || {};
+function defRows(rows) {
   var defs = el("div", "defs");
-  var rows = [
-    { label: t("ov.adapter"), value: adapterLabel(inst.adapter) },
-    { label: t("ov.baseUrl"), value: inst.base_url || "—", mono: true },
-    { label: t("ov.status"), kind: "status" },
-    { label: t("ov.publishedModels"), value: String((inst.models || []).length) },
-    { label: t("ov.apiKeys"), value: String((inst.keys || []).length) },
-    { label: t("ov.refreshInterval"), value: cat.refresh_interval || "—" },
-    { label: t("ov.discovered"), value: cat.discovered_count != null ? String(cat.discovered_count) : "—" },
-    { label: t("ov.lastRefresh"), value: relTime(cat.fetched_at) },
-    { label: t("ov.managed"), value: inst.managed ? t("common.yes") : t("common.none") },
-    { label: t("ov.persisted"), value: inst.persisted === false ? t("common.none") : t("common.yes") }
-  ];
   rows.forEach(function(r) {
     var row = el("div", "def-row");
     row.appendChild(el("span", "dt", r.label));
     var dd = el("span", "dd" + (r.mono ? " mono" : ""));
     if (r.kind === "status") {
-      var st = statusOf(inst);
+      var st = statusOf(r.inst);
       var sb = el("span", "status-badge");
       sb.appendChild(el("span", "dot " + st.cls));
       sb.appendChild(document.createTextNode(st.label));
       dd.appendChild(sb);
+    } else if (r.kind === "copyable") {
+      var wrap = el("span", "dd-copy");
+      wrap.appendChild(el("span", null, r.value));
+      var cp = document.createElement("button");
+      cp.className = "cp"; cp.type = "button";
+      cp.innerHTML = ICONS.copy;
+      cp.setAttribute("aria-label", t("ov.copyUrl"));
+      cp.setAttribute("title", t("ov.copyUrl"));
+      cp.addEventListener("click", function() {
+        copyText(r.value, function() {
+          cp.innerHTML = ICONS.check; cp.classList.add("copied");
+          announce(t("models.copied"));
+          setTimeout(function() { cp.innerHTML = ICONS.copy; cp.classList.remove("copied"); }, 1500);
+        });
+      });
+      wrap.appendChild(cp);
+      dd.appendChild(wrap);
     } else dd.textContent = r.value;
     row.appendChild(dd);
     defs.appendChild(row);
   });
-  if (cat.error) {
-    var row = el("div", "def-row");
-    row.appendChild(el("span", "dt", t("ov.catalogError")));
-    var dd = el("span", "dd"); dd.style.color = "var(--danger-text)";
-    dd.textContent = String(cat.error);
-    row.appendChild(dd); defs.appendChild(row);
-  }
-  p.appendChild(defs);
+  return defs;
+}
 
-  if (inst.issues && inst.issues.length) {
-    inst.issues.forEach(function(i) {
-      var row = el("p", "warn");
-      var ic = el("span"); ic.innerHTML = ICONS.warn;
-      row.appendChild(ic); row.appendChild(document.createTextNode(issueText(i)));
-      p.appendChild(row);
-    });
-  }
+function renderOverview(inst, p) {
+  clear(p);
+  var cat = inst.catalog || {};
 
+  // --- Group 1: main info (status, counts, last sync + inline refresh) ---
+  var g1 = el("section", "ovgroup");
+  g1.appendChild(el("h3", "sec-label", t("ov.groupMain")));
+  g1.appendChild(defRows([
+    { label: t("ov.status"), kind: "status", inst: inst },
+    { label: t("ov.publishedModels"), value: String((inst.models || []).length) },
+    { label: t("ov.apiKeys"), value: String((inst.keys || []).length) },
+    { label: t("ov.lastRefresh"), value: relTime(cat.fetched_at) }
+  ]));
   var actions = el("div", "line-actions");
   var rb = document.createElement("button");
-  rb.className = "btn ghost"; rb.type = "button";
+  rb.className = "btn ghost sm"; rb.type = "button";
   rb.innerHTML = (detail.refreshBusy ? '<span class="spinner"></span> ' : '') + esc(t("ov.refreshBtn"));
   rb.disabled = detail.refreshBusy || !!inst.disabled;
   if (inst.disabled) rb.title = t("ov.refreshDisabled");
@@ -1712,7 +1854,57 @@ function renderOverview(inst, p) {
   var lr = el("span", "hint", t("ov.lastRefreshed", { t: relTime(cat.fetched_at) }));
   lr.style.alignSelf = "center";
   actions.appendChild(rb); actions.appendChild(lr);
-  p.appendChild(actions);
+  g1.appendChild(actions);
+  p.appendChild(g1);
+
+  // --- Group 2: connection ---
+  var g2 = el("section", "ovgroup");
+  g2.appendChild(el("h3", "sec-label", t("ov.groupConn")));
+  g2.appendChild(defRows([
+    { label: t("ov.adapter"), value: adapterLabel(inst.adapter) },
+    { label: t("ov.baseUrl"), value: inst.base_url || "—", mono: true, kind: inst.base_url ? "copyable" : undefined },
+    { label: t("ov.refreshInterval"), value: cat.refresh_interval || "—" },
+    { label: t("ov.discovered"), value: cat.discovered_count != null ? String(cat.discovered_count) : "—" }
+  ]));
+  p.appendChild(g2);
+
+  // --- Group 3: advanced (collapsed diagnostics) ---
+  var adv = el("details", "adv ovadv");
+  var sum = el("summary", "adv-sum");
+  var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
+  sum.appendChild(chev);
+  sum.appendChild(el("span", null, t("ov.groupAdv")));
+  adv.appendChild(sum);
+  var advBody = el("div", "adv-body");
+  advBody.appendChild(defRows([
+    { label: t("ov.managed"), value: inst.managed ? t("common.yes") : t("common.none") },
+    { label: t("ov.persisted"), value: inst.persisted === false ? t("common.none") : t("common.yes") },
+    { label: t("ov.srcLabel"), value: inst.managed ? t("ov.srcUi") : t("ov.srcConfig") }
+  ]));
+  if (cat.error) {
+    var errRow = el("div", "def-row");
+    errRow.appendChild(el("span", "dt", t("ov.catalogError")));
+    var edd = el("span", "dd"); edd.style.color = "var(--danger-text)";
+    edd.textContent = String(cat.error);
+    errRow.appendChild(edd);
+    advBody.lastChild.appendChild(errRow);
+  }
+  // Per-instance "info" issues (expected-behavior notices from /status)
+  // live here quietly — never in the attention banner.
+  var infos = infoNotesFor(inst.id);
+  if (infos.length) {
+    var nbox = el("div");
+    infos.forEach(function(i) {
+      var note = el("div", "info-note");
+      var nic = el("span"); nic.innerHTML = ICONS.info;
+      note.appendChild(nic);
+      note.appendChild(document.createTextNode(issueMsg(i)));
+      nbox.appendChild(note);
+    });
+    advBody.appendChild(nbox);
+  }
+  adv.appendChild(advBody);
+  p.appendChild(adv);
 }
 
 function doRefreshModels(inst) {
@@ -1782,8 +1974,10 @@ function renderModels(inst, p) {
     p.appendChild(chips);
   }
   var searchWrap = el("div", "model-search");
+  var sic = el("span", "search-ic"); sic.setAttribute("aria-hidden", "true");
+  sic.innerHTML = ICONS.search;
   var inp = document.createElement("input");
-  inp.className = "input"; inp.type = "search";
+  inp.className = "input search-input"; inp.type = "search";
   inp.placeholder = t("models.search");
   inp.value = modelQuery;
   inp.setAttribute("aria-label", t("models.search"));
@@ -1794,6 +1988,7 @@ function renderModels(inst, p) {
       renderModelRows(inst, p);
     }, 200);
   });
+  searchWrap.appendChild(sic);
   searchWrap.appendChild(inp);
   p.appendChild(searchWrap);
   var rowsBox = el("div", "model-rows");
@@ -1837,6 +2032,7 @@ function renderModelRows(inst, p) {
         copy.innerHTML = ICONS.check;
         copy.classList.add("copied");
         announce(t("models.copied") + ": " + pub);
+        toast(t("models.copied") + ": " + pub, "ok");
         setTimeout(function() {
           copy.innerHTML = ICONS.copy; copy.classList.remove("copied");
         }, 1500);
@@ -1846,8 +2042,18 @@ function renderModelRows(inst, p) {
     rowsBox.appendChild(row);
   });
   if (!shown) {
-    rowsBox.appendChild(el("p", "muted",
-      models.length ? t("models.noMatch", { q: modelQuery.trim() }) : t("models.empty")));
+    if (models.length) {
+      rowsBox.appendChild(emptyState("search", t("models.noMatchTitle"),
+        t("models.noMatch", { q: modelQuery.trim() }),
+        t("empty.search.clear"), function() {
+          modelQuery = "";
+          var si = p.querySelector(".model-search input");
+          if (si) si.value = "";
+          renderModelRows(inst, p);
+        }));
+    } else {
+      rowsBox.appendChild(el("p", "muted", t("models.empty")));
+    }
   }
 }
 function fmtNum(n) {
@@ -1880,14 +2086,18 @@ function renderKeys(inst, p) {
   hint.id = "keys-lastkey-hint";
   p.appendChild(hint);
   var keys = inst.keys || [];
-  if (!keys.length) p.appendChild(el("p", "muted", t("keys.empty")));
+  var listBox = el("div", "key-list");
+  if (!keys.length) listBox.appendChild(el("p", "muted", t("keys.empty")));
   keys.forEach(function(k) {
     var row = el("div", "key-row");
     var ic = el("span", "key-ic"); ic.innerHTML = ICONS.key;
     var main = el("div", "key-main");
+    // masked label is the primary text; auth_file stays a small mono
+    // secondary line — it's internal bookkeeping, not the headline.
     main.appendChild(el("div", "key-label", k.label || ("key " + k.index)));
     if (k.auth_file) main.appendChild(el("div", "key-file", k.auth_file));
     row.appendChild(ic); row.appendChild(main);
+    if (k.status) row.appendChild(el("span", "key-badge", String(k.status)));
     var del = document.createElement("button");
     del.className = "btn icon"; del.type = "button";
     del.innerHTML = ICONS.trash;
@@ -1939,15 +2149,20 @@ function renderKeys(inst, p) {
       });
     });
     row.appendChild(del);
-    p.appendChild(row);
+    listBox.appendChild(row);
   });
+  p.appendChild(listBox);
 
+  // Add-key: masked input + busy submit. detail.keysAddBusy both locks the
+  // button and tells syncDetailAfterLoad not to wipe this draft mid-flight.
   var addRow = el("div", "key-add");
   var inp = document.createElement("input");
   inp.className = "input mono-input"; inp.type = "password";
   inp.autocomplete = "off"; inp.spellcheck = false;
   inp.placeholder = t("keys.addPlaceholder");
   inp.name = "key";
+  if (detail.keysDraft) inp.value = detail.keysDraft;
+  inp.addEventListener("input", function() { detail.keysDraft = inp.value; });
   inp.setAttribute("aria-label", t("keys.add"));
   var eye = document.createElement("button");
   eye.className = "btn icon"; eye.type = "button"; eye.innerHTML = ICONS.eye;
@@ -1956,37 +2171,62 @@ function renderKeys(inst, p) {
   eye.addEventListener("click", function() {
     vis = !vis; inp.type = vis ? "text" : "password";
     eye.innerHTML = vis ? ICONS.eyeOff : ICONS.eye;
+    eye.setAttribute("aria-label", vis ? t("add.hideKey") : t("add.showKey"));
   });
   var addBtn = document.createElement("button");
   addBtn.className = "btn primary sm"; addBtn.type = "button";
   addBtn.textContent = t("keys.addBtn");
   function doAdd() {
+    if (detail.keysAddBusy) return; // double-Enter/double-click must not re-POST
     var v = inp.value.trim();
     if (!v) { inp.focus(); return; }
+    detail.keysAddBusy = true;
     addBtn.disabled = true;
+    addBtn.innerHTML = '<span class="spinner"></span>';
     api("/instances/keys?id=" + encodeURIComponent(inst.id),
       { method: "POST", body: JSON.stringify({ keys: [v] }) })
       .then(function() {
-        inp.value = ""; toast(t("keys.added"), "ok");
+        detail.keysDraft = "";
+        toast(t("keys.added"), "ok");
         return load().catch(function(){});
       })
       .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); })
-      .then(function() { addBtn.disabled = false; });
+      .then(function() {
+        detail.keysAddBusy = false;
+        if (detail.open && detail.tab === "keys")
+          renderKeys(detail.inst, $(panelId("keys")));
+      });
   }
   addBtn.addEventListener("click", doAdd);
   inp.addEventListener("keydown", function(e) { if (e.key === "Enter") doAdd(); });
   addRow.appendChild(inp); addRow.appendChild(eye); addRow.appendChild(addBtn);
   p.appendChild(addRow);
 
-  var adv = el("div", "adv-block");
-  adv.appendChild(el("div", "adv-title", t("keys.replaceTitle")));
-  adv.appendChild(el("div", "adv-sub", t("keys.replaceSub")));
+  // Replace-all is destructive → collapsed danger zone at the bottom,
+  // same visual language as the settings danger zone.
+  var dz = el("details", "danger-zone keys-dz");
+  var sum = el("summary", "adv-sum");
+  var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
+  sum.appendChild(chev);
+  sum.appendChild(el("span", "dz-title", t("keys.replaceTitle")));
+  dz.appendChild(sum);
+  var dzBody = el("div", "adv-body");
+  dzBody.appendChild(el("div", "dz-sub", t("keys.replaceSub")));
+  if (!inst.managed) {
+    // API still allows it, but the result is a UI-managed override —
+    // say so plainly inside the danger zone.
+    var warnLine = el("p", "warn");
+    var wic = el("span"); wic.innerHTML = ICONS.warn;
+    warnLine.appendChild(wic);
+    warnLine.appendChild(document.createTextNode(t("keys.replaceUnmanaged")));
+    dzBody.appendChild(warnLine);
+  }
   var ta = document.createElement("textarea");
   ta.className = "input mono-input"; ta.rows = 4;
   ta.setAttribute("aria-label", t("keys.replaceTitle"));
   ta.placeholder = t("keys.addPlaceholder");
   ta.style.resize = "vertical";
-  adv.appendChild(ta);
+  dzBody.appendChild(ta);
   var rb = document.createElement("button");
   rb.className = "btn danger sm mtb"; rb.type = "button";
   rb.textContent = t("keys.replaceBtn");
@@ -2008,23 +2248,113 @@ function renderKeys(inst, p) {
       }
     });
   });
-  adv.appendChild(rb);
-  p.appendChild(adv);
+  dzBody.appendChild(rb);
+  dz.appendChild(dzBody);
+  p.appendChild(dz);
 }
 
 /* ---- quota ---- */
 
+// First-open forced refresh: POST /instances/quota returns a fresh instance
+// view. The endpoint lands in parallel — a 404 degrades to GET /instances.
+function ensureQuota() {
+  if (detail.quotaTried || detail.quotaBusy) return;
+  detail.quotaTried = true;
+  doQuotaRefresh(true);
+}
+function doQuotaRefresh(silentFirst) {
+  if (!detail.inst || detail.quotaBusy) return;
+  var inst = detail.inst;
+  var instId = inst.id; // the drawer may close or switch instance mid-flight
+  detail.quotaBusy = true;
+  detail.quotaError = null;
+  if (detail.tab === "quota") renderQuota(inst, $(panelId("quota")));
+  var stillCurrent = function() {
+    return detail.open && detail.id === instId;
+  };
+  api("/instances/quota?id=" + encodeURIComponent(instId), { method: "POST", body: "{}" })
+    .then(function(view) {
+      detail.quotaBusy = false;
+      detail.quotaFetchedAt = Date.now();
+      detail.quotaError = null;
+      if (!stillCurrent()) return; // stale view — don't touch shared/detail state
+      var merged = mergeInstanceView(view);
+      if (!merged) load().catch(function(){}); // unexpected shape → full reload
+      else renderQuotaPanel();
+      if (!silentFirst) toast(t("quota.refreshed"), "ok");
+    })
+    .catch(function(e) {
+      if (e && e.httpStatus === 404) {
+        // endpoint not landed yet — degrade to a plain re-fetch
+        api("/instances").then(function(list) {
+          detail.quotaBusy = false;
+          detail.quotaFetchedAt = Date.now();
+          if (!stillCurrent()) return; // don't merge into a closed/switched drawer
+          mergeInstanceView(list);
+          renderQuotaPanel();
+          if (!silentFirst) toast(t("quota.refreshed"), "ok");
+        }).catch(function(e2) { quotaFail(e2, instId); });
+      } else quotaFail(e, instId);
+    });
+}
+function quotaFail(e, instId) {
+  detail.quotaBusy = false;
+  // Only surface the error state while this instance's drawer still owns it.
+  if (detail.open && detail.id === instId) {
+    detail.quotaError = isAuthErr(e) ? null : (e && e.message ? String(e.message) : t("quota.fetchFail"));
+    renderQuotaPanel();
+  }
+  if (!isAuthErr(e)) toast(e.message, "err");
+}
+function renderQuotaPanel() {
+  if (detail.open && detail.tab === "quota" && detail.inst)
+    renderQuota(detail.inst, $(panelId("quota")));
+}
+
 function renderQuota(inst, p) {
   clear(p);
   var q = inst.quota;
-  if (!q || typeof q !== "object" || !Object.keys(q).length) {
-    var box = emptyState("gauge", t("quota.title"), t("quota.unsupported"), null, null);
-    p.appendChild(box);
+  var has = q && typeof q === "object" && Object.keys(q).length;
+
+  // Top bar: refresh action (right) — snapshot note shows the last
+  // client-side refresh time; no invented server timestamps.
+  var top = el("div", "quota-top");
+  var note = el("p", "qnote");
+  if (detail.quotaFetchedAt) {
+    note.appendChild(document.createTextNode(t("quota.snapshot") + " · "));
+    var tt = el("span", "mono", relTime(new Date(detail.quotaFetchedAt).toISOString()));
+    note.appendChild(tt);
+  } else {
+    note.textContent = t("quota.snapshot");
+  }
+  top.appendChild(note);
+  var qrefresh = document.createElement("button");
+  qrefresh.className = "btn ghost sm"; qrefresh.type = "button";
+  qrefresh.innerHTML = (detail.quotaBusy ? '<span class="spinner"></span> ' : '') + esc(t("quota.refresh"));
+  qrefresh.disabled = detail.quotaBusy;
+  qrefresh.addEventListener("click", function() { doQuotaRefresh(false); });
+  top.appendChild(qrefresh);
+  p.appendChild(top);
+
+  if (detail.quotaBusy && !has) {
+    var sk = el("div", "qcard");
+    sk.innerHTML = '<span class="skel" style="width:50%;height:14px;display:block"></span>' +
+      '<span class="skel" style="width:80%;height:10px;display:block;margin-top:10px"></span>' +
+      '<span class="skel" style="width:65%;height:10px;display:block;margin-top:8px"></span>';
+    p.appendChild(sk);
     return;
   }
-  var note = el("p", "qnote", t("quota.snapshot"));
-  note.style.marginBottom = "10px";
-  p.appendChild(note);
+  if (!has) {
+    if (detail.quotaError) {
+      // Fetch-level failure (endpoint error, network) is not the same as the
+      // provider having no quota surface — show a real error + retry.
+      p.appendChild(emptyState("warn", t("quota.fetchFail"), detail.quotaError,
+        t("quota.retry"), function() { doQuotaRefresh(false); }));
+    } else {
+      p.appendChild(emptyState("gauge", t("quota.title"), t("quota.unsupported"), null, null));
+    }
+    return;
+  }
   var any = false;
   Object.keys(q).forEach(function(masked) {
     var entry = q[masked] || {};
@@ -2035,10 +2365,15 @@ function renderQuota(inst, p) {
     head.appendChild(el("span", "qkey", masked));
     card.appendChild(head);
     if (entry.error) {
-      var e = el("div", "qerror");
-      e.appendChild(el("span", null, t("quota.error") + ": "));
-      e.appendChild(el("span", null, String(entry.error)));
-      card.appendChild(e);
+      var eb = el("div", "qerror-box");
+      eb.appendChild(el("span", "qerror", t("quota.error") + ": " + String(entry.error)));
+      var retry = document.createElement("button");
+      retry.className = "btn ghost sm"; retry.type = "button";
+      retry.textContent = t("quota.retry");
+      retry.disabled = detail.quotaBusy;
+      retry.addEventListener("click", function() { doQuotaRefresh(false); });
+      eb.appendChild(retry);
+      card.appendChild(eb);
     } else {
       var bal = (entry.balance && typeof entry.balance === "object") ? entry.balance : entry;
       renderBalance(card, bal);
@@ -2046,7 +2381,7 @@ function renderQuota(inst, p) {
     }
     p.appendChild(card);
   });
-  if (!any) p.appendChild(el("p", "muted", t("quota.noKeys")));
+  if (!any && !detail.quotaBusy) p.appendChild(el("p", "muted", t("quota.noKeys")));
 }
 
 function renderBalance(card, bal) {
@@ -2341,6 +2676,8 @@ function doConnect() {
   applyI18n();
   initHeader();
   initEvents();
+  initChromeOffset();
+  window.addEventListener("resize", initChromeOffset);
 
   if (mgmtKey()) {
     if (keySrc() === "cpamc") {
