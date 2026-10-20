@@ -1,7 +1,23 @@
 # UPGRADE — provider-hub
 
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
-Hiện tại chỉ có một đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**.
+Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**
+(và rollback ngược lại — đã verify trong `poc/tests/staging.sh` S3/S4).
+
+## v0.1.1 → v0.1.2
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id
+  `provider-hub`, config schema, auth file, overlay, secret ring đều
+  không đổi. Không có validation nào siết thêm so với v0.1.1.
+- **Thay đổi hành vi duy nhất cần lưu ý**: adapter `ollamacloud` giờ
+  lấy danh sách model từ `GET /v1/models` trước (fallback `/api/tags`).
+  Trên Ollama Cloud thật hai nguồn trùng nhau (23 IDs) nên published set
+  không đổi; trên upstream tự host mà hai endpoint trả khác nhau, set
+  publish theo `/v1/models`. Instance `openai-compat` không đổi.
+- Quy trình giống mục dưới: copy `.so` versioned mới vào `plugins.dir`,
+  giữ nguyên `plugins.configs.provider-hub`, restart host, verify
+  `GET /v1/models` + một chat request. Rollback: swap lại `.so` cũ →
+  restart (auth/overlay/secret tương thích hai chiều — đã test S4).
 
 ## v0.1.0 → v0.1.1
 

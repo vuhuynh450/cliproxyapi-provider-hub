@@ -76,6 +76,17 @@ type server struct {
 	// caps holds per-model capability lists for /api/tags (defaults to
 	// ["completion","tools"]); set via /__debug/add_model.
 	caps    map[string][]string
+	// v1Only/tagOnly simulate an upstream whose /v1/models and /api/tags
+	// advertise different sets (the ollamacloud adapter prefers /v1/models
+	// when it serves, falls back to tags when it does not): a model in
+	// v1Only is listed ONLY by /v1/models, a model in tagOnly ONLY by
+	// /api/tags. Set via -v1-models/-tag-models or /__debug/add_model
+	// {"v1_only":true|"tag_only":true}.
+	v1Only  map[string]bool
+	tagOnly map[string]bool
+	// v1Disabled makes /v1/models answer 404 (upstream without the OpenAI
+	// list endpoint -> tags fallback). Toggled via /__debug/v1_models.
+	v1Disabled bool
 	mu      sync.Mutex
 	fired   map[string]bool // key -> 429 already consumed
 	reqs    []debugEntry
@@ -93,13 +104,31 @@ type server struct {
 	openStreams atomic.Int64
 }
 
-// listed returns the advertised model names (sorted for determinism).
+// listed returns the /v1/models-advertised names (sorted for
+// determinism): every servable non-hidden model — v1Only names are in
+// s.models already — minus tagOnly, which stays exclusive to /api/tags.
 func (s *server) listed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]string, 0, len(s.models))
 	for m := range s.models {
-		if !s.hidden[m] {
+		if !s.hidden[m] && !s.tagOnly[m] {
+			out = append(out, m)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// listedTags returns the /api/tags-advertised names: every servable
+// non-hidden model — tagOnly names are in s.models already — minus
+// v1Only, which stays exclusive to /v1/models.
+func (s *server) listedTags() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.models))
+	for m := range s.models {
+		if !s.hidden[m] && !s.v1Only[m] {
 			out = append(out, m)
 		}
 	}
@@ -147,6 +176,13 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	disabled := s.v1Disabled
+	s.mu.Unlock()
+	if disabled {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
 	listed := s.listed()
 	data := make([]map[string]any, 0, len(listed))
 	for _, m := range listed {
@@ -160,9 +196,11 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-// handleTags serves the Ollama-flavoured model list (contract §5).
+// handleTags serves the Ollama-flavoured model list (contract §5). It
+// advertises the wider set: servable non-hidden models plus tagOnly names
+// (v1Only names stay exclusive to /v1/models).
 func (s *server) handleTags(w http.ResponseWriter, r *http.Request) {
-	listed := s.listed()
+	listed := s.listedTags()
 	s.mu.Lock()
 	models := make([]map[string]any, 0, len(listed))
 	for _, m := range listed {
@@ -199,7 +237,13 @@ func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(req.Model)
 	s.mu.Lock()
 	_, known := s.models[name]
+	v1Exclusive := s.v1Only[name]
 	s.mu.Unlock()
+	// A v1-only name is servable but has no /api/tags entry — /api/show
+	// would 404 on a real upstream (tags is the metadata source).
+	if v1Exclusive {
+		known = false
+	}
 	if name == "" || !known {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "model not found: " + name})
 		return
@@ -287,11 +331,15 @@ func (s *server) handleDebugAddKey(w http.ResponseWriter, r *http.Request) {
 // debugModelRequest is the /__debug/{add,remove}_model payload. add_model
 // accepts optional upstream capabilities (defaults to completion+tools so
 // discovery keeps the model chat-capable); hidden models are servable but
-// not advertised.
+// not advertised. v1_only/tag_only add the name to exactly one discovery
+// surface (used to exercise the adapter's /v1-models-primary vs
+// /api-tags-fallback paths); plain entries advertise on both.
 type debugModelRequest struct {
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
 	Hidden       bool     `json:"hidden"`
+	V1Only       bool     `json:"v1_only"`
+	TagOnly      bool     `json:"tag_only"`
 }
 
 func (s *server) handleDebugAddModel(w http.ResponseWriter, r *http.Request) {
@@ -312,13 +360,27 @@ func (s *server) handleDebugAddModel(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.models[name] = true
 	s.hidden[name] = req.Hidden
+	if req.V1Only {
+		s.v1Only[name] = true
+		delete(s.tagOnly, name)
+	} else {
+		delete(s.v1Only, name)
+	}
+	if req.TagOnly {
+		s.tagOnly[name] = true
+		delete(s.v1Only, name)
+	} else {
+		delete(s.tagOnly, name)
+	}
 	if len(req.Capabilities) > 0 {
 		s.caps[name] = req.Capabilities
 	} else {
 		delete(s.caps, name)
 	}
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"added": name, "hidden": req.Hidden})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": name, "hidden": req.Hidden, "v1_only": s.v1Only[name], "tag_only": s.tagOnly[name],
+	})
 }
 
 func (s *server) handleDebugRemoveModel(w http.ResponseWriter, r *http.Request) {
@@ -340,8 +402,39 @@ func (s *server) handleDebugRemoveModel(w http.ResponseWriter, r *http.Request) 
 	delete(s.models, name)
 	delete(s.hidden, name)
 	delete(s.caps, name)
+	delete(s.v1Only, name)
+	delete(s.tagOnly, name)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"removed": name})
+}
+
+// v1ModelsRequest is the /__debug/v1_models payload: enabled=false makes
+// the mock's /v1/models answer 404 (simulates an upstream without the
+// OpenAI list endpoint -> /api/tags fallback path in the adapter).
+type v1ModelsRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (s *server) handleDebugV1Models(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		s.mu.Lock()
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": !s.v1Disabled})
+		s.mu.Unlock()
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req v1ModelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.v1Disabled = !req.Enabled
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": req.Enabled})
 }
 
 func (s *server) handleDebugRequests(w http.ResponseWriter, r *http.Request) {
@@ -827,6 +920,8 @@ func main() {
 		keysCSV   = flag.String("keys", "oc-key-1", "comma-separated valid API keys")
 		modelsCSV = flag.String("models", "m1", "comma-separated model IDs")
 		hiddenCSV = flag.String("hidden-models", "", "comma-separated servable models NOT advertised by /v1/models + /api/tags")
+		v1OnlyCSV = flag.String("v1-models", "", "comma-separated models advertised ONLY by /v1/models")
+		tagOnlyCSV = flag.String("tag-models", "", "comma-separated models advertised ONLY by /api/tags")
 	)
 	flag.Parse()
 
@@ -844,6 +939,8 @@ func main() {
 		fired:        map[string]bool{},
 		throttle:     map[string]int{},
 		balanceCalls: map[string]int{},
+		v1Only:      map[string]bool{},
+		tagOnly:     map[string]bool{},
 		started:      time.Now(),
 	}
 	for _, k := range splitCSV(*keysCSV) {
@@ -855,6 +952,14 @@ func main() {
 	for _, m := range splitCSV(*hiddenCSV) {
 		s.models[m] = true
 		s.hidden[m] = true
+	}
+	for _, m := range splitCSV(*v1OnlyCSV) {
+		s.models[m] = true
+		s.v1Only[m] = true
+	}
+	for _, m := range splitCSV(*tagOnlyCSV) {
+		s.models[m] = true
+		s.tagOnly[m] = true
 	}
 
 	mux := http.NewServeMux()
@@ -872,6 +977,7 @@ func main() {
 	mux.HandleFunc("/__debug/open_streams", s.handleDebugOpenStreams)
 	mux.HandleFunc("/__debug/balance_calls", s.handleDebugBalanceCalls)
 	mux.HandleFunc("/__debug/throttle", s.handleDebugThrottle)
+	mux.HandleFunc("/__debug/v1_models", s.handleDebugV1Models)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

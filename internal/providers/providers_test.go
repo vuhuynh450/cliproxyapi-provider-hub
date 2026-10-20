@@ -50,6 +50,10 @@ func TestOpenAICompatDiscover(t *testing.T) {
 func TestOllamaCloudDiscoverFiltersCapabilities(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v1/models":
+			// Endpoint absent on this fixture -> /api/tags fallback.
+			w.WriteHeader(http.StatusNotFound)
+			return
 		case "/api/tags":
 		case "/api/show":
 			// enrich is best-effort: 404 keeps the discovered model.

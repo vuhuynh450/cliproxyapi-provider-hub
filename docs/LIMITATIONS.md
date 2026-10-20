@@ -1,4 +1,4 @@
-# LIMITATIONS — provider-hub v0.1.1
+# LIMITATIONS — provider-hub v0.1.2
 
 Giới hạn đã biết, nhóm theo chủ đề. Mục "Ghi nhận" = hành vi cố ý/by-design;
 mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
@@ -46,10 +46,27 @@ mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
 
 - **`executor_input_formats`/`output_formats` chỉ `chat-completions`** —
   request protocol khác phụ thuộc translator phía host.
-- **`/v1/responses` (OpenAI Responses) và `/v1/messages` (Claude) chưa
-  được verify end-to-end** — POC host không expose 2 client routes đó
-  (T13c SKIP). Bảng framing SSE cho path khác đã unit-test
-  (`NeedsSSEPrefix`), nhưng chưa có integration.
+- **`/v1/responses` (OpenAI Responses) và `/v1/messages` (Claude) đi qua
+  translator của host** — plugin vẫn chỉ nói chat-completions in/out; shape
+  mỗi surface do host dựng. Đã verify end-to-end trên host v8.0.35 với mock
+  upstream (T13c1–c4). Live-path có script riêng
+  `poc/tests/live_protocol.sh` (fail-closed, 3 billable requests) — kết quả
+  ghi trong OLLAMA_CLOUD_LIVE_TESTS.md.
+- **Thinking field của Ollama Cloud là `reasoning`** — không phải
+  `reasoning_content`: stream `delta.reasoning`, non-stream
+  `message.reasoning`. Pass-through verbatim; client muốn parse thinking
+  phải đọc field này (live-verified 2026-10-20).
+- **Alias `:cloud`/tag-suffixed không publishable qua discovery** —
+  `/v1/models` và `/api/tags` chỉ liệt kê canonical names; upstream chấp
+  nhận request alias (`beam:cloud`) nhưng alias không nằm trong catalog nên
+  không bao giờ được publish, và include-list `models:` chỉ là filter nên
+  không cứu được. Dùng canonical name (ghi nhận từ live run).
+- **Discovery ollamacloud: `/v1/models` là catalog authoritative (D30)** —
+  khi endpoint trả IDs, đúng set đó được publish verbatim (ID chỉ có trên
+  /v1/models vẫn publish, metadata tags best-effort). Chỉ khi `/v1/models`
+  lỗi/trống mới fallback `/api/tags` (giữ filter `completion`). Hệ quả cố
+  ý: model chỉ tồn tại trong tags sẽ KHÔNG publish khi upstream có
+  `/v1/models`.
 - **`count_tokens` là ước lượng** `len(payload)/4` — generic upstream
   không có endpoint đếm token; trả `{input_tokens, total_tokens}` cùng
   giá trị. Không phải tokenizer thật.

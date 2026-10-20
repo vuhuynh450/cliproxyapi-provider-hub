@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-10-20
+
+Model discovery primary source, protocol-compat regression coverage and
+staging verification. **No breaking changes** — ABI `schema_version: 6`,
+plugin id, config schema, auth/overlay/secret formats unchanged.
+
+### Changed
+
+- **`ollamacloud` discovery** (D30): primary source is now
+  `GET {base}/v1/models` — live-verified to return the same 23 canonical
+  IDs as `/api/tags` names. IDs are used **verbatim** (no `:cloud`/`-cloud`
+  suffix synthesis). `/api/tags` remains the capability/digest metadata
+  source and the automatic fallback when `/v1/models` errors or returns
+  an empty list; `/api/show` enrichment unchanged.
+
+### Added
+
+- Integration T13c1–c4: real checks for `/v1/messages` (Anthropic, stream
+  + non-stream) and `/v1/responses` (OpenAI Responses, stream + non-stream)
+  — previously skipped; host v8.0.35 serves both via translators.
+- Integration T16a–d: `/v1/models` primary + tags fallback, verbatim IDs,
+  model removal retraction, catalog_rev push.
+- `poc/tests/live_protocol.sh`: fail-closed 3-request live probe of
+  `/v1/messages` + `/v1/responses` against real Ollama Cloud
+  (**live-verified 6/6 PASS**: Anthropic SSE events, reasoning
+  content_blocks, `object=response`, `output_text.delta`).
+- `poc/tests/staging.sh`: 12 staging checks — fresh install, persisted
+  credentials across restart, upgrade/rollback between .so versions,
+  credential deletion, SSRF/UI/401, disabled-across-restart
+  (**12/12 PASS**); report `docs/PHASE3_STAGING.md`.
+
 ## [0.1.1] - 2026-10-20 (re-spun after live Ollama validation)
 
 Phase 2 hardening release: security audit fixes (lanes B1/B2/B3) and

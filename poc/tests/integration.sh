@@ -168,6 +168,7 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T13 streaming polish" "plugin absent"
 	skip "T14 test hardening" "plugin absent"
 	skip "T15 security hardening" "plugin absent"
+	skip "T16 discovery source priority" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -725,6 +726,7 @@ EOF
 	# upstream name, so the check gates on the management API like T12.
 	CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
 		"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	MGMT_GATE="$CODE"  # production-plugin gate reused by T13c/T16
 	if [ "$CODE" != "200" ]; then
 		skip "T13a stream model rewrite" "plugin without Task 6 (no management API)"
 	else
@@ -780,10 +782,56 @@ EOF
 	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
 		-H 'Content-Type: application/json' -d '{"name":"m-stream-err"}' >/dev/null 2>&1
 
-	# T13c: other client paths (OpenAI Responses / Claude messages) keep the
-	# "data: " framing — the POC client only exposes /v1/chat/completions;
-	# the path table is unit-tested (TestNeedsSSEPrefixTable).
-	skip "T13c alternate-path SSE framing" "host exposes no /v1/responses or /v1/messages client route; unit covered"
+	# T13c: alternate client protocols end-to-end. Host v8.0.35 registers
+	# /v1/messages (Anthropic) and /v1/responses (OpenAI Responses); the
+	# plugin stays format-agnostic (chat-completions in/out) while the
+	# host's translators shape each surface — verified end-to-end by
+	# protocol_compat.sh (28 PASS, see docs/PROTOCOL_COMPATIBILITY.md).
+	# These assertions require the management-API gate so the POC plugin
+	# (read-only, no surface guarantee) still skips cleanly.
+	if [ "$MGMT_GATE" != "200" ]; then
+		skip "T13c alternate-protocol surfaces" "plugin without management API"
+	else
+		# Non-stream /v1/messages -> Anthropic message shape.
+		B=$(curl -sS --max-time 45 -X POST "$HOST/v1/messages" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-H 'anthropic-version: 2023-06-01' \
+			-d '{"model":"ollama-cloud/m1","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' 2>/dev/null)
+		if echo "$B" | jq -e '.type=="message" and .stop_reason!=null and (.usage.input_tokens!=null)' >/dev/null 2>&1; then
+			ok "T13c1 /v1/messages non-stream -> Anthropic shape (stop_reason=$(echo "$B" | jq -r '.stop_reason'))"
+		else
+			bad "T13c1 /v1/messages non-stream" "$(echo "$B" | head -c 160)"
+		fi
+		# Stream /v1/messages -> Anthropic SSE event types.
+		RESP=$(curl -sS -N --max-time 45 -X POST "$HOST/v1/messages" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-H 'anthropic-version: 2023-06-01' \
+			-d '{"model":"ollama-cloud/m1","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}' 2>/dev/null)
+		if echo "$RESP" | grep -q 'event: message_start' && echo "$RESP" | grep -q 'event: message_stop' \
+			&& echo "$RESP" | grep -q 'content_block_delta'; then
+			ok "T13c2 /v1/messages stream -> Anthropic SSE events"
+		else
+			bad "T13c2 /v1/messages stream" "$(echo "$RESP" | head -c 200)"
+		fi
+		# Non-stream /v1/responses -> object=response.
+		B=$(curl -sS --max-time 45 -X POST "$HOST/v1/responses" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d '{"model":"ollama-cloud/m1","input":"say hi","max_output_tokens":16}' 2>/dev/null)
+		if echo "$B" | jq -e '.object=="response"' >/dev/null 2>&1; then
+			ok "T13c3 /v1/responses non-stream -> object=response (status=$(echo "$B" | jq -r '.status'))"
+		else
+			bad "T13c3 /v1/responses non-stream" "$(echo "$B" | head -c 160)"
+		fi
+		# Stream /v1/responses -> response.* lifecycle + output_text.delta.
+		RESP=$(curl -sS -N --max-time 45 -X POST "$HOST/v1/responses" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d '{"model":"ollama-cloud/m1","input":"say hi","max_output_tokens":16,"stream":true}' 2>/dev/null)
+		if echo "$RESP" | grep -q 'response.output_text.delta'; then
+			ok "T13c4 /v1/responses stream -> output_text.delta events"
+		else
+			bad "T13c4 /v1/responses stream" "$(echo "$RESP" | head -c 200)"
+		fi
+	fi
 
 	# T13d: UI-managed instances must survive a host-side plugin.reconfigure.
 	# The harness cannot trigger host config reload; covered by
@@ -1153,6 +1201,98 @@ EOF
 				del_auth_file "provider-hub-ui-del-unsigned.json"
 			fi
 		fi
+	fi
+
+	# ---------- T16 discovery source priority (v0.1.2) ------------------------
+	# ollamacloud discovery: GET /v1/models is the authoritative catalog
+	# (IDs verbatim); /api/tags is metadata + the fallback source. Mock
+	# fixtures: m-v1-only advertises ONLY on /v1/models, m-tag-only ONLY on
+	# /api/tags. Gate: production adapter (ollama-native present) + mgmt API.
+	NATIVE_OK=0
+	STATUS_JSON=$(curl -sS --max-time 10 "$MGMT/status" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	echo "$STATUS_JSON" | jq -e '[.instances[]? | select(.id=="ollama-native" and .adapter=="ollamacloud")] | length == 1' >/dev/null 2>&1 && NATIVE_OK=1
+	if [ "$NATIVE_OK" != 1 ] || [ "$MGMT_GATE" != "200" ]; then
+		skip "T16 discovery source priority" "ollama-native/ollamacloud or management API absent"
+	else
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_key" \
+			-H 'Content-Type: application/json' -d '{"key":"on-key-1"}' >/dev/null 2>&1
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/v1_models" \
+			-H 'Content-Type: application/json' -d '{"enabled":true}' >/dev/null 2>&1
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m-v1-only","v1_only":true}' >/dev/null 2>&1
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m-tag-only","tag_only":true,"capabilities":["completion"]}' >/dev/null 2>&1
+		curl -sS --max-time 15 -o /dev/null -X POST "$MGMT/instances/refresh?id=ollama-native" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null || true
+
+		V1PUB=0
+		for _ in $(seq 1 60); do
+			MODELS_JSON=$(models_list)
+			if json_has_model "$MODELS_JSON" "ollama-native/m-v1-only"; then V1PUB=1; break; fi
+			sleep 1
+		done
+		if [ "$V1PUB" = 1 ]; then
+			ok "T16a /v1/models primary: v1-only id published verbatim"
+		else
+			bad "T16a v1-only publish" "ollama-native/m-v1-only absent after 60s"
+		fi
+		# The v1 set is authoritative while the endpoint serves: a name that
+		# exists ONLY in tags must stay unpublished on the primary path.
+		if json_has_model "$(models_list)" "ollama-native/m-tag-only"; then
+			bad "T16b tags allowlist" "m-tag-only published although /v1/models serves (tags must be metadata-only)"
+		else
+			ok "T16b tag-only name NOT published while /v1/models is primary"
+		fi
+		NAT_FILE=$(grep -l '"instance"[[:space:]]*:[[:space:]]*"ollama-native"' "$AUTH_DIR"/*.json 2>/dev/null | head -1)
+		if [ -n "$NAT_FILE" ] && grep -q '"catalog_rev"' "$NAT_FILE" 2>/dev/null; then
+			ok "T16b2 push evidence: $(basename "$NAT_FILE") carries catalog_rev"
+		else
+			bad "T16b2 push evidence" "no catalog_rev in ollama-native credential ($NAT_FILE)"
+		fi
+
+		# Fallback: /v1/models 404s -> tags become the model source.
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/v1_models" \
+			-H 'Content-Type: application/json' -d '{"enabled":false}' >/dev/null 2>&1
+		curl -sS --max-time 15 -o /dev/null -X POST "$MGMT/instances/refresh?id=ollama-native" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null || true
+		TAGPUB=0
+		for _ in $(seq 1 60); do
+			MODELS_JSON=$(models_list)
+			if json_has_model "$MODELS_JSON" "ollama-native/m-tag-only"; then TAGPUB=1; break; fi
+			sleep 1
+		done
+		if [ "$TAGPUB" = 1 ]; then
+			ok "T16c /v1/models down -> /api/tags fallback published m-tag-only"
+		else
+			bad "T16c tags fallback" "ollama-native/m-tag-only absent after 60s with /v1/models disabled"
+		fi
+		if json_has_model "$(models_list)" "ollama-native/m-v1-only"; then
+			bad "T16c2 fallback switch" "v1-only model still listed after falling back to tags"
+		else
+			ok "T16c2 v1-only retracted when the source switched to tags"
+		fi
+
+		# Removal diff: a name disappearing from the active source retracts.
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m-tag-only"}' >/dev/null 2>&1
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/v1_models" \
+			-H 'Content-Type: application/json' -d '{"enabled":true}' >/dev/null 2>&1
+		curl -sS --max-time 15 -o /dev/null -X POST "$MGMT/instances/refresh?id=ollama-native" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null || true
+		sleep 3
+		MODELS_JSON=$(models_list)
+		TRAIL_OK=1
+		json_has_model "$MODELS_JSON" "ollama-native/m-tag-only" && TRAIL_OK=0
+		if [ "$TRAIL_OK" = 1 ]; then
+			ok "T16d removed model retracted (m-tag-only gone from both sources)"
+		else
+			bad "T16d removal" "m-tag-only still listed after removal + refresh"
+		fi
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m-v1-only"}' >/dev/null 2>&1 || true
+		curl -sS --max-time 15 -o /dev/null -X POST "$MGMT/instances/refresh?id=ollama-native" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null || true
 	fi
 fi
 

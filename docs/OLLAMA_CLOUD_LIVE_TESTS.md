@@ -76,9 +76,30 @@ key masked `d80a***A`) thêm qua `POST /v0/management/plugins/provider-hub/insta
   env file `/tmp/opencode/ollama_key.env` 0600, đã xóa sau test.
 - Instance live đã DELETE; sweep `grep -rl '<key>' poc/ docs/` sạch.
 
+## Alternate client surfaces — `poc/tests/live_protocol.sh` (v0.1.2)
+
+Script riêng, fail-closed (`OLLAMA_API_KEY` + `--yes`), budget cứng **3 billable
+requests** (`max_tokens ≤ 64`), tự tạo/xóa instance `live-ollama` qua management
+API nếu chưa có (dùng sẵn nếu đã tồn tại):
+
+```bash
+OLLAMA_API_KEY=sk-... bash poc/tests/live_protocol.sh --yes [--model beam]
+bash poc/tests/live_protocol.sh --dry-run   # plan only
+```
+
+- L1 `POST /v1/messages` stream → Anthropic SSE (`message_start` +
+  `content_block_delta` + `message_stop`); thinking blocks record, không judge.
+- L2 `POST /v1/responses` non-stream → `object=response`.
+- L3 `POST /v1/responses` stream → `response.created` + `*.delta` + terminal
+  `response.completed|incomplete` (chấp nhận `incomplete` vì thinking model có
+  thể tiêu hết output budget vào reasoning — không `output_text.delta`).
+
+Trạng thái: **script sẵn sàng, chưa chạy live trong session này** (không có key).
+Mock-path tương đương đã PASS qua T13c1–c4 (`integration.sh`).
+
 ## Còn lại (không verify được trên live run này)
 
 - 429/`Retry-After` thật (không chủ động kích hoạt — tránh lạm dụng).
 - Multi-key round-robin trên cùng live account (1 key được cung cấp).
-- `/v1/responses`/`/v1/messages` client path qua translator với upstream thật
-  (đã verify qua mock — PROTOCOL_COMPATIBILITY).
+- `/v1/responses`/`/v1/messages` qua translator với upstream thật — mock-path
+  PASS (T13c); script `live_protocol.sh` ở trên đóng góp phần này khi có key.

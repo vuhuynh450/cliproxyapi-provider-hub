@@ -14,14 +14,17 @@ import (
 )
 
 // ollamaCloud is the Ollama Cloud adapter (base-url default
-// https://ollama.com). It discovers via GET /api/tags, keeps only
-// "completion"-capable entries (cloud lists "decision"/"vision"-only
-// models that cannot serve chat), enriches them with POST /api/show
-// (context length, thinking levels), prepares chat payloads for the
-// cloud's OpenAI-compat restrictions and reads per-key quota via
-// GET /api/balance.
+// https://ollama.com). Model discovery is primary GET /v1/models
+// (OpenAI list shape — live-verified 2026-10-20 to return the same 23
+// canonical IDs /api/tags names carry, verbatim, no alias munging);
+// GET /api/tags supplies capability metadata and enrich digests and is
+// the fallback source when /v1/models errors or returns an empty list.
+// Entries are enriched with POST /api/show (context length, thinking
+// levels), chat payloads are prepared for the cloud's OpenAI-compat
+// restrictions and per-key quota comes from GET /api/balance.
 //
-// Contract sources: docs/research/RESEARCH-OLLAMA.md (verified 2026-10-20).
+// Contract sources: docs/research/RESEARCH-OLLAMA.md (verified 2026-10-20),
+// docs/DECISIONS.md D30.
 type ollamaCloud struct {
 	mu         sync.Mutex
 	showCache  map[string]showInfo // key: name + "\x00" + digest
@@ -63,10 +66,112 @@ type ollamaTagEntry struct {
 	Capabilities []string `json:"capabilities"`
 }
 
-// DiscoverModels implements Adapter: GET /api/tags, then an optional
-// per-model /api/show enrich pass (bounded, cached by digest; enrich
-// failures only lose metadata, never the model).
+// DiscoverModels implements Adapter (D30):
+//
+//  1. GET {base}/v1/models — the authoritative catalog on Ollama Cloud
+//     (verified live: identical canonical IDs as /api/tags names).
+//     Entries that yield non-empty IDs win; IDs are used verbatim —
+//     the adapter never synthesizes, suffixes or rewrites them.
+//  2. GET {base}/api/tags — fetched for metadata (capabilities, digest
+//     used as the /api/show cache key). A missing/unreadable tags
+//     document is not fatal on the primary path; it only loses
+//     capability metadata. When /v1/models fails or yields no IDs the
+//     tags entries become the model source instead, keeping the
+//     "completion"-capable filter and the whole legacy behaviour.
+//
+// An optional /api/show enrich pass follows in both cases (bounded,
+// cached by digest; enrich failures only lose metadata, never the
+// model — IDs absent from tags simply have no digest/cache key).
 func (a *ollamaCloud) DiscoverModels(ctx context.Context, up upstream.Upstream, inst *Instance) ([]Model, error) {
+	if ids, err := a.fetchV1ModelIDs(ctx, up, inst); err == nil && len(ids) > 0 {
+		return a.discoverFromV1(ctx, up, inst, ids)
+	}
+	return a.discoverFromTags(ctx, up, inst)
+}
+
+// fetchV1ModelIDs returns the de-duplicated upstream IDs GET /v1/models
+// advertises (verbatim — whitespace-trimmed only). An error or an empty
+// set signals "endpoint absent/unusable" and the caller falls back to
+// /api/tags; no synthetic ID is ever added.
+func (a *ollamaCloud) fetchV1ModelIDs(ctx context.Context, up upstream.Upstream, inst *Instance) ([]string, error) {
+	resp, err := get(ctx, up, inst, "/v1/models", discoveryTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var list openAIModelList
+	if err := json.Unmarshal(resp.Body, &list); err != nil {
+		return nil, fmt.Errorf("decode /v1/models: %w", err)
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(list.Data))
+	for _, m := range list.Data {
+		id := trimName(m.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// discoverFromV1 publishes the /v1/models ID set verbatim and joins
+// /api/tags metadata on top: capabilities come from the tag entry with
+// the same name (v1-only IDs keep zero-value capabilities — tags is a
+// metadata source, not an allowlist) and the tag digest feeds the
+// /api/show cache key. A tags fetch failure degrades to zero metadata.
+func (a *ollamaCloud) discoverFromV1(ctx context.Context, up upstream.Upstream, inst *Instance, ids []string) ([]Model, error) {
+	type tagMeta struct {
+		caps   map[string]bool
+		digest string
+		raw    json.RawMessage
+	}
+	meta := map[string]tagMeta{}
+	if resp, err := get(ctx, up, inst, "/api/tags", discoveryTimeout); err == nil {
+		var tags ollamaTagsResponse
+		if json.Unmarshal(resp.Body, &tags) == nil {
+			for _, e := range tags.Models {
+				name := trimName(e.Name)
+				if name == "" {
+					name = trimName(e.Model)
+				}
+				if name == "" {
+					continue
+				}
+				raw, _ := json.Marshal(e)
+				meta[name] = tagMeta{caps: capSet(e.Capabilities), digest: e.Digest, raw: raw}
+			}
+		}
+	}
+	out := make([]Model, 0, len(ids))
+	digests := make([]string, 0, len(ids))
+	for _, id := range ids {
+		m := Model{ID: id}
+		digest := ""
+		if t, ok := meta[id]; ok {
+			m.Capabilities = Capabilities{
+				Tools:    t.caps["tools"],
+				Thinking: t.caps["thinking"],
+				Vision:   t.caps["vision"],
+			}
+			m.Raw = t.raw
+			digest = t.digest
+		}
+		out = append(out, m)
+		digests = append(digests, digest)
+	}
+	a.enrich(ctx, up, inst, out, digests)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// discoverFromTags is the legacy discovery source: GET /api/tags, keep
+// only "completion"-capable entries (cloud lists "decision"/"vision"-only
+// models that cannot serve chat), enrich via /api/show.
+func (a *ollamaCloud) discoverFromTags(ctx context.Context, up upstream.Upstream, inst *Instance) ([]Model, error) {
 	resp, err := get(ctx, up, inst, "/api/tags", discoveryTimeout)
 	if err != nil {
 		return nil, err
@@ -74,10 +179,6 @@ func (a *ollamaCloud) DiscoverModels(ctx context.Context, up upstream.Upstream, 
 	var tags ollamaTagsResponse
 	if err := json.Unmarshal(resp.Body, &tags); err != nil {
 		return nil, fmt.Errorf("decode /api/tags: %w", err)
-	}
-	type entry struct {
-		model  Model
-		digest string
 	}
 	out := make([]Model, 0, len(tags.Models))
 	var digests []string
@@ -177,7 +278,9 @@ type ollamaShowResponse struct {
 
 // fetchShow performs one POST /api/show and extracts the context window
 // (first model_info.<arch>.context_length) plus thinking values. A failed
-// call yields a zero showInfo (cached, so the next pass skips it).
+// call yields a zero showInfo which is NOT cached — /v1-only models legitimately
+// 404 here and simply stay un-enriched; the call retries on later passes
+// bounded by enrichBudget/showMax.
 func (a *ollamaCloud) fetchShow(ctx context.Context, up upstream.Upstream, inst *Instance, model string) showInfo {
 	payload, _ := json.Marshal(map[string]string{"model": model})
 	resp, err := post(ctx, up, inst, "/api/show", payload, callTimeout)
