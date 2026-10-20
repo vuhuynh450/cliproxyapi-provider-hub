@@ -2,8 +2,35 @@
 
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
-**v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4** (và rollback ngược lại — đã verify
-`staging.sh` S3/S4 và hot-swap live trên production).
+**v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5** (và rollback
+ngược lại — đã verify `staging.sh` S3/S4 và hot-swap live trên
+production).
+
+## v0.1.4 → v0.1.5
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id,
+  config schema, auth file, overlay, secret ring, mọi endpoint hiện có
+  không đổi.
+- **API additive**: `POST /instances/quota?id=` (force refresh balance;
+  hoạt động cả trên instance disabled); `/status.issues[]` item có thể
+  mang `level:"info"` — client cũ không đọc `level` vẫn hoạt động bình
+  thường (warn mặc định, JSON warn không đổi byte nào).
+- **UI changes** (v2.1): fix overlap với `header.main-header` cố định
+  của CPAMC (đo chiều cao host chrome lúc runtime → `--chrome-top`; khi
+  framed, nút lang/theme của plugin ẩn vì parent đã sync); issue
+  expected-behavior (auto-discovery catalog, clamp interval) chuyển
+  `info` → ra khỏi banner vàng; tab Khóa API có danger zone cho
+  Replace-all; tab Hạn mức có nút làm mới + trạng thái rõ ràng; drawer
+  sticky tabs + Overview nhóm lại.
+- **Hot-swap giống 0.1.4**: copy `provider-hub-v0.1.5.so` vào
+  `plugins.dir`, xoá `.so` cũ, trigger config reload; host log
+  `plugin hot reloaded active_version=0.1.5`. Gap models ~8s, credential
+  files giữ nguyên. Dùng file-name khác version (replace cùng tên =
+  silent no-op trên một số host).
+- **Rollback**: `.so` v0.1.4 + trigger reload. Không có schema/state
+  migration; UI 0.1.4 trên backend 0.1.5 (hoặc ngược lại trong phút
+  hot-swap) vẫn graceful — `level`/`/instances/quota` là additive, UI mới
+  có fallback `GET /instances` khi endpoint 404.
 
 ## v0.1.3 → v0.1.4
 

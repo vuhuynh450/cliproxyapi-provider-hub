@@ -4,6 +4,62 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-10-20
+
+UI v2.1: polish & UX hardening — fixes the toolbar overlap when embedded
+in CPAMC, classifies diagnostic severity so expected behaviors stop
+warning, and hardens API-keys/quota UX. **No breaking changes** — ABI
+`schema_version: 6`, plugin id, config schema, auth/overlay/secret
+formats, and every existing Management API endpoint unchanged.
+
+### Added
+
+- **Issue severity**: `/status.issues[]` items may carry
+  `level: "info"`. Expected behaviors are info — `no models configured;
+  instance publishes the adapter's discovered catalog` and the
+  refresh-interval clamp note. Absent `level` = warn (JSON shape of all
+  existing issues byte-identical). UI renders warn/error in the banner
+  and info as quiet per-instance notes in the drawer's Advanced group.
+- **API**: `POST /instances/quota?id=` — force-refreshes the instance's
+  balance data: invalidates the adapter's per-credential balance cache
+  (`BalanceInvalidator` optional adapter interface) and returns the fresh
+  instance view. Works on disabled instances (the credential still has a
+  balance worth reading); the plain `/instances` view stays
+  adapter-TTL-cached (1 min) so it never spams upstream.
+
+### Changed
+
+- **Toolbar overlap fix (P0)**: CPAMC renders the plugin iframe at
+  `y:0` full-viewport behind its own `header.main-header`
+  (`position:fixed`, 80px, z-1001) — the UI now measures the host chrome
+  at runtime (same-origin `parent.document`, `header.main-header` →
+  `header` fallback, `0` standalone/cross-origin) and offsets every
+  top-anchored layer by `--chrome-top`; when framed, the duplicated
+  lang/theme buttons hide (parent syncs both live) while Disconnect,
+  Refresh and Add Provider stay.
+- **Drawer**: header simplified (icon + name + id + status + one clear
+  close button), tabs bar sticky inside the single body scroll,
+  Overview regrouped into Overview/Connection/Advanced groups.
+- **API Keys tab**: per-key ops are primary (masked identity, delete +
+  confirm, add-key input with busy state and draft-preserving re-render);
+  Replace-all-keys moved into a collapsed danger zone with explicit
+  warning + confirmation; `auth_file` demoted to secondary text.
+- **Quota tab**: distinct unsupported/loading/error/empty states,
+  "Refresh quota" button wired to the new endpoint (404 → `GET
+  /instances` fallback), per-key error boxes with retry, client-side
+  fetched-at label (no fake timestamps, no summing across keys).
+- **Models tab**: clearer search, consistent copy feedback, long-name
+  wrapping, no invented capabilities (context length only when the API
+  reports it).
+- vi/en copy pass (parity 196/196), 4/8/12/16/24/32 spacing scale,
+  dashboard grid cap, mobile fixes.
+
+### Security
+
+- Unchanged invariants: same localStorage read whitelist, no storage
+  writes, no postMessage, no external URLs, all server strings escaped;
+  parent-DOM access is read-only measurement inside try/catch.
+
 ## [0.1.4] - 2026-10-20
 
 UI V2: full redesign of the embedded Provider Manager + per-key

@@ -35,6 +35,7 @@ Payload tối đa 64KB; JSON unknown-field bị reject (`DisallowUnknownFields`)
 | `/instances/models` | GET | `?id=` | published set + catalog status |
 | `/instances/keys` | POST | `{keys:[…]}` + `?id=` | append + dedupe; → view (v0.1.4+) |
 | `/instances/keys` | DELETE | `?id=&index=N` | remove theo index; last-key → 409 `last_key` (v0.1.4+) |
+| `/instances/quota` | POST | `?id=` | invalidate balance cache → fetch lại; → view (v0.1.5+; disabled OK) |
 
 > Host match route **exact-path** → instance id luôn qua `?id=` hoặc
 > `"id"` trong body, KHÔNG có `/instances/{id}`.
