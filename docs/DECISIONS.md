@@ -1,0 +1,66 @@
+# DECISIONS — Architecture
+
+## Quyết định: **Phương án A — Unified Provider + Native Conductor**
+
+Đã chọn **A** sau khi POC chứng minh khả thi trên host binary v8.0.35 thật (`docs/POC_RESULTS.md`).
+
+### Cơ chế hoạt động (đã verify end-to-end)
+
+```
+Client
+  └→ GET /v1/chat/completions model="ollama-cloud/m1"
+      └→ CLIProxyAPI router
+          └→ conductor (auth.Manager) — provider key "provider-hub"
+              └→ selector.pick(candidates filtered by supportedModelSet)
+                  ├─ auth1 {provider:provider-hub, instance:ollama-cloud} → models {ollama-cloud/m1,m2}
+                  └─ auth2 {provider:provider-hub, instance:provider-b}   → models {provider-b/m1}
+              └→ executor.execute(Auth=auth1, Model="ollama-cloud/m1")
+                  └→ plugin resolves instance → POST https://ollama.com/v1/chat/completions
+```
+
+- **Credential isolation**: `scheduler.go:1189-1199` shard theo `(providerKey, model)` từ `ModelsForAuth` output. Auth của instance khác **không bao giờ** được chọn cho model không thuộc supported set.
+- **Multi-key**: RoundRobinSelector native (`conductor.go:250`); Weighted/FillFirst/SessionAffinity có sẵn (`conductor_selection.go:73-75`). Cooldown per-(auth,model) có persistence (`conductor_cooldown.go`).
+- **No `model_router` needed**: plugin không khai `model_router` → conductor path tự động, auth được chọn chuẩn. Router chỉ dùng nếu muốn claim prefix sống hoặc `auth=nil` (mất cooldown — tránh).
+
+### So sánh 3 phương án
+
+| Tiêu chí | A — Unified + Conductor (chọn) | B — Internal Scheduler | C — Plugin per provider |
+|---|---|---|---|
+| Cài đặt | 1 `.so` | 1 `.so` | N `.so` — vi phạm yêu cầu cốt lõi |
+| Credential scheduling | Native (cooldown/quota/retry/usage) | Tự viết — rủi ro, duplicate | Native |
+| Provider Manager UI runtime add | ✅ `host.auth.save` + `model.for_auth` | ✅ nhưng phải tự giải scheduling | ❌ — cần plugin mới/restart |
+| Isolation credential | By-construction (per-auth scoping) | Plugin tự enforce | By-construction |
+| Phức tạp plugin | Trung bình | Cao (scheduler, persistence, failover) | Thấp |
+| POC proof | ✅ 22/22 host thật | — | — (fallback) |
+| Rủi ro mới | `host.auth.save` reentrancy (đã handle); secret persist (đã fix) | Scheduler correctness | Phá vỡ requirement #1 |
+
+### Tại sao không B
+
+Native conductor đã có: multi-key RR, cooldown per-(auth,model) + persistence, transient 5xx cooldown, quota watermark, usage per-auth, Retry-After từ upstream gốc. Viết lại scheduler = duplicate surface area, thêm bug surface, mất observability native. Chỉ chọn B nếu A fail ở requirement nào đó — không xảy ra.
+
+### Tại sao không C
+
+Requirement #1 ("chỉ cần cài một file `.so`") + #3/#11 (runtime add provider instance, không restart) không đạt được với C.
+
+## Các quyết định chi tiết (đã chốt trong POC)
+
+| # | Quyết định | Lý do | Bằng chứng |
+|---|---|---|---|
+| D1 | Plugin ID = provider key = `provider-hub` | 1 file = 1 ID; upstream đi qua `instance` trong auth metadata | `platform.go` |
+| D2 | `executor_model_scope: "oauth"` | `model.static` bị skip → không launder catalog sang auth không sở hữu model | `service_executors.go:508` |
+| D3 | Credential mint qua `host.auth.save` (primary) + `auth.parse` (reload recovery) | `auth.parse` chỉ gọi khi host scan auth-dir; save = runtime ngay | `auth_callbacks.go` |
+| D4 | Auth file: `provider-hub-<instance>-<sha256(key)[:10]>.json` + `sig=HMAC(secret, instance‖key)` | Chống leak key qua filename (T8b); chống tamper (T9); secret persist `.provider-hub-secret` 0600 | POC fix run 2 |
+| D5 | Executor verify `classifyCredential` trước khi gọi upstream | Defense-in-depth nếu file lọt qua parse (host vẫn tạo generic auth cho `Handled:false`) | T9 |
+| D6 | Public model ID: `<instance>/<upstream>` | Tách bạch namespace; executor resolve qua auth `Metadata.instance`, strip prefix | contract §2 |
+| D7 | Chunk format theo `request_path` | OpenAI path → bare JSON; khác → `data:` prefix | design.md + research §e |
+| D8 | Management: `resources[]` public (HTML), `routes[]` authed (API) | CPAMC iframe tự mount; `Menu` rỗng giữ GET authenticated | RESEARCH-MGMT-UI |
+| D9 | `schema_version: 6` | Raw JSON management response | `pluginabi/types.go` |
+| D10 | `recover` mọi RPC + pump goroutine | Panic = fuse toàn plugin | `adapters_usage_translation.go` pattern |
+| D11 | POC dùng `net/http` trực tiếp → **v0.1.0 chuyển `host.http.*`** | Transport policy host (proxy, WireProfile, logging) | debt POC |
+
+## Quyết định mở — cần giải quyết trong v0.1.0
+
+- **O1**: `count_tokens` capability — khai hay để host fallback? (kiểm tra `token_counter` capability).
+- **O2**: Custom OpenAI-compatible provider qua UI — cần `generic-openai` adapter tối thiểu (config-only).
+- **O3**: Persistence cho `sig` khi nhiều replica CLIProxyAPI — secret file hiện per-instance; multi-node cần shared secret hoặc signed-by-config thay HMAC.
+- **O4**: Quota UI — `quota_provider` capability map `/api/balance` (Ollama Cloud) + generic.

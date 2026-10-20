@@ -1,0 +1,17 @@
+# Build artifacts
+*.so
+*.h
+*.dll
+*.dylib
+bin/
+dist/
+
+# POC runtime artifacts
+poc/runtime/
+poc/mocks/mock-upstream
+poc/RESULTS.md
+
+# Local env / secrets
+.env
+.env.*
+!.env.example

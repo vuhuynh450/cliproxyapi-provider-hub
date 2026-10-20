@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# integration.sh — acceptance tests for provider-hub POC (contract §7).
+#
+# Requires: curl, jq, running host on :18317, running mocks on :9901/:9902.
+# Env: HOST_PORT (18317), MOCK_A (http://127.0.0.1:9901), MOCK_B (...:9902),
+#      CLIENT_KEY (poc-client-key), MGMT_KEY (poc-mgmt-key),
+#      AUTH_DIR (default <poc>/runtime/auth), RUNTIME_DIR, RUNTIME_POLL (60).
+#
+# Output: one line per check — PASS / FAIL / SKIP; summary + exit code.
+# Plugin-dependent tests SKIP cleanly when provider-hub.so is not loaded so the
+# harness can verify the mock layer standalone.
+set -uo pipefail
+
+POC_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOST_PORT="${HOST_PORT:-18317}"
+HOST="http://127.0.0.1:${HOST_PORT}"
+MOCK_A="${MOCK_A:-http://127.0.0.1:9901}"
+MOCK_B="${MOCK_B:-http://127.0.0.1:9902}"
+CLIENT_KEY="${CLIENT_KEY:-poc-client-key}"
+MGMT_KEY="${MGMT_KEY:-poc-mgmt-key}"
+AUTH_DIR="${AUTH_DIR:-$POC_ROOT/runtime/auth}"
+RUNTIME_DIR="${RUNTIME_DIR:-$POC_ROOT/runtime}"
+RUNTIME_POLL="${RUNTIME_POLL:-60}"
+
+PASS=0; FAIL=0; SKIP=0
+declare -a RESULTS=()
+
+ok()   { PASS=$((PASS+1));  RESULTS+=("PASS  $1"); echo "PASS  $1"; }
+bad()  { FAIL=$((FAIL+1));  RESULTS+=("FAIL  $1${2:+ — $2}"); echo "FAIL  $1${2:+ — $2}"; }
+skip() { SKIP=$((SKIP+1));  RESULTS+=("SKIP  $1${2:+ — $2}"); echo "SKIP  $1${2:+ — $2}"; }
+
+# ---------- helpers -----------------------------------------------------------
+
+chat() { # chat <model> [extra-json-object] -> body on stdout, $CURL_CODE = http
+	local model="$1" extra="${2:-}"
+	local payload
+	[ -z "$extra" ] && extra='{}'
+	payload=$(jq -nc --arg m "$model" --argjson e "$extra" \
+		'{model:$m,messages:[{role:"user",content:"hi"}]} + $e')
+	CURL_CODE=$(curl -sS -o /tmp/opencode/poc-chat-body.json -w '%{http_code}' \
+		--max-time 45 -X POST "$HOST/v1/chat/completions" \
+		-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+		-d "$payload" 2>/dev/null)
+	cat /tmp/opencode/poc-chat-body.json 2>/dev/null || true
+}
+
+chat_headers() { # same but dumps response headers+body
+	local model="$1" extra="${2:-}"
+	local payload
+	# NB: "${extra:-{}}" is broken in bash (trailing '}'), use explicit default.
+	[ -z "$extra" ] && extra='{}'
+	payload=$(jq -nc --arg m "$model" --argjson e "$extra" '{model:$m,messages:[{role:"user",content:"hi"}]}+$e')
+	curl -sS -i --max-time 45 -X POST "$HOST/v1/chat/completions" \
+		-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+		-d "$payload" 2>/dev/null
+}
+
+dcount() { curl -fsS --max-time 5 "$1/__debug/requests" 2>/dev/null | jq 'length' 2>/dev/null || echo 0; }
+dreset() { curl -fsS --max-time 5 -X POST "$1/__debug/reset" >/dev/null 2>&1 || true; }
+dkeys()  { curl -fsS --max-time 5 "$1/__debug/requests" 2>/dev/null | jq -r '.[].auth' 2>/dev/null; }
+dstatuses() { curl -fsS --max-time 5 "$1/__debug/requests" 2>/dev/null | jq -r '.[].status' 2>/dev/null; }
+models_list() { curl -sS --max-time 10 "$HOST/v1/models" -H "Authorization: Bearer $CLIENT_KEY" 2>/dev/null; }
+
+json_has_model() { # json_has_model <json> <id>
+	echo "$1" | jq -e --arg m "$2" '[.. | objects | select(has("id")) | .id] + [.data[]?.name // empty] | index($m) != null' >/dev/null 2>&1
+}
+
+plugin_present() {
+	models_list | jq -e '[.. | objects | select(has("id")) | .id] | map(select(startswith("ollama-cloud/") or startswith("provider-b/"))) | length > 0' >/dev/null 2>&1
+}
+
+# reset_all_cooldowns clears per-auth quota/cooldown state (429/401/503 windows
+# persist in-memory across test phases and across harness runs on the same
+# host). Uses the management reset endpoint per known auth_index.
+reset_all_cooldowns() {
+	local idxs idx
+	idxs=$(curl -sS --max-time 10 "$HOST/v0/management/auth-files" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+		| jq -r '[.. | objects | .auth_index? // empty] | .[]' 2>/dev/null)
+	for idx in $idxs; do
+		curl -sS --max-time 10 -o /dev/null -X POST "$HOST/v0/management/reset-quota" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+			-d "{\"auth_index\":\"$idx\"}" 2>/dev/null || true
+	done
+}
+
+echo "=================================================================="
+echo " provider-hub POC integration — host=$HOST mocks=$MOCK_A,$MOCK_B"
+echo "=================================================================="
+
+# ---------- T0 harness sanity (mock level) ------------------------------------
+
+if curl -fsS --max-time 5 "$MOCK_A/healthz" >/dev/null 2>&1; then
+	ok "T0a mock-ollama-cloud :9901 healthz"
+else
+	bad "T0a mock-ollama-cloud :9901 healthz" "unreachable"
+fi
+if curl -fsS --max-time 5 "$MOCK_B/healthz" >/dev/null 2>&1; then
+	ok "T0b mock-provider-b :9902 healthz"
+else
+	bad "T0b mock-provider-b :9902 healthz" "unreachable"
+fi
+if curl -fsS --max-time 5 -o /dev/null "$HOST/healthz" 2>/dev/null; then
+	ok "T0c host :$HOST_PORT healthz"
+else
+	bad "T0c host :$HOST_PORT healthz" "host unreachable — aborting remaining tests"
+	echo; printf '%s\n' "${RESULTS[@]}"; echo "SUMMARY: pass=$PASS fail=$FAIL skip=$SKIP"; exit 1
+fi
+
+# Fresh state: clear any cooldowns left by previous runs before asserting.
+reset_all_cooldowns
+
+# ---------- T1 plugin loaded + models -----------------------------------------
+# The host answers /healthz before async plugin registration + per-auth model
+# registration finish — poll for hub models before deciding SKIP.
+PLUGIN_WAIT="${PLUGIN_WAIT:-30}"
+PLUGIN_OK=0
+MODELS_JSON=""
+for i in $(seq 1 "$PLUGIN_WAIT"); do
+	MODELS_JSON=$(models_list)
+	if plugin_present <<<"$MODELS_JSON"; then PLUGIN_OK=1; break; fi
+	# Fast path: no .so staged at all -> don't poll the full window.
+	[ ! -f "$RUNTIME_DIR/plugins/provider-hub.so" ] && break
+	sleep 1
+done
+
+if [ "$PLUGIN_OK" = 1 ] && json_has_model "$MODELS_JSON" "ollama-cloud/m1" \
+	&& json_has_model "$MODELS_JSON" "ollama-cloud/m2" \
+	&& json_has_model "$MODELS_JSON" "provider-b/m1"; then
+	ok "T1 /v1/models contains ollama-cloud/m1,m2 + provider-b/m1"
+elif [ "$PLUGIN_OK" = 0 ]; then
+	skip "T1 models via plugin" "provider-hub models absent (plugin not loaded?)"
+else
+	bad "T1 /v1/models" "missing some of ollama-cloud/m1,m2 provider-b/m1: $(echo "$MODELS_JSON" | jq -c '[..|objects|select(has("id"))|.id]' 2>/dev/null | head -c 300)"
+fi
+
+if [ "$PLUGIN_OK" = 0 ]; then
+	skip "T2 routing ollama-cloud/m1" "plugin absent"
+	skip "T3 routing provider-b/m1" "plugin absent"
+	skip "T4 round-robin" "plugin absent"
+	skip "T5 cooldown" "plugin absent"
+	skip "T6 streaming" "plugin absent"
+	skip "T7 runtime auth add" "plugin absent"
+	skip "T8 management routes" "plugin absent"
+	skip "T9 wrong-instance key" "plugin absent"
+else
+	# ---------- T2 instance routing -------------------------------------------
+	dreset "$MOCK_A"; dreset "$MOCK_B"
+	BODY=$(chat "ollama-cloud/m1")
+	if echo "$BODY" | grep -q 'UPSTREAM=mock-ollama-cloud' && echo "$BODY" | grep -qE 'KEY=oc-k\*{3}[0-9]+'; then
+		ok "T2a ollama-cloud/m1 -> mock-ollama-cloud ($(echo "$BODY" | jq -r '.choices[0].message.content' 2>/dev/null))"
+	else
+		bad "T2a ollama-cloud/m1 marker" "$(echo "$BODY" | head -c 200)"
+	fi
+	sleep 0.3
+	NA=$(dcount "$MOCK_A"); NB=$(dcount "$MOCK_B")
+	[ "$NA" -ge 1 ] && ok "T2b request hit :9901 ($NA)" || bad "T2b" "no hit on :9901"
+	[ "$NB" = 0 ] && ok "T2c no cross-leak to :9902" || bad "T2c" ":9902 saw $NB request(s)"
+
+	# ---------- T3 provider-b routing ------------------------------------------
+	dreset "$MOCK_A"; dreset "$MOCK_B"
+	BODY=$(chat "provider-b/m1")
+	if echo "$BODY" | grep -q 'UPSTREAM=mock-provider-b' && echo "$BODY" | grep -q 'KEY=pb-k'; then
+		ok "T3a provider-b/m1 -> mock-provider-b KEY=pb-*"
+	else
+		bad "T3a provider-b/m1 marker" "$(echo "$BODY" | head -c 200)"
+	fi
+	sleep 0.3
+	NA=$(dcount "$MOCK_A"); NB=$(dcount "$MOCK_B")
+	[ "$NB" -ge 1 ] && ok "T3b request hit :9902 ($NB)" || bad "T3b" "no hit on :9902"
+	[ "$NA" = 0 ] && ok "T3c no cross-leak to :9901" || bad "T3c" ":9901 saw $NA request(s)"
+
+	# ---------- T4 round-robin over 2 keys -------------------------------------
+	dreset "$MOCK_A"
+	for _ in 1 2 3 4; do chat "ollama-cloud/m1" >/dev/null; done
+	sleep 0.3
+	KEYS=$(dkeys "$MOCK_A" | sort | uniq -c | awk '{print $2":"$1}' | paste -sd, -)
+	TOT=$(dcount "$MOCK_A")
+	C1=$(dkeys "$MOCK_A" | grep -c 'oc-k\*\*\*1' || true)
+	C2=$(dkeys "$MOCK_A" | grep -c 'oc-k\*\*\*2' || true)
+	if [ "$TOT" = 4 ] && [ "$C1" = 2 ] && [ "$C2" = 2 ]; then
+		ok "T4 round-robin oc-key-1/oc-key-2 ($KEYS)"
+	else
+		bad "T4 round-robin" "hits=$KEYS (want 2x oc-k***1 + 2x oc-k***2 in 4 calls)"
+	fi
+
+	# ---------- T5 429 -> cooldown/failover ------------------------------------
+	# Round-robin alternates: probe once to learn which key served; the NEXT
+	# pick is the other key, so __force429_key__ must target that one. Only the
+	# targeted credential is throttled — the host must retry the remaining one.
+	dreset "$MOCK_A"
+	PROBE=$(chat "ollama-cloud/m1")
+	PROBED=$(echo "$PROBE" | jq -r '.choices[0].message.content // ""' | grep -oE 'oc-k\*\*\*[0-9]+')
+	case "$PROBED" in
+		'oc-k***1') RAW_TARGET="oc-key-2"; TARGET="oc-k***2" ;;
+		'oc-k***2') RAW_TARGET="oc-key-1"; TARGET="oc-k***1" ;;
+		*) RAW_TARGET="" ;;
+	esac
+	if [ -z "$RAW_TARGET" ]; then
+		bad "T5 cooldown setup" "could not determine serving key from: $(echo "$PROBE" | head -c 120)"
+	else
+		dreset "$MOCK_A"
+		# The marker rides inside message content so payload translation cannot
+		# strip it; the mock 429s only when the named key carries the request.
+		B=$(chat "ollama-cloud/m1" "{\"messages\":[{\"role\":\"user\",\"content\":\"__force429_key__:$RAW_TARGET\"}]}")
+		sleep 0.3
+		S429=$(dstatuses "$MOCK_A" | grep -c '^429' || true)
+		SEEN_KEYS=$(dkeys "$MOCK_A" | sort -u | tr '\n' ' ')
+		if echo "$B" | grep -q 'MARKER_OK'; then
+			ok "T5a 429 on $TARGET -> host retried other credential, request succeeded (upstream 429s=$S429, keys=[$SEEN_KEYS])"
+		else
+			bad "T5a 429 failover" "request failed: $(echo "$B" | head -c 160)"
+		fi
+		if [ "$(echo "$SEEN_KEYS" | wc -w)" -ge 2 ]; then
+			ok "T5b retry hit a different credential ($SEEN_KEYS)"
+		else
+			bad "T5b retry on other credential" "only seen: $SEEN_KEYS (429s=$S429)"
+		fi
+		# Cooldown is per (auth, model): the throttled key must be skipped for m1
+		# immediately afterwards while the other key keeps serving.
+		dreset "$MOCK_A"
+		for _ in 1 2; do chat "ollama-cloud/m1" >/dev/null; done
+		sleep 0.3
+		AFTER=$(dkeys "$MOCK_A" | sort -u | tr '\n' ' ')
+		if echo "$AFTER" | grep -qF "$TARGET"; then
+			bad "T5c cooldown window" "throttled key $TARGET still serving m1 right after 429 (seen: $AFTER)"
+		else
+			ok "T5c throttled key $TARGET cooled down; survivors serve m1 ($AFTER)"
+		fi
+	fi
+
+	# ---------- T6 streaming ----------------------------------------------------
+	dreset "$MOCK_A"
+	RESP=$(chat_headers "ollama-cloud/m1" '{"stream":true}')
+	if echo "$RESP" | grep -q '^data:' && echo "$RESP" | grep -q 'data: \[DONE\]'; then
+		ok "T6 streaming SSE (data: lines + [DONE])"
+	else
+		bad "T6 streaming" "no SSE payload: $(echo "$RESP" | head -c 200)"
+	fi
+	sleep 0.3
+	NA=$(dcount "$MOCK_A")
+	[ "$NA" -ge 1 ] && ok "T6b stream reached upstream :9901" || bad "T6b" "no upstream hit"
+
+	# ---------- T7 runtime auth add ---------------------------------------------
+	dreset "$MOCK_A"; dreset "$MOCK_B"
+	cat > "$AUTH_DIR/provider-hub-ollama-cloud-key-3.json" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-3","name":"oc-3","models":["m3"]}
+EOF
+	NEWOK=0; ELAPSED=0
+	for i in $(seq 1 "$RUNTIME_POLL"); do
+		sleep 1; ELAPSED=$i
+		MODELS_JSON=$(models_list)
+		if json_has_model "$MODELS_JSON" "ollama-cloud/m3"; then NEWOK=1; break; fi
+	done
+	if [ "$NEWOK" = 1 ]; then
+		ok "T7a runtime auth file -> model ollama-cloud/m3 appeared in ${ELAPSED}s"
+		B=$(chat "ollama-cloud/m3")
+		sleep 0.3
+		if echo "$B" | grep -q 'MARKER_OK' && dkeys "$MOCK_A" | grep -q 'oc-k\*\*\*3'; then
+			ok "T7b ollama-cloud/m3 callable via oc-key-3"
+		else
+			bad "T7b ollama-cloud/m3 call" "$(echo "$B" | head -c 160); keys-seen: $(dkeys "$MOCK_A" | sort -u | tr '\n' ' ')"
+		fi
+	else
+		# Distinguish: auth registered but models not published vs not parsed at all.
+		USED3=0
+		for _ in 1 2 3 4 5 6; do chat "ollama-cloud/m1" >/dev/null; done
+		sleep 0.3
+		dkeys "$MOCK_A" | grep -q 'oc-k\*\*\*3' && USED3=1
+		if [ "$USED3" = 1 ]; then
+			bad "T7a runtime model publish" "auth oc-key-3 IS schedulable (m1 hits seen) but host/plugin did not refresh per-auth model list to include m3 — model.for_auth must honor auth-file models"
+		else
+			bad "T7a runtime auth add" "oc-key-3 never became schedulable within ${RUNTIME_POLL}s (watcher/auth.parse path broken or file format rejected)"
+		fi
+	fi
+	rm -f "$AUTH_DIR/provider-hub-ollama-cloud-key-3.json"; sleep 0.5
+
+	# ---------- T8 management ---------------------------------------------------
+	CODE=$(curl -sS -o /tmp/opencode/poc-mgmt.json -w '%{http_code}' --max-time 10 \
+		"$HOST/v0/management/plugins/provider-hub/status" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	MGMT_BODY=$(cat /tmp/opencode/poc-mgmt.json 2>/dev/null)
+	if [ "$CODE" = 200 ] && echo "$MGMT_BODY" | jq -e . >/dev/null 2>&1; then
+		ok "T8a GET /v0/management/plugins/provider-hub/status -> 200 JSON"
+	else
+		bad "T8a management status" "http=$CODE body=$(echo "$MGMT_BODY" | head -c 120)"
+	fi
+	if echo "$MGMT_BODY" | grep -q 'oc-key-1'; then
+		bad "T8b key masking" "response leaks raw key oc-key-1"
+	else
+		ok "T8b status does not leak oc-key-1"
+	fi
+	CODE2=$(curl -sS -o /tmp/opencode/poc-ui.html -w '%{http_code}' --max-time 10 \
+		"$HOST/v0/resource/plugins/provider-hub/ui" 2>/dev/null)
+	if [ "$CODE2" = 200 ] && grep -qi '<html\|<div\|<!doctype' /tmp/opencode/poc-ui.html 2>/dev/null; then
+		ok "T8c GET /v0/resource/plugins/provider-hub/ui (no auth) -> 200 HTML"
+	else
+		bad "T8c resource ui" "http=$CODE2 body=$(head -c 120 /tmp/opencode/poc-ui.html 2>/dev/null)"
+	fi
+
+	# ---------- T9 wrong-instance key (defense in depth) ------------------------
+	dreset "$MOCK_A"; dreset "$MOCK_B"
+	# The plugin mints its own auth file names (provider-hub-<inst>-<key>.json);
+	# poison whichever file carries the provider-b credential.
+	PB_FILE=$(grep -l '"instance"[[:space:]]*:[[:space:]]*"provider-b"' "$AUTH_DIR"/*.json 2>/dev/null | head -1)
+	if [ -z "$PB_FILE" ]; then
+		bad "T9 setup" "no provider-b auth file under $AUTH_DIR"
+	else
+		PB_BASE=$(basename "$PB_FILE")
+		cat > "$PB_FILE" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"provider-b","upstream_key":"oc-key-1","name":"pb-poison"}
+EOF
+		sleep 3  # let the watcher re-parse
+		for _ in 1 2 3; do chat "provider-b/m1" >/dev/null; done
+		sleep 0.3
+		if dkeys "$MOCK_B" | grep -q 'oc-k\*\*\*1'; then
+			bad "T9 wrong-instance key" "request to provider-b executed with ollama-cloud credential oc-key-1 (401 at upstream)"
+		else
+			ok "T9 wrong-instance key never reaches provider-b"
+		fi
+		cat > "$PB_FILE" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"provider-b","upstream_key":"pb-key-1","name":"pb-1"}
+EOF
+		sleep 2
+		reset_all_cooldowns  # T9's 401 leaves a 30m cooldown on the pb auth
+	fi
+fi
+
+# ---------- summary -----------------------------------------------------------
+
+echo
+echo "============================== SUMMARY ============================"
+printf '%s\n' "${RESULTS[@]}"
+echo "-------------------------------------------------------------------"
+echo "pass=$PASS fail=$FAIL skip=$SKIP"
+[ "$FAIL" = 0 ]

@@ -1,0 +1,369 @@
+// Command mock-upstream is a deterministic OpenAI-compatible upstream used by
+// the provider-hub POC test harness. One binary serves both mock providers via
+// flags (-name/-port/-keys/-models).
+//
+// Contract reference: poc/CONTRACT.md §5.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// chatRequest mirrors the subset of an OpenAI chat.completions request the POC
+// exercises. Raw is kept so trigger fields unknown to this struct still work.
+type chatRequest struct {
+	Model         string          `json:"model"`
+	Stream        bool            `json:"stream"`
+	StreamOptions json.RawMessage `json:"stream_options"`
+	Force429      bool            `json:"force429"`
+	// Force429Key triggers a one-shot 429 only for the named raw key. Other
+	// keys are unaffected — used by the cooldown acceptance test to prove
+	// per-credential failover.
+	Force429Key string `json:"force429_key"`
+	KeyPrefix   string `json:"key_prefix"`
+}
+
+// debugEntry is one recorded upstream request. The masked credential is
+// emitted twice: "auth_header_masked" (task spec) and "auth" (contract §5
+// shorthand), both with the same value.
+type debugEntry struct {
+	TS     string `json:"ts"`
+	Path   string `json:"path"`
+	Auth   string `json:"auth_header_masked"`
+	AuthV2 string `json:"auth"`
+	Status int    `json:"status"`
+	Body   string `json:"body"`
+}
+
+type server struct {
+	name    string
+	keys    map[string]string // raw key -> masked label
+	models  map[string]bool   // allowed models
+	mu      sync.Mutex
+	fired   map[string]bool // key -> 429 already consumed
+	reqs    []debugEntry
+	started time.Time
+}
+
+// maskKey renders a credential as "<first 4 chars>***<last char>", e.g.
+// "oc-key-1" -> "oc-k***1", "pb-key-1" -> "pb-k***1". Keys of 5 chars or
+// fewer collapse to "***".
+func maskKey(k string) string {
+	if len(k) <= 5 {
+		return "***"
+	}
+	return k[:4] + "***" + k[len(k)-1:]
+}
+
+func (s *server) record(path, authHeader string, status int, body []byte) {
+	key := strings.TrimPrefix(strings.TrimSpace(authHeader), "Bearer ")
+	masked := maskKey(key)
+	s.mu.Lock()
+	s.reqs = append(s.reqs, debugEntry{
+		TS:     time.Now().UTC().Format(time.RFC3339Nano),
+		Path:   path,
+		Auth:   masked,
+		AuthV2: masked,
+		Status: status,
+		Body:   string(body),
+	})
+	s.mu.Unlock()
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *server) logf(format string, args ...any) {
+	log.Printf("[%s] "+format, append([]any{s.name}, args...)...)
+}
+
+func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "name": s.name})
+}
+
+func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
+	data := make([]map[string]any, 0, len(s.models))
+	for m := range s.models {
+		data = append(data, map[string]any{
+			"id":       m,
+			"object":   "model",
+			"created":  s.started.Unix(),
+			"owned_by": s.name,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// handleTags serves the Ollama-flavoured model list (contract §5).
+func (s *server) handleTags(w http.ResponseWriter, r *http.Request) {
+	models := make([]map[string]any, 0, len(s.models))
+	for m := range s.models {
+		models = append(models, map[string]any{
+			"name":         m,
+			"model":        m,
+			"modified_at":  s.started.UTC().Format(time.RFC3339),
+			"size":         0,
+			"digest":       "abc",
+			"details":      map[string]any{},
+			"capabilities": []string{"completion", "tools"},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
+func (s *server) handleDebugRequests(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	out := make([]debugEntry, len(s.reqs))
+	copy(out, s.reqs)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *server) handleDebugReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.Lock()
+	s.reqs = nil
+	s.fired = map[string]bool{}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"reset": true})
+}
+
+// should429 fires at most once per key per reset (per-key counter, contract
+// §5): the first triggering request from a key gets 429, later ones succeed.
+func (s *server) should429(key string, trigger bool) bool {
+	if !trigger {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fired[key] {
+		return false
+	}
+	s.fired[key] = true
+	return true
+}
+
+func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string) {
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	parts := []string{
+		"UPSTREAM=" + s.name + " ",
+		"KEY=" + keyLabel + " ",
+		"MARKER_OK",
+	}
+	for i, p := range parts {
+		chunk := map[string]any{
+			"id":      "chatcmpl-x",
+			"object":  "chat.completion.chunk",
+			"created": time.Now().Unix(),
+			"model":   req.Model,
+			"choices": []map[string]any{{
+				"index": 0,
+				"delta": deltaFor(i, p),
+			}},
+		}
+		b, _ := json.Marshal(chunk)
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	if streamWantsUsage(req.StreamOptions) {
+		usageChunk := map[string]any{
+			"id":      "chatcmpl-x",
+			"object":  "chat.completion.chunk",
+			"created": time.Now().Unix(),
+			"model":   req.Model,
+			"choices": []any{},
+			"usage": map[string]any{
+				"prompt_tokens":     3,
+				"completion_tokens": len(parts),
+				"total_tokens":      3 + len(parts),
+			},
+		}
+		b, _ := json.Marshal(usageChunk)
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	fmt.Fprint(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func deltaFor(i int, content string) map[string]any {
+	d := map[string]any{"content": content}
+	if i == 0 {
+		d["role"] = "assistant"
+	}
+	return d
+}
+
+func streamWantsUsage(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var opts struct {
+		IncludeUsage bool `json:"include_usage"`
+	}
+	return json.Unmarshal(raw, &opts) == nil && opts.IncludeUsage
+}
+
+func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		// decode twice: once typed, once recorded raw
+		chatRequest
+	}
+	raw := make([]byte, 0, 64<<10)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Body.Read(buf)
+		raw = append(raw, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	_ = json.Unmarshal(raw, &body.chatRequest)
+
+	auth := r.Header.Get("Authorization")
+	key := strings.TrimPrefix(strings.TrimSpace(auth), "Bearer ")
+
+	status := http.StatusOK
+	defer func() { s.record(r.URL.Path, auth, status, raw) }()
+
+	if _, ok := s.keys[key]; !ok {
+		status = http.StatusUnauthorized
+		writeJSON(w, status, map[string]string{"error": "invalid api key"})
+		return
+	}
+	label := s.keys[key]
+
+	// Special 429 probe model: allowed implicitly even though it is not in
+	// the configured models list.
+	if !s.models[body.Model] && body.Model != "m-429" {
+		status = http.StatusNotFound
+		writeJSON(w, status, map[string]string{"error": "model not found: " + body.Model})
+		return
+	}
+
+	// Trigger detection. Custom top-level fields may be stripped when the
+	// caller translates the payload, so the reliable probe channels are the
+	// model name and message-content markers, which always pass through:
+	//   "__force429__"            -> throttle the key on this request
+	//   "__force429_key__:<key>"  -> throttle only when <key> made the request
+	trigger := body.Force429 ||
+		strings.HasPrefix(body.KeyPrefix, "fail429") ||
+		body.Model == "m-429" ||
+		strings.Contains(string(raw), "__force429__") ||
+		(body.Force429Key != "" && body.Force429Key == key) ||
+		strings.Contains(string(raw), "__force429_key__:"+key)
+	if s.should429(key, trigger) {
+		status = http.StatusTooManyRequests
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, status, map[string]string{"error": "rate limited"})
+		return
+	}
+
+	s.logf("chat model=%s key=%s stream=%v", body.Model, label, body.Stream)
+	if body.Stream {
+		s.stream(w, body.chatRequest, label)
+		return
+	}
+
+	content := "UPSTREAM=" + s.name + " KEY=" + label + " MARKER_OK"
+	writeJSON(w, status, map[string]any{
+		"id":      "chatcmpl-x",
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   body.Model,
+		"choices": []map[string]any{{
+			"index": 0,
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": content,
+			},
+			"finish_reason": "stop",
+		}},
+		"usage": map[string]any{
+			"prompt_tokens":     3,
+			"completion_tokens": 3,
+			"total_tokens":      6,
+		},
+	})
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func main() {
+	var (
+		name      = flag.String("name", "mock-upstream", "instance name used in response markers")
+		addr      = flag.String("addr", "", "listen address (overrides -port)")
+		port      = flag.Int("port", 9901, "listen port when -addr is empty")
+		keysCSV   = flag.String("keys", "oc-key-1", "comma-separated valid API keys")
+		modelsCSV = flag.String("models", "m1", "comma-separated model IDs")
+	)
+	flag.Parse()
+
+	listen := *addr
+	if listen == "" {
+		listen = fmt.Sprintf("127.0.0.1:%d", *port)
+	}
+
+	s := &server{
+		name:    *name,
+		keys:    map[string]string{},
+		models:  map[string]bool{},
+		fired:   map[string]bool{},
+		started: time.Now(),
+	}
+	for _, k := range splitCSV(*keysCSV) {
+		s.keys[k] = maskKey(k)
+	}
+	for _, m := range splitCSV(*modelsCSV) {
+		s.models[m] = true
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.handleHealthz)
+	mux.HandleFunc("/v1/chat/completions", s.handleChat)
+	mux.HandleFunc("/v1/models", s.handleModels)
+	mux.HandleFunc("/api/tags", s.handleTags)
+	mux.HandleFunc("/__debug/requests", s.handleDebugRequests)
+	mux.HandleFunc("/__debug/reset", s.handleDebugReset)
+
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		log.Fatalf("[%s] listen %s: %v", *name, listen, err)
+	}
+	s.logf("listening on %s keys=%d models=%v", listen, len(s.keys), s.models)
+	if err := http.Serve(ln, mux); err != nil {
+		log.Fatalf("[%s] serve: %v", *name, err)
+	}
+}

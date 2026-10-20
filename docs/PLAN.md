@@ -1,0 +1,76 @@
+# PLAN — provider-hub v0.1.0
+
+## Scope v0.1.0
+
+Một `provider-hub.so` duy nhất: capabilities `auth_provider` + `model_provider`(oauth) + `executor` + `management`; provider đầu tiên **Ollama Cloud** qua generic OpenAI-compat adapter; Provider Manager UI MVP; không có provider thứ hai đầy đủ.
+
+## Điều kiện tiên quyết
+
+- Go ≥1.26 (`~/.local/go`, đã cài 1.27.3). CLIProxyAPI v8.0.35 binary: `/tmp/opencode/cliproxy-8.0.35/cli-proxy-api`.
+- POC code `poc/plugin` là seed — productionize vào `cmd/` + `internal/`.
+
+## Task plan (thứ tự)
+
+### Task 1 — Promotion POC → core
+
+Đưa `poc/plugin` thành `cmd/provider-hub` + `internal/{abi,core/*}` ở root module `github.com/vuhuynh450/cliproxyapi-provider-hub`. Giữ nguyên ABI glue (đã verify host thật). Tách `internal/hub` → `core/{config,registry,auth,catalog,executor,streaming}`. Chuyển upstream call sang `host.http.*` callbacks (`host.http.do`, `host.http.do_stream`, `host.http.cancel`). Unit test cho config parse, classifyCredential, sig, error mapping, chunk formatting.
+
+### Task 2 — Dynamic model discovery (catalog)
+
+`catalog` service per instance: `GET <base>/api/tags` (ollamacloud) / `GET <base>/v1/models` (generic) → lọc `capabilities` chứa `completion`; cache `atomic.Pointer`; refresh interval config; last-known-good khi lỗi; `model.for_auth` đọc catalog snapshot của instance thay vì config `models` tĩnh (giữ override `models` nếu user muốn khóa list). Auth dir models mới → conductor pick-up (đã verify qua T7). Manual include/exclude. Không block register khi discovery fail.
+
+### Task 3 — Ollama Cloud adapter hoàn chỉnh
+
+`internal/providers/ollamacloud`: `base-url=https://ollama.com`; discovery `/api/tags` + optional `/api/show` cho context length; chat `/v1/chat/completions`; `stream_options.include_usage`; tool calling pass-through; field restrictions (bỏ `tool_choice`,`n`,`logit_bias`,image URL→base64 warning); `quota` map `GET /api/balance` nếu khai `quota_provider`. Error mapping theo `{"error":msg}`.
+
+### Task 4 — Generic OpenAI-compat adapter (config-only provider)
+
+`internal/providers/openaicompat`: base-url tùy ý (HTTPS public mặc định + SSRF guard), discovery `/v1/models`, chat `/v1/chat/completions`. Dùng để UI "Add custom provider" không cần rebuild — và là provider-b thật trong tests.
+
+### Task 5 — Provider Manager UI MVP
+
+`internal/management`: routes authenticated: `GET /status`, `GET /instances`, `POST /instances` (add provider instance → mint auths → models xuất hiện), `PUT /instances/{id}`, `POST /instances/{id}/disable|enable`, `DELETE /instances/{id}` (remove auth files → models biến mất), `POST /instances/{id}/refresh`, `GET /instances/{id}/models`. Resources: single-page HTML+JS embed. Key handoff: localStorage CPAMC → fallback form nhập management key → sessionStorage. Validation + redact + SSRF guard.
+
+### Task 6 — Streaming & cancel polish
+
+`host.http.do_stream` + `host.http.cancel`; chunk `model` field rewrite sang public ID; mid-stream upstream error → emit error chunk + close; request-path format handling đầy đủ (Claude/Responses path → `data:` prefix); `ExecutorStreamChunk` error propagation.
+
+### Task 7 — Config reconfigure hot path
+
+`plugin.reconfigure`: diff instances → mint/remove auths; giữ snapshot cũ khi invalid (đã có); in-flight requests dùng snapshot cũ; `ConfigFields` metadata để CPAMC render form.
+
+### Task 8 — Tests
+
+- Unit: config, auth bind/sign, catalog cache, error map, chunk format, management handlers.
+- Integration (promote từ `poc/`): giữ `tests/integration.sh` 22 check + thêm: runtime add instance qua management route, disable instance → model biến mất, `host.http` path, Responses/Claude client path smoke (translator native).
+- Race: `-race` unit tests; concurrent request test.
+
+### Task 9 — Build & packaging
+
+Makefile (`build`, `test`, `poc`, `integration`, `release`), versioned output `provider-hub-v0.1.0.so` + checksums, GitHub Actions (linux/amd64; manylinux nếu cần glibc compat — verify glibc của release binary host), `.gitignore`, LICENSE.
+
+### Task 10 — Docs & examples
+
+README (install, config, first chat), `docs/OLLAMA_CLOUD.md`, `docs/PROVIDER_GUIDE.md` (thêm provider), `docs/TESTING.md`, `docs/LIMITATIONS.md`, `examples/config.example.yaml` + `.env.example`, curl examples.
+
+## Definition of Done (v0.1.0)
+
+- [ ] Tất cả acceptance POC vẫn xanh trên productionized code
+- [ ] Ollama Cloud: discovery động thật (`/api/tags`), chat+stream+tools qua host http callbacks
+- [ ] Add instance qua UI → models xuất hiện + callable không restart
+- [ ] Disable/remove instance → models biến mất khỏi `/v1/models` và không route
+- [ ] Không leak secret (status/logs/UI); SSRF guard cho custom base-url
+- [ ] `go test -race ./...` xanh; integration 22+ check xanh
+- [ ] `.so` release artifact + checksums; docs đầy đủ
+- [ ] Các giới hạn ghi trong LIMITATIONS.md (darwin/amd64, secret single-node, model.static staleness, …)
+
+## Milestones
+
+| M | Nội dung | Gate |
+|---|---|---|
+| M1 | Task 1–2 xong, integration xanh | core ổn định |
+| M2 | Task 3–4 | ollamacloud + generic adapter |
+| M3 | Task 5–7 | UI MVP + hot reconfigure |
+| M4 | Task 8–10 | release-ready |
+
+## Rủi ro chính → RISKS.md
