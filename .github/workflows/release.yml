@@ -1,0 +1,40 @@
+name: Release
+
+# Tag pushes only: v1.2.3 -> VERSION=1.2.3. Produces dist/ artifacts
+# (.so + checksums.txt + sbom) and uploads them as a workflow artifact.
+# Publishing to a plugin store is intentionally out of scope.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: make release
+        run: make release VERSION=${GITHUB_REF_NAME#v}
+        # scripts/release.sh builds linux/amd64 inside manylinux2014 when
+        # docker is available (it is, on ubuntu-latest) -> glibc 2.17
+        # baseline matching the CLIProxyAPI release binary.
+
+      - name: verify artifacts
+        run: |
+          ls -la dist/
+          file dist/*.so
+          nm -D dist/*.so | grep cliproxy_plugin_init
+          (cd dist && sha256sum -c checksums.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: provider-hub-${{ github.ref_name }}
+          path: dist/
+          if-no-files-found: error

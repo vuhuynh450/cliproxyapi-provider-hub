@@ -1,0 +1,90 @@
+# config.example.yaml — ví dụ config CLIProxyAPI v8 cho provider-hub.
+# Chỉ bao gồm các section liên quan; copy vào config.yaml của host và chỉnh.
+#
+# QUAN TRỌNG — hai cờ enable:
+#   plugins.enabled: true                        (master switch, default false)
+#   plugins.configs.provider-hub.enabled: true   (per-plugin, default FALSE)
+# Copy provider-hub.so vào plugins.dir KHÔNG đủ nếu thiếu một trong hai.
+#
+# Env vars: config YAML của host KHÔNG expand ${VAR}. Ghi key trực tiếp
+# vào keys[] (và chmod 600 file), hoặc render config lúc deploy
+# (envsubst/sed/secret manager). File .env.example là contract tham khảo
+# cho bước render đó — không phải file host tự đọc.
+
+config-version: 8
+
+server:
+  host: "127.0.0.1"      # giữ loopback nếu không cần remote access
+  port: 8317
+  # max-request-body-bytes: 0
+
+management:
+  allow-remote: false    # true nếu quản trị từ xa (kèm TLS/reverse proxy)
+  secret-key: "change-me-strong-management-key"
+  # disable-control-panel: true   # tắt CPAMC nếu không dùng web UI
+
+access:
+  api-keys:
+    - "change-me-client-key"   # client gọi /v1/* dùng key này
+
+# Thư mục auth: plugin mint credential files (provider-hub-*.json),
+# secret ring (.provider-hub-secret) và overlay (provider-hub.overlay)
+# vào đây — phải ghi được bởi user chạy host, permission 0600/0700.
+oauth:
+  auth-dir: "~/.cli-proxy-api"
+
+routing:
+  strategy: "round-robin"   # conductor native: RR giữa các key của instance
+  session-affinity: false
+
+observability:
+  logs:
+    debug: true
+
+plugins:
+  enabled: true             # (a) master switch — default false
+  dir: "plugins"            # copy provider-hub.so vào đây
+  configs:
+    provider-hub:
+      enabled: true         # (b) bắt buộc — default false!
+      priority: 10
+      # ---------------------------------------------------------------
+      # Mọi key dưới đây được truyền nguyên xi cho plugin (config_yaml).
+      # Field instance kebab-case hoặc snake_case đều được.
+      # ---------------------------------------------------------------
+      instances:
+        # --- Ollama Cloud (adapter có sẵn, base-url mặc định) ---------
+        ollama-cloud:
+          adapter: ollamacloud
+          # base-url: https://ollama.com     # default — chỉ khai để override
+          keys:
+            - "sk-your-ollama-key-1"         # từ ollama.com/settings/keys
+            # - "sk-your-ollama-key-2"       # nhiều key → RR + failover
+          # models: ["gemma4:31b"]           # include-list (rỗng = publish cả catalog)
+          # exclude: ["clef:27b"]            # loại khỏi publish
+          refresh-interval: "5m"             # clamp 30s–1h
+          # disabled: false
+
+        # --- Generic OpenAI-compatible (custom provider) ---------------
+        my-provider:
+          adapter: openai-compat             # alias hợp lệ: openai-chat, rỗng
+          base-url: "https://api.provider.example"   # https + public IP bắt buộc
+          keys: ["sk-provider-key"]
+          # models: ["model-a", "model-b"]   # khóa danh sách publish cố định
+          refresh-interval: "10m"
+
+        # --- Dev/on-prem http + private IP (SSRF guard bypass) ---------
+        # local-llm:
+        #   adapter: openai-compat
+        #   base-url: "http://192.168.1.50:8080"
+        #   allow-private-upstream: true     # BẮT BUỘC cho http/private IP
+        #   keys: ["local-key"]
+        #   refresh-interval: "30s"
+
+# Ghi chú:
+# - Instance thêm qua Provider Manager UI
+#   (/v0/resource/plugins/provider-hub/ui) persist vào
+#   <auth-dir>/provider-hub.overlay — sống sót restart và config reload,
+#   không cần khai ở đây.
+# - DELETE instance config-owned qua API bị từ chối (409 config_owned):
+#   dùng disable hoặc sửa file này.

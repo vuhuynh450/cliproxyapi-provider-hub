@@ -48,11 +48,13 @@ Chunk `model` rewrite → public ID (T13a); mid-stream upstream error → error 
 
 Integration: **52 PASS / 0 FAIL / 2 SKIP** (T13c alternate path — host không expose /v1/responses hay /v1/messages; T13d host config reload không mô phỏng được — unit covered).
 
-### Task 8 — Tests
+### Task 8 — Tests ✅ DONE (2026-10-20, 62/62/2)
 
-- Unit: config, auth bind/sign, catalog cache, error map, chunk format, management handlers.
-- Integration (promote từ `poc/`): giữ `tests/integration.sh` 22 check + thêm: runtime add instance qua management route, disable instance → model biến mất, `host.http` path, Responses/Claude client path smoke (translator native).
-- Race: `-race` unit tests; concurrent request test.
+- T14a 24 concurrent mixed instances: all-200, cross-leak 0. T14b client abort → upstream stream closed ≤5s. T14c/d config reload thật qua `PATCH /v0/management/plugins/:id/config`: interval đổi + instance invalid → host drop caps → models retract (host semantics), restore OK.
+- `count_tokens` (O1): host gọi thật → estimate len/4 (translator Claude path ghi nhận).
+- `quota_provider` (O4): implement đầy đủ — `quota.fetch` → `/api/balance` → `included_balance_usd` (live verified).
+- Flake fixes: showCache singleton key, stale unsigned auth file (del qua `/v0/management/auth-files?name=`).
+- `make integration/test/vet` verified.
 
 ### Task 9 — Build & packaging
 

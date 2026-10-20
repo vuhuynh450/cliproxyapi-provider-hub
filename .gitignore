@@ -3,6 +3,7 @@
 *.h
 *.dll
 *.dylib
+provider-hub*.so
 bin/
 dist/
 

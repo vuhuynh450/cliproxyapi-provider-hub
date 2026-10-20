@@ -1,0 +1,116 @@
+# LIMITATIONS — provider-hub v0.1.0
+
+Giới hạn đã biết, nhóm theo chủ đề. Mục "Ghi nhận" = hành vi cố ý/by-design;
+mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
+
+## Platform & packaging
+
+- **darwin/amd64 không được hỗ trợ** — Go c-shared + TLS trên darwin
+  (golang/go#38692). Build/ship: linux/amd64, linux/arm64, darwin/arm64,
+  windows/amd64.
+- **`.so` image không bao giờ unload** — host `dlopen` shadow-copy và không
+  `dlclose`; `plugin.shutdown` chỉ gỡ capability. Mỗi lần update `.so` =
+  +1 image map trong process cho tới khi restart host (ghi nhận, memory
+  nhẹ). Dùng versioned filename + restart định kỳ.
+- **`poc/plugin/` là POC artifact**, module riêng, chỉ chấp nhận
+  `adapter: openai-chat`, không có discovery/management — KHÔNG phải
+  production plugin. `.so` production là `provider-hub.so` ở root
+  (`make build`). `hub-adapter:` trong config chỉ tồn tại để POC config
+  chạy được trên cả hai build — config production chỉ cần `adapter:`.
+
+## Secrets & credential store
+
+- **Secret signing single-node** — `.provider-hub-secret` trong auth-dir,
+  file local của node. Rotation hỗ trợ (ring ≤8 entries: active sign, tất
+  cả verify), nhưng **multi-node/shared secret chưa có**: 2 replica với
+  secret khác nhau sẽ reject sig của nhau (file minted node A = `bad-sig`
+  trên node B → prune + re-mint — hoạt động nhưng file bị churn). Cần
+  cơ chế shared secret (O3) cho cluster.
+- **Key upstream lưu cleartext** trong auth file (0600) và overlay —
+  không encrypt at rest. Bảo vệ `oauth.auth-dir` bằng FS permissions.
+- **Unsigned credential files được chấp nhận** (by-design file-drop
+  flow): key ∈ config của instance đó, hoặc không bound instance nào
+  khác. File-drop = trust path — ai ghi được auth-dir đều thêm credential
+  được. Key bound sang instance khác (`foreign-key`) / sig sai → reject
+  ở parse lẫn executor.
+- **`model.static` bị host skip** dưới `executor_model_scope: "oauth"` —
+  `/v1/models` chỉ có model publish per-auth (`model.for_auth`). Đây là
+  chống launder catalog by-design; hệ quả: tools đọc model list "global"
+  phía host chỉ thấy union của per-auth registrations.
+- **`host.auth.delete` không tồn tại** — xóa credential = `os.Remove`
+  file; và `rm` file đã registered mà không qua management API có thể bị
+  host re-materialize (test harness đã gặp — dùng
+  `DELETE /v0/management/auth-files?name=` trước `rm`).
+
+## Request surface
+
+- **`executor_input_formats`/`output_formats` chỉ `chat-completions`** —
+  request protocol khác phụ thuộc translator phía host.
+- **`/v1/responses` (OpenAI Responses) và `/v1/messages` (Claude) chưa
+  được verify end-to-end** — POC host không expose 2 client routes đó
+  (T13c SKIP). Bảng framing SSE cho path khác đã unit-test
+  (`NeedsSSEPrefix`), nhưng chưa có integration.
+- **`count_tokens` là ước lượng** `len(payload)/4` — generic upstream
+  không có endpoint đếm token; trả `{input_tokens, total_tokens}` cùng
+  giá trị. Không phải tokenizer thật.
+- **`executor.http_request` → 501 `not_supported`** — không raw HTTP
+  passthrough.
+- **`tool_choice` bị strip trên `ollamacloud`** (cùng `n`, `logit_bias`,
+  `user`, `logprobs`, `top_logprobs` — upstream reject/ignore [docs]);
+  warning qua `host.log`. `tools` vẫn pass-through.
+- **Image URL remote không hỗ trợ trên ollamacloud** — chỉ base64 data
+  URI; request mang `http(s)://` image URL được forward kèm warning
+  (upstream sẽ lỗi) [docs].
+- **Mid-stream NDJSON (native `/api/chat`) chưa support** — plugin chỉ
+  proxy OpenAI-compat `/v1/chat/completions` SSE; upstream NDJSON không
+  parse.
+- **`Retry-After` không forward structural** — RPC envelope không có
+  trường; plugin append `(retry-after: Ns)` vào message. Cooldown native
+  per-(auth,model) vẫn áp theo status 429/5xx. Stream-open failure mất
+  response headers hoàn toàn (host stream bridge không trả).
+- **Instance/model naming**: upstream model name chứa `/` bị reject lúc
+  validate (`models`/`exclude`) — public id `<instance>/<model>` một
+  level; discovered name có `/` sẽ không khớp include-list (lọc hết).
+
+## Management surface
+
+- **Route exact-path + `?id=`** — host không hỗ trợ path params;
+  `/instances/{id}` không tồn tại, dùng `?id=` hoặc `"id"` trong body.
+- **DELETE chỉ cho UI-managed** — instance config-owned → 409
+  `config_owned` (disable hoặc sửa YAML thay thế).
+- **Resource route `/ui` public** — host mount `/v0/resource/plugins/<id>/`
+  không auth (GET-only). UI chỉ là HTML shell không chứa data/secret;
+  mọi dữ liệu đi qua `/v0/management` authed. Không embed key vào HTML
+  (ghi nhận; xem RESEARCH-MGMT-UI §2.2).
+- **CORS `Access-Control-Allow-Origin: *` của host** — global middleware
+  của CLIProxyAPI, áp cả management routes (không credentials mode →
+  browser vẫn đọc được response từ mọi origin nếu có key). Ghi nhận,
+  nằm ngoài phạm vi plugin; hạn chế exposure bằng
+  `management.allow-remote: false` + bind `127.0.0.1`.
+- **UI key lưu sessionStorage** (per-tab); prefill từ localStorage CPAMC
+  là internals không version (R18).
+
+## SSRF guard — best-effort
+
+- DNS resolve **một lần lúc validate** (literal IP hoặc hostname); hostname
+  đổi answers sau đó (DNS rebinding) không được re-check — request path
+  resolve lại qua host transport. Guard này ngăn cấu hình sai/lộ rõ ràng,
+  không phải sandbox chống attacker kiểm soát DNS.
+- Config-YAML path chấp nhận unresolved/private-resolve như `issue`
+  (hostname nội bộ hợp lệ); management path reject — đúng chủ đích nhưng
+  nghĩa là hostname chỉ-resolve-trong-mạng-host cần `allow-private-upstream`
+  hoặc literal IP.
+
+## Misc
+
+- **`quota.reset` → 501**; `quota.fetch` chỉ trả flattened numeric metrics
+  (không subscription/groups windows).
+- **Non-stream upstream timeout 120s** — request dài hơn bị cancel phía
+  plugin.
+- **`refresh-interval` clamp 30s–1h** — không poll nhanh hơn 30s được.
+- **`/api/show` enrich cap**: 12 calls/discovery pass, 256 lifetime per
+  adapter instance — catalog rất lớn sẽ thiếu context_length cho phần đuôi.
+- **Overlay `provider-hub.overlay`** chứa spec + keys cleartext của
+  UI-managed instances (0600) — cùng trust domain với auth-dir.
+
+[docs]: `research/RESEARCH-OLLAMA.md`.

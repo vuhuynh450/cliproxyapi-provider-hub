@@ -65,10 +65,16 @@ Requirement #1 ("chỉ cần cài một file `.so`") + #3/#11 (runtime add provi
 | D16 | Push model updates bằng `catalog_rev` re-save auth file — `model.register`/`model.static` bị skip hoàn toàn dưới scope `oauth` (`adapters.go:48,247`); save-identical bị `authFileUnchanged` skip → cần content diff | Chỉ có `model.for_auth` re-run mới refresh model per-auth | Task 2 + host source |
 | D17 | Published set = discovery ∩ `models` (include-list nếu non-empty) − `exclude`; fallback config `models` khi chưa fetch | Tránh catalog rỗng lúc startup; manual override không đổi discovery | `catalog/dynamic.go` |
 | D18 | `refresh-interval` clamp 30s–1h, default 5m | Bảo vệ upstream; issue hiện trong `/status` | Task 2 |
+| D19 | Overlay `<auth-dir>/provider-hub.overlay` (0600, non-.json): `spec!=nil` = UI-managed (thay thế entry cùng-id trong YAML), `spec==nil` = disabled tombstone; merge base+overlay mọi `Configure` | UI-managed instances + disable sống sót restart lẫn `plugin.reconfigure`; watcher bỏ qua file non-.json | `internal/core/manage.go`, T12/T14c |
+| D20 | `quota_provider` capability + `quota.fetch` → adapter `Balancer.Balance` (`/api/balance` ollamacloud, cache 60s) → flatten numeric leaves thành `summary` metrics (`*_usd`→currency USD); raw doc cũng surface qua `/status.quota` | Giải O4: reuse balance endpoint thay vì `quota.reset` (→501); upstream limit 10 req/min | `internal/core/quota.go`, `providers/ollamacloud.go`, T11f/T14f |
+| D21 | `executor.count_tokens` = ước lượng `len(payload)/4`, trả `{input_tokens, total_tokens}` | Giải O1: generic upstream không có endpoint đếm token; cùng convention `{total_tokens}` với example plugin của host | `internal/core/service.go`, T14e |
+| D22 | Mid-stream upstream `{"error":...}` → forward verbatim như data frame + `host.stream.close(err)`; transport error giữa stream → synthesize 1 error doc trước khi đóng | Client SSE chỉ đọc data frames — đóng sạch = mất lỗi; không `[DONE]` giả | `executor/stream.go`, T13b/b2 |
+| D23 | Management routes exact-path: instance id qua `?id=` hoặc `"id"` trong body | Host match (method, path) exact — không có path params `/instances/{id}` | `internal/management/management.go`, RESEARCH-MGMT-UI §2 |
+| D24 | `reconcileAuths` prune signed file của instance đã xóa khỏi config (verifiable sig → plugin-minted → xóa); file unsigned/foreign giữ nguyên | Trước fix: credential sót vẫn host-giữ = leak; `rm` thuần có thể bị host re-materialize (harness dùng `DELETE /v0/management/auth-files?name=`) | `internal/core/authflow.go`, Task 7 bug fix |
 
 ## Quyết định mở — cần giải quyết trong v0.1.0
 
-- **O1**: `count_tokens` capability — khai hay để host fallback? (kiểm tra `token_counter` capability).
-- **O2**: Custom OpenAI-compatible provider qua UI — cần `generic-openai` adapter tối thiểu (config-only).
-- **O3**: Persistence cho `sig` khi nhiều replica CLIProxyAPI — secret file hiện per-instance; multi-node cần shared secret hoặc signed-by-config thay HMAC.
-- **O4**: Quota UI — `quota_provider` capability map `/api/balance` (Ollama Cloud) + generic.
+- **O1**: `count_tokens` capability — khai hay để host fallback? (kiểm tra `token_counter` capability). → **Đã giải: D21.**
+- **O2**: Custom OpenAI-compatible provider qua UI — cần `generic-openai` adapter tối thiểu (config-only). → **Đã giải: adapter `openai-compat` + UI (Task 4+5).**
+- **O3**: Persistence cho `sig` khi nhiều replica CLIProxyAPI — secret file hiện per-instance; multi-node cần shared secret hoặc signed-by-config thay HMAC. → **Còn mở** (ghi trong `docs/LIMITATIONS.md`).
+- **O4**: Quota UI — `quota_provider` capability map `/api/balance` (Ollama Cloud) + generic. → **Đã giải: D20.**

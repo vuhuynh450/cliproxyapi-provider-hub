@@ -1,13 +1,47 @@
-GO ?= go
-VERSION ?= 0.1.0-dev
-SO := provider-hub.so
-LDFLAGS := -X github.com/vuhuynh450/cliproxyapi-provider-hub/internal/cliproxy.PluginVersion=$(VERSION) \
-           -X main.pluginVersion=$(VERSION)
+# Makefile — provider-hub (CLIProxyAPI Go plugin, buildmode=c-shared)
+#
+# Version policy: VERSION is the semver without the leading "v"
+# (git tag v1.2.3 -> VERSION=1.2.3). It is injected into
+# internal/cliproxy.PluginVersion and main.pluginVersion via -ldflags -X.
+#
+# Artifacts are named provider-hub-v<VERSION>.<ext>: CLIProxyAPI strips the
+# "-v<semver>" suffix when deriving the plugin ID, so the plugin still
+# registers as "provider-hub" (see docs/DECISIONS.md D1).
+#
+# Platforms (docs/research/RESEARCH-SDK.md §k):
+#   linux/amd64, linux/arm64, darwin/arm64, windows/amd64 — supported.
+#   darwin/amd64 — NOT supported (Go c-shared TLS slot collision, golang/go#38692).
+# Release linux/amd64 builds should run inside manylinux2014 (glibc 2.17
+# baseline matching the CLIProxyAPI release binary); scripts/release.sh does
+# that automatically when docker is available — set MANYLINUX=0 to opt out.
 
-.PHONY: build test vet tidy integration smoke poc clean
+# Local Go toolchain lives outside PATH on this box (~/.local/go); prepend it.
+export PATH := $(HOME)/.local/go/bin:$(PATH)
 
+GO          ?= go
+VERSION     ?= 0.1.0
+
+PKG         := github.com/vuhuynh450/cliproxyapi-provider-hub
+LDFLAGS     := -X $(PKG)/internal/cliproxy.PluginVersion=$(VERSION) \
+               -X main.pluginVersion=$(VERSION)
+
+PLUGIN_BASENAME := provider-hub
+SO              := $(PLUGIN_BASENAME)-v$(VERSION).so
+
+.PHONY: build release build-all test vet tidy integration smoke poc clean
+
+# Local development artifact at repo root: provider-hub-v$(VERSION).so
 build:
 	CGO_ENABLED=1 $(GO) build -buildmode=c-shared -ldflags '$(LDFLAGS)' -o $(SO) ./cmd/provider-hub
+
+# Release artifacts + checksums + SBOM in dist/ (see scripts/release.sh).
+release:
+	MANYLINUX=$(or $(MANYLINUX),auto) bash scripts/release.sh -v $(VERSION)
+
+# Cross-build matrix; skips targets whose C toolchain is missing (c-shared
+# needs a real cross CC) and verifies every artifact with file + nm.
+build-all:
+	bash scripts/build_all.sh -v $(VERSION)
 
 test:
 	$(GO) test -race ./...
@@ -32,5 +66,9 @@ smoke:
 poc:
 	bash poc/run_poc.sh
 
+# Remove build artifacts at repo root; dist/ is cleaned by scripts/release.sh
+# on each run and can be wiped explicitly with "make clean DIST=1" via rm -rf.
 clean:
-	rm -f $(SO) provider-hub.h bin/hub-smoke
+	rm -f $(PLUGIN_BASENAME)-v*.so $(PLUGIN_BASENAME)-v*.dylib $(PLUGIN_BASENAME)-v*.dll \
+	      $(PLUGIN_BASENAME).so $(PLUGIN_BASENAME).dll $(PLUGIN_BASENAME).dylib \
+	      provider-hub.h bin/hub-smoke
