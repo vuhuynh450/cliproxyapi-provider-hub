@@ -506,7 +506,10 @@ func (s *Service) RefreshInstance(ctx context.Context, id string) error {
 // discovery refresh this also works for disabled instances — a disabled
 // credential still owns an upstream balance.
 func (s *Service) RefreshInstanceQuota(ctx context.Context, id string) (map[string]any, error) {
-	inst := s.current().Config.Instances[id]
+	// One snapshot read: the instance that drives invalidation/disabled
+	// checks and the instance rendered into the view must be the same.
+	snap := s.current()
+	inst := snap.Config.Instances[id]
 	if inst == nil {
 		return nil, management.Err(404, "not_found", "instance "+id+" not found")
 	}
@@ -515,7 +518,7 @@ func (s *Service) RefreshInstanceQuota(ctx context.Context, id string) (map[stri
 	}); ok {
 		dyn.InvalidateInstanceQuota(inst)
 	}
-	view := s.instanceViewWith(s.current(), s.loadOverlayList(), id)
+	view := s.instanceViewWith(snap, s.loadOverlayList(), id)
 	if view == nil {
 		return nil, management.Err(500, "apply_failed", "instance vanished before view render")
 	}

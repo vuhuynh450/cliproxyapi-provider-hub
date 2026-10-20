@@ -52,13 +52,11 @@ type Config struct {
 	Instances map[string]*Instance
 }
 
-// Issue severity levels. The zero value is a warning so all existing
-// constructors keep their current shape; IssueLevelInfo marks expected,
-// informational notes the UI should not render as warnings.
-const (
-	IssueLevelWarn = "warn"
-	IssueLevelInfo = "info"
-)
+// IssueLevelInfo marks expected, informational notes the UI should not
+// render as warnings. The zero Level value is a warning, so all existing
+// constructors keep their current shape and the only named constant is
+// "info".
+const IssueLevelInfo = "info"
 
 // Issue is a non-fatal validation problem surfaced via /status.
 type Issue struct {
