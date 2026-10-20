@@ -299,7 +299,7 @@ var I18N = {
     "header.cpamcSession": "Phiên CPAMC",
     "header.disconnect": "Ngắt kết nối",
     "header.refresh": "Làm mới",
-    "header.add": "Thêm provider",
+    "header.add": "Thêm nhà cung cấp",
     "header.langSwitch": "Đổi ngôn ngữ",
     "header.themeSwitch": "Đổi giao diện",
 
@@ -317,14 +317,14 @@ var I18N = {
     "auth.rejected": "Host từ chối khóa — vui lòng nhập lại.",
     "auth.networkFail": "Không kết nối được tới Management API. Kiểm tra kết nối rồi thử lại.",
 
-    "sum.providers": "Providers",
+    "sum.providers": "Nhà cung cấp",
     "sum.active": "Đang hoạt động",
     "sum.models": "Models đã publish",
-    "sum.keys": "API keys",
+    "sum.keys": "Khóa API",
 
     "banner.title": "Cần chú ý",
 
-    "filter.search": "Tìm provider…",
+    "filter.search": "Tìm nhà cung cấp…",
     "filter.all": "Tất cả",
     "filter.active": "Hoạt động",
     "filter.disabled": "Đã tắt",
@@ -344,14 +344,14 @@ var I18N = {
     "status.stale": "Dữ liệu cũ",
     "status.unknown": "Không rõ",
 
-    "empty.none.title": "Chưa có provider nào",
-    "empty.none.sub": "Kết nối một provider upstream để publish models qua server này.",
-    "empty.none.cta": "Thêm provider đầu tiên",
+    "empty.none.title": "Chưa có nhà cung cấp nào",
+    "empty.none.sub": "Kết nối một nhà cung cấp upstream để publish models qua server này.",
+    "empty.none.cta": "Thêm nhà cung cấp đầu tiên",
     "empty.search.title": "Không có kết quả",
-    "empty.search.sub": "Không có provider nào khớp “{q}”.",
+    "empty.search.sub": "Không có nhà cung cấp nào khớp “{q}”.",
     "empty.search.clear": "Xóa tìm kiếm",
 
-    "app.addAnother": "Thêm provider khác",
+    "app.addAnother": "Thêm nhà cung cấp khác",
 
     "time.justNow": "vừa xong",
     "time.minAgo": "{n} phút trước",
@@ -362,56 +362,56 @@ var I18N = {
     "adapter.ollamacloud.desc": "Models Ollama hosted — ollama.com, xác thực bằng API key.",
     "adapter.openai-compat.name": "OpenAI Compatible",
     "adapter.openai-compat.desc": "Endpoint tương thích OpenAI bất kỳ (base URL + key).",
-    "adapter.generic.desc": "Adapter provider “{id}”.",
+    "adapter.generic.desc": "Adapter nhà cung cấp “{id}”.",
 
-    "add.title": "Thêm provider",
-    "add.chooseType": "Chọn loại provider",
-    "add.providerId": "Provider ID",
+    "add.title": "Thêm nhà cung cấp",
+    "add.chooseType": "Chọn loại nhà cung cấp",
+    "add.providerId": "ID nhà cung cấp",
     "add.idHint": "Chữ, số, “-” và “_”. Dùng làm tiền tố tên model công khai.",
     "add.baseUrl": "Base URL",
-    "add.apiKeys": "Upstream API keys",
-    "add.addKey": "Thêm key khác",
-    "add.showKey": "Hiện key",
-    "add.hideKey": "Ẩn key",
+    "add.apiKeys": "Khóa API upstream",
+    "add.addKey": "Thêm khóa khác",
+    "add.showKey": "Hiện khóa",
+    "add.hideKey": "Ẩn khóa",
     "add.removeKey": "Xóa dòng",
     "add.advanced": "Cài đặt nâng cao",
     "add.refreshInterval": "Chu kỳ làm mới",
-    "add.includeModels": "Models include",
+    "add.includeModels": "Models cho phép (include)",
     "add.includeHint": "Phân tách bằng dấu phẩy. Để trống = publish mọi model phát hiện được.",
-    "add.excludeModels": "Models exclude",
+    "add.excludeModels": "Models loại trừ (exclude)",
     "add.customBase": "Base URL tùy chỉnh (ghi đè)",
     "add.private": "Cho phép upstream nội bộ (http / IP private)",
     "add.privateWarn": "Làm giảm bảo vệ SSRF — chỉ bật trong mạng tin cậy. Server vẫn kiểm tra địa chỉ.",
     "add.cancel": "Hủy",
-    "add.submit": "Thêm provider",
+    "add.submit": "Thêm nhà cung cấp",
     "add.ollamaAuto": "Tự động dùng https://ollama.com — có thể ghi đè bên dưới nếu cần.",
     "add.err.id": "ID phải bắt đầu bằng chữ/số, chỉ gồm chữ, số, “-”, “_” (tối đa 64).",
-    "add.err.idRequired": "Cần nhập Provider ID.",
+    "add.err.idRequired": "Cần nhập ID nhà cung cấp.",
     "add.err.baseRequired": "Cần nhập Base URL.",
     "add.err.baseUrl": "Base URL phải bắt đầu bằng http:// hoặc https://.",
-    "add.err.adapter": "Hãy chọn loại provider.",
+    "add.err.adapter": "Hãy chọn loại nhà cung cấp.",
     "add.discard": "Hủy các thay đổi?",
-    "add.created": "Đã thêm provider “{id}”.",
+    "add.created": "Đã thêm nhà cung cấp “{id}”.",
     "add.notPersisted": "Chỉ lưu cho phiên này — config overlay không ghi được (not persisted).",
 
-    "detail.title": "Chi tiết provider",
-    "detail.managedBy": "managed",
-    "detail.notPersisted": "not persisted",
+    "detail.title": "Chi tiết nhà cung cấp",
+    "detail.managedBy": "do UI quản lý",
+    "detail.notPersisted": "chưa lưu config",
 
     "tabs.overview": "Tổng quan",
     "tabs.models": "Models",
-    "tabs.keys": "API Keys",
-    "tabs.quota": "Quota",
+    "tabs.keys": "Khóa API",
+    "tabs.quota": "Hạn mức",
     "tabs.settings": "Cài đặt",
 
     "ov.adapter": "Adapter",
     "ov.baseUrl": "Base URL",
     "ov.status": "Trạng thái",
     "ov.publishedModels": "Models đã publish",
-    "ov.apiKeys": "API keys",
+    "ov.apiKeys": "Khóa API",
     "ov.lastRefresh": "Làm mới lần cuối",
     "ov.refreshInterval": "Chu kỳ làm mới",
-    "ov.discovered": "Models phát hiện",
+    "ov.discovered": "Models phát hiện được",
     "ov.managed": "Quản lý bởi UI này",
     "ov.persisted": "Đã ghi vào config",
     "ov.catalogError": "Lỗi catalog",
@@ -425,34 +425,34 @@ var I18N = {
     "models.noMatch": "Không có model khớp “{q}”.",
     "models.copy": "Sao chép public model ID",
     "models.copied": "Đã chép",
-    "models.include": "Danh sách include",
-    "models.exclude": "Danh sách exclude",
+    "models.include": "Chỉ gồm",
+    "models.exclude": "Loại trừ",
     "models.disabled": "Instance đang tắt — models đã bị rút.",
 
-    "keys.title": "Upstream API keys",
-    "keys.add": "Thêm key",
+    "keys.title": "Khóa API upstream",
+    "keys.add": "Thêm khóa",
     "keys.addPlaceholder": "sk-…",
     "keys.addBtn": "Thêm",
-    "keys.remove": "Xóa key",
-    "keys.added": "Đã thêm key.",
-    "keys.removed": "Đã xóa key.",
-    "keys.removeConfirmTitle": "Xóa key này?",
-    "keys.removeConfirm": "Key “{label}” sẽ bị xóa khỏi “{id}”. Không thể hoàn tác.",
+    "keys.remove": "Xóa khóa",
+    "keys.added": "Đã thêm khóa.",
+    "keys.removed": "Đã xóa khóa.",
+    "keys.removeConfirmTitle": "Xóa khóa này?",
+    "keys.removeConfirm": "Khóa “{label}” sẽ bị xóa khỏi “{id}”. Không thể hoàn tác.",
     "keys.removeBtn": "Xóa",
-    "keys.replaceTitle": "Thay toàn bộ keys",
-    "keys.replaceSub": "Thay thế toàn bộ key set — các key hiện có không được dán lại sẽ bị mất. Mỗi dòng một key.",
-    "keys.replaceBtn": "Thay keys",
-    "keys.replaceConfirmTitle": "Thay toàn bộ keys?",
-    "keys.replaceConfirm": "Toàn bộ key hiện có của “{id}” sẽ bị thay bằng các key bạn đã nhập.",
-    "keys.replaced": "Đã thay keys.",
-    "keys.empty": "Chưa cấu hình key nào.",
-    "keys.required": "Nhập ít nhất một key.",
+    "keys.replaceTitle": "Thay toàn bộ khóa",
+    "keys.replaceSub": "Thay thế toàn bộ tập khóa — các khóa hiện có không được dán lại sẽ bị mất. Mỗi dòng một khóa.",
+    "keys.replaceBtn": "Thay khóa",
+    "keys.replaceConfirmTitle": "Thay toàn bộ khóa?",
+    "keys.replaceConfirm": "Toàn bộ khóa hiện có của “{id}” sẽ bị thay bằng các khóa bạn đã nhập.",
+    "keys.replaced": "Đã thay khóa.",
+    "keys.empty": "Chưa cấu hình khóa nào.",
+    "keys.required": "Nhập ít nhất một khóa.",
 
-    "quota.title": "Quota upstream",
+    "quota.title": "Hạn mức upstream",
     "quota.snapshot": "Snapshot gần nhất",
-    "quota.unsupported": "Provider này không hỗ trợ thông tin quota.",
-    "quota.error": "Không đọc được quota",
-    "quota.noKeys": "Không có dữ liệu quota.",
+    "quota.unsupported": "Nhà cung cấp này không hỗ trợ thông tin hạn mức.",
+    "quota.error": "Không đọc được hạn mức",
+    "quota.noKeys": "Không có dữ liệu hạn mức.",
     "quota.sessionRemaining": "Còn lại (session)",
     "quota.weeklyRemaining": "Còn lại (tuần)",
     "quota.balanceUsd": "Số dư (USD)",
@@ -460,8 +460,8 @@ var I18N = {
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Chu kỳ làm mới",
-    "set.include": "Models include",
-    "set.exclude": "Models exclude",
+    "set.include": "Models cho phép (include)",
+    "set.exclude": "Models loại trừ (exclude)",
     "set.private": "Cho phép upstream nội bộ",
     "set.privateWarn": "Làm giảm bảo vệ SSRF — chỉ bật trong mạng tin cậy. Server vẫn kiểm tra địa chỉ.",
     "set.save": "Lưu thay đổi",
@@ -471,19 +471,19 @@ var I18N = {
     "set.id": "ID",
     "set.adapter": "Adapter",
     "set.danger": "Vùng nguy hiểm",
-    "set.dangerSub": "Tắt sẽ rút credentials và models của provider. Xóa sẽ gỡ auth files và models của nó.",
-    "set.enable": "Bật provider",
-    "set.disable": "Tắt provider",
-    "set.delete": "Xóa provider",
+    "set.dangerSub": "Tắt sẽ rút credentials và models của nhà cung cấp. Xóa sẽ gỡ auth files và models của nó.",
+    "set.enable": "Bật nhà cung cấp",
+    "set.disable": "Tắt nhà cung cấp",
+    "set.delete": "Xóa nhà cung cấp",
     "set.discard": "Hủy các thay đổi chưa lưu?",
 
-    "act.enabled": "Đã bật provider “{id}”.",
-    "act.disabled": "Đã tắt provider “{id}”.",
+    "act.enabled": "Đã bật nhà cung cấp “{id}”.",
+    "act.disabled": "Đã tắt nhà cung cấp “{id}”.",
     "act.refresh": "Đã yêu cầu làm mới “{id}”.",
-    "act.deleted": "Đã xóa provider “{id}”.",
-    "act.gone": "Provider này không còn tồn tại.",
+    "act.deleted": "Đã xóa nhà cung cấp “{id}”.",
+    "act.gone": "Nhà cung cấp này không còn tồn tại.",
 
-    "del.title": "Xóa provider?",
+    "del.title": "Xóa nhà cung cấp?",
     "del.text": "sẽ bị xóa. Thao tác này gỡ auth files và models của nó.",
     "del.confirm": "Xóa",
 
@@ -602,6 +602,19 @@ function adapterIcon(id) {
   if (id === "ollamacloud") return "cloud";
   if (id === "openai-compat") return "server";
   return "box";
+}
+
+// Issue items from /status are objects {field, message} while mint_issues
+// are plain strings — never let "[object Object]" reach the DOM.
+function issueText(i) {
+  if (typeof i === "string") return i;
+  if (i && typeof i === "object") {
+    var msg = typeof i.message === "string" ? i.message : "";
+    var fld = typeof i.field === "string" ? i.field : "";
+    if (msg) return fld ? fld + ": " + msg : msg;
+    try { return JSON.stringify(i); } catch (e) { return String(i); }
+  }
+  return String(i);
 }
 
 /* ---------- app state ---------- */
@@ -1033,8 +1046,8 @@ function renderBanner() {
   var st = app.status; if (!st) return;
   var items = [];
   if (st.config_error) items.push(String(st.config_error));
-  (st.issues || []).forEach(function(i) { items.push(String(i)); });
-  (st.mint_issues || []).forEach(function(i) { items.push(String(i)); });
+  (st.issues || []).forEach(function(i) { items.push(issueText(i)); });
+  (st.mint_issues || []).forEach(function(i) { items.push(issueText(i)); });
   if (!items.length) return;
   var b = el("div", "banner"); b.setAttribute("role", "status");
   var ic = el("span"); ic.innerHTML = ICONS.warn;
@@ -1692,7 +1705,7 @@ function renderOverview(inst, p) {
     inst.issues.forEach(function(i) {
       var row = el("p", "warn");
       var ic = el("span"); ic.innerHTML = ICONS.warn;
-      row.appendChild(ic); row.appendChild(document.createTextNode(String(i)));
+      row.appendChild(ic); row.appendChild(document.createTextNode(issueText(i)));
       p.appendChild(row);
     });
   }
@@ -2176,7 +2189,7 @@ function field(label, id, val, type, ph) {
   l.className = "lbl"; l.setAttribute("for", id); l.textContent = label;
   var i = document.createElement("input");
   i.className = "input" + (id === "setBase" ? " mono-input" : "");
-  i.id = id; i.type = type || "text";
+  i.id = id; i.name = id; i.type = type || "text";
   i.autocomplete = "off"; i.spellcheck = false;
   i.value = val || "";
   if (ph) i.placeholder = ph;
