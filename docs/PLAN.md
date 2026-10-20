@@ -38,13 +38,15 @@ Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC 
 - UI single-file `/ui` (CSP unsafe-inline ghi nhận), form-key→sessionStorage (CPAMC localStorage chỉ prefill), list/add/enable/disable/delete/refresh/models/quota.
 - T12: 14 checks PASS — add→publish 1s, disable/enable retract+restore (cả config-owned), SSRF rejects, 401 unauthed, no key leak.
 
-### Task 6 — Streaming & cancel polish
+### Task 6 — Streaming & cancel polish ✅ DONE (2026-10-20)
 
-`host.http.do_stream` + `host.http.cancel`; chunk `model` field rewrite sang public ID; mid-stream upstream error → emit error chunk + close; request-path format handling đầy đủ (Claude/Responses path → `data:` prefix); `ExecutorStreamChunk` error propagation.
+Chunk `model` rewrite → public ID (T13a); mid-stream upstream error → error frame verbatim + `host.stream.close(err)` (T13b/b2 — client không nhận `[DONE]` giả); SSE path table (`*/chat/completions`,`*/completions`→bare; `*/responses`,`*/messages`,khác→`data:`); `host.http.cancel` khi stream close sớm (op bound qua `withOperation`).
 
-### Task 7 — Config reconfigure hot path
+### Task 7 — Config reconfigure hot path ✅ DONE (2026-10-20)
 
-`plugin.reconfigure`: diff instances → mint/remove auths; giữ snapshot cũ khi invalid (đã có); in-flight requests dùng snapshot cũ; `ConfigFields` metadata để CPAMC render form.
+**Bug fix**: `reconcileAuths` trước bỏ qua file của instance đã xóa khỏi config → credential sót vẫn host-giữ = leak; giờ prune signed file của dropped instance. `ConfigFields` khai `enabled`/`priority`/`instances` cho CPAMC form. Invalid config → reject + error state (fail-closed). Overlay/UI-managed sống sót reconfigure (unit).
+
+Integration: **52 PASS / 0 FAIL / 2 SKIP** (T13c alternate path — host không expose /v1/responses hay /v1/messages; T13d host config reload không mô phỏng được — unit covered).
 
 ### Task 8 — Tests
 

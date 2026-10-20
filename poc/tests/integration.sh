@@ -61,6 +61,16 @@ dkeys()  { curl -fsS --max-time 5 "$1/__debug/requests" 2>/dev/null | jq -r '.[]
 dstatuses() { curl -fsS --max-time 5 "$1/__debug/requests" 2>/dev/null | jq -r '.[].status' 2>/dev/null; }
 models_list() { curl -sS --max-time 10 "$HOST/v1/models" -H "Authorization: Bearer $CLIENT_KEY" 2>/dev/null; }
 
+# del_auth_file removes a credential file via the management API (which
+# unregisters the auth server-side) and then deletes the file. Plain `rm`
+# alone is not enough: the host re-materializes registered auth files.
+del_auth_file() {
+	curl -sS --max-time 10 -o /dev/null -X DELETE \
+		"$HOST/v0/management/auth-files?name=$1" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null || true
+	rm -f "$AUTH_DIR/$1"
+}
+
 json_has_model() { # json_has_model <json> <id>
 	echo "$1" | jq -e --arg m "$2" '[.. | objects | select(has("id")) | .id] + [.data[]?.name // empty] | index($m) != null' >/dev/null 2>&1
 }
@@ -110,6 +120,15 @@ fi
 # Fresh state: clear any cooldowns left by previous runs before asserting.
 reset_all_cooldowns
 
+# Clear fixture/auth leftovers from previous runs: an unsigned provider-hub
+# file claiming an existing instance publishes that instance's whole model
+# set (inst.Models ∪ file.models), so a leftover oc-key-3 credential would
+# serve m1 and break the T4/T5 two-key distribution assertions.
+del_auth_file "provider-hub-ollama-cloud-key-3.json"
+del_auth_file "provider-hub-streamerr.json"
+del_auth_file "provider-hub-streamslow.json"
+sleep 1
+
 # ---------- T1 plugin loaded + models -----------------------------------------
 # The host answers /healthz before async plugin registration + per-auth model
 # registration finish — poll for hub models before deciding SKIP.
@@ -147,6 +166,7 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T11 ollamacloud adapter" "plugin absent"
 	skip "T12 provider manager" "plugin absent"
 	skip "T13 streaming polish" "plugin absent"
+	skip "T14 test hardening" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -755,7 +775,7 @@ EOF
 		fi
 	fi
 	# Cleanup: drop the ad-hoc credential file and the hidden model.
-	rm -f "$AUTH_DIR/provider-hub-streamerr.json"
+	del_auth_file "provider-hub-streamerr.json"
 	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
 		-H 'Content-Type: application/json' -d '{"name":"m-stream-err"}' >/dev/null 2>&1
 
@@ -768,6 +788,204 @@ EOF
 	# The harness cannot trigger host config reload; covered by
 	# TestMgmtOverlaySurvivesReconfigure + TestReconcilePrunesDroppedInstance.
 	skip "T13d reconfigure keeps UI-managed instances" "host config reload not exercisable from harness; unit covered"
+
+	# ---------- T14 test hardening (Task 8) ------------------------------------
+	# T14a: concurrent requests keep routing + credential isolation. 24
+	# parallel chats mixed across the two instances — all must succeed,
+	# neither upstream may see the other instance's traffic, and the two
+	# ollama-cloud keys must both serve (round-robin under load).
+	dreset "$MOCK_A"; dreset "$MOCK_B"
+	CONC_DIR=/tmp/opencode/poc-t14a; rm -rf "$CONC_DIR"; mkdir -p "$CONC_DIR"
+	for i in $(seq 1 24); do
+		if [ $((i % 2)) -eq 0 ]; then M="provider-b/m1"; else M="ollama-cloud/m1"; fi
+		(curl -sS -o "$CONC_DIR/body-$i.json" -w '%{http_code}' --max-time 45 \
+			-X POST "$HOST/v1/chat/completions" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d "{\"model\":\"$M\",\"messages\":[{\"role\":\"user\",\"content\":\"hi $i\"}]}" \
+			> "$CONC_DIR/code-$i" 2>/dev/null) &
+	done
+	wait
+	C200=$(grep -l '^200$' "$CONC_DIR"/code-* 2>/dev/null | wc -l)
+	C5XX=$(grep -lE '^5[0-9][0-9]$' "$CONC_DIR"/code-* 2>/dev/null | wc -l)
+	sleep 0.5
+	NA=$(dcount "$MOCK_A"); NB=$(dcount "$MOCK_B")
+	CROSS=0
+	for i in $(seq 1 24); do
+		if [ $((i % 2)) -eq 0 ]; then
+			grep -q 'UPSTREAM=mock-provider-b' "$CONC_DIR/body-$i.json" 2>/dev/null || CROSS=$((CROSS+1))
+		else
+			grep -q 'UPSTREAM=mock-ollama-cloud' "$CONC_DIR/body-$i.json" 2>/dev/null || CROSS=$((CROSS+1))
+		fi
+	done
+	if [ "$C200" = 24 ] && [ "$C5XX" = 0 ]; then
+		ok "T14a 24 concurrent requests all 200, no 5xx"
+	else
+		bad "T14a concurrency" "200s=$C200 5xx=$C5XX of 24"
+	fi
+	if [ "$CROSS" = 0 ] && [ "$NA" -ge 10 ] && [ "$NB" -ge 10 ]; then
+		ok "T14a2 no cross-leak under load (A=$NA B=$NB)"
+	else
+		bad "T14a2 cross-leak" "mismatched=$CROSS A=$NA B=$NB"
+	fi
+	DIST=$(dkeys "$MOCK_A" | sort -u | wc -l)
+	if [ "$DIST" -ge 2 ]; then
+		ok "T14a3 both ollama-cloud keys served under concurrency"
+	else
+		bad "T14a3 key distribution" "only $DIST distinct key(s) served 12 requests"
+	fi
+
+	# T14b: client abort mid-stream closes the upstream connection. The mock
+	# counts active SSE handlers; after the client dies it must drain to 0.
+	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+		-H 'Content-Type: application/json' \
+		-d '{"name":"m-stream-slow","hidden":true}' >/dev/null 2>&1
+	cat > "$AUTH_DIR/provider-hub-streamslow.json" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-3","name":"ss-1","models":["m-stream-slow"]}
+EOF
+	SSOK=0
+	for i in $(seq 1 "$RUNTIME_POLL"); do
+		if json_has_model "$(models_list)" "ollama-cloud/m-stream-slow"; then SSOK=1; break; fi
+		sleep 1
+	done
+	if [ "$SSOK" != 1 ]; then
+		bad "T14b stream cancel" "ollama-cloud/m-stream-slow never published"
+	else
+		timeout 2 curl -sS -N -X POST "$HOST/v1/chat/completions" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d '{"model":"ollama-cloud/m-stream-slow","stream":true,"messages":[{"role":"user","content":"hi"}]}' \
+			>/dev/null 2>&1 || true
+		DRAINED=0
+		for i in $(seq 1 10); do
+			OPEN=$(curl -fsS --max-time 5 "$MOCK_A/__debug/open_streams" 2>/dev/null | jq -r '.open_streams // 9' 2>/dev/null || echo 9)
+			if [ "$OPEN" = 0 ] || [ "$OPEN" = "0" ]; then DRAINED=1; break; fi
+			sleep 1
+		done
+		if [ "$DRAINED" = 1 ]; then
+			ok "T14b client abort closed upstream stream (open_streams -> 0)"
+		else
+			bad "T14b stream cancel" "mock still reports $OPEN open stream(s) 10s after abort"
+		fi
+	fi
+	del_auth_file "provider-hub-streamslow.json"
+	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
+		-H 'Content-Type: application/json' -d '{"name":"m-stream-slow"}' >/dev/null 2>&1
+
+	# T14c: real hot reconfigure. PATCH /v0/management/plugins/provider-hub/
+	# config persists + ApplyConfig -> plugin.reconfigure (async). Assert the
+	# plugin re-applied (configured_at moves) and instances keep serving.
+	# T14d: an invalid instance map (SSRF-blocked base-url) makes the plugin
+	# reject the reconfigure; the host then drops the plugin's capability
+	# records (verified host behavior) — assert models retract, then restore
+	# the good config and assert recovery. Both gated on the Task-5 API.
+	if [ "$CODE" = "200" ] || curl -fsS --max-time 10 -o /dev/null \
+		"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null; then
+		SAVED_CFG=$(curl -sS --max-time 10 "$HOST/v0/management/plugins/provider-hub/config" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+		CFG_AT0=$(curl -sS --max-time 10 "$MGMT/status" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+			| jq -r '.configured_at // ""' 2>/dev/null)
+
+		# T14c: change refresh-interval only (legal edit).
+		NEW_CFG=$(echo "$SAVED_CFG" | jq '.instances["ollama-cloud"]["refresh-interval"]="45s"' 2>/dev/null)
+		PCODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X PATCH "$HOST/v0/management/plugins/provider-hub/config" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+			-d "$NEW_CFG" 2>/dev/null)
+		if [ "$PCODE" != "200" ]; then
+			bad "T14c plugin config PATCH" "http=$PCODE"
+		else
+			RECONF=0
+			for i in $(seq 1 20); do
+				CFG_AT=$(curl -sS --max-time 10 "$MGMT/status" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+					| jq -r '.configured_at // ""' 2>/dev/null)
+				if [ -n "$CFG_AT" ] && [ "$CFG_AT" != "$CFG_AT0" ]; then RECONF=1; break; fi
+				sleep 1
+			done
+			if [ "$RECONF" = 1 ]; then
+				ok "T14c plugin.reconfigure applied (configured_at moved)"
+			else
+				bad "T14c reconfigure" "configured_at unchanged 20s after PATCH"
+			fi
+			B=$(chat "ollama-cloud/m1")
+			if echo "$B" | grep -q 'MARKER_OK'; then
+				ok "T14c2 instance still serves after reconfigure"
+			else
+				bad "T14c2 post-reconfigure call" "$(echo "$B" | head -c 160)"
+			fi
+		fi
+
+		# T14d: invalid instance map -> plugin rejects reconfigure -> host
+		# drops records -> models retract; restoring re-registers it.
+		BAD_CFG=$(echo "$SAVED_CFG" | jq '.instances["ollama-cloud"]["base-url"]="https://169.254.169.254" | del(.instances["ollama-cloud"]["allow-private-upstream"])' 2>/dev/null)
+		PCODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X PATCH "$HOST/v0/management/plugins/provider-hub/config" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+			-d "$BAD_CFG" 2>/dev/null)
+		if [ "$PCODE" != "200" ]; then
+			skip "T14d invalid reconfigure" "management PATCH rejected early (http=$PCODE)"
+		else
+			GONE=0
+			for i in $(seq 1 30); do
+				if ! json_has_model "$(models_list)" "ollama-cloud/m1"; then GONE=1; break; fi
+				sleep 1
+			done
+			if [ "$GONE" = 1 ]; then
+				ok "T14d invalid reconfigure rejected: provider-hub models retracted"
+			else
+				bad "T14d invalid reconfigure" "ollama-cloud/m1 still listed 30s after bad PATCH"
+			fi
+		fi
+		# Restore the good config regardless of T14d's outcome.
+		curl -sS --max-time 10 -o /dev/null -X PATCH "$HOST/v0/management/plugins/provider-hub/config" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+			-d "$SAVED_CFG" 2>/dev/null
+		BACK=0
+		for i in $(seq 1 45); do
+			if json_has_model "$(models_list)" "ollama-cloud/m1"; then BACK=1; break; fi
+			sleep 1
+		done
+		if [ "$BACK" = 1 ]; then
+			ok "T14d2 config restore re-registered provider-hub models"
+		else
+			bad "T14d2 config restore" "ollama-cloud/m1 not back 45s after restore"
+		fi
+
+		# T14e: executor.count_tokens — the host calls the plugin via
+		# /v1/messages/count_tokens (Claude route); we answer an estimate.
+		CT=$(curl -sS --max-time 15 -X POST "$HOST/v1/messages/count_tokens" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d '{"model":"ollama-cloud/m1","messages":[{"role":"user","content":"hello world"}]}' 2>/dev/null)
+		if echo "$CT" | grep -qE '"[a-z_]*tokens"[[:space:]]*:'; then
+			ok "T14e count_tokens answered ($(echo "$CT" | jq -c '.' 2>/dev/null | head -c 80))"
+		else
+			bad "T14e count_tokens" "$(echo "$CT" | head -c 160)"
+		fi
+
+		# T14f: quota_provider — /v0/management/quota/fetch for an
+		# ollama-native credential reaches quota.fetch -> /api/balance.
+		AIDX=$(curl -sS --max-time 10 "$HOST/v0/management/auth-files" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+			| jq -r '[.. | objects | select(.provider? == "provider-hub" and (.auth_index? != null)) | .auth_index] | .[0]' 2>/dev/null)
+		if [ -z "$AIDX" ] || [ "$AIDX" = "null" ]; then
+			skip "T14f quota.fetch" "no provider-hub auth_index found"
+		else
+			# Pick the auth whose storage names the ollama-native instance so
+			# the adapter's /api/balance path is exercised.
+			NAIDX=$(curl -sS --max-time 10 "$HOST/v0/management/auth-files" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+				| jq -r '[.. | objects | select(.provider? == "provider-hub") | select((.label? // .name? // "") | test("ollama-native")) | .auth_index] | .[0]' 2>/dev/null)
+			[ -n "$NAIDX" ] && [ "$NAIDX" != "null" ] && AIDX="$NAIDX"
+			QR=$(curl -sS --max-time 15 -X POST "$HOST/v0/management/quota/fetch" \
+				-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+				-d "{\"auth_index\":\"$AIDX\"}" 2>/dev/null)
+			if echo "$QR" | grep -q 'included_balance_usd\|summary'; then
+				ok "T14f quota.fetch -> /api/balance metrics ($(echo "$QR" | jq -c '.summary // .' 2>/dev/null | head -c 90))"
+			else
+				bad "T14f quota.fetch" "$(echo "$QR" | head -c 200)"
+			fi
+		fi
+	else
+		skip "T14c/d/e/f" "plugin without Task 5 management API"
+	fi
 fi
 
 # ---------- summary -----------------------------------------------------------

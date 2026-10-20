@@ -22,6 +22,23 @@ func cloudInst(url string) *Instance {
 	}
 }
 
+// resetOllamaCloud clears the shared adapter's caches so tests that count
+// upstream calls stay valid under `go test -count=N` (the enrich cache is
+// keyed by model digest, not by base URL, so it would otherwise survive
+// repetitions).
+func resetOllamaCloud(t *testing.T) {
+	t.Helper()
+	a, ok := Lookup(config.AdapterOllamaCloud).(*ollamaCloud)
+	if !ok {
+		t.Fatalf("ollamacloud adapter type = %T", Lookup(config.AdapterOllamaCloud))
+	}
+	a.mu.Lock()
+	a.showCache = map[string]showInfo{}
+	a.showCalls = 0
+	a.balance = map[string]balanceEntry{}
+	a.mu.Unlock()
+}
+
 func TestOllamaCloudDefaultBaseURL(t *testing.T) {
 	inst := &Instance{ID: "x", Adapter: config.AdapterOllamaCloud}
 	if got := BaseURL(inst); got != "https://ollama.com" {
@@ -34,6 +51,7 @@ func TestOllamaCloudDefaultBaseURL(t *testing.T) {
 }
 
 func TestOllamaCloudEnrichFromShow(t *testing.T) {
+	resetOllamaCloud(t)
 	var showCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -198,6 +216,7 @@ func TestPrepareChatRequestStreamUsageInjection(t *testing.T) {
 }
 
 func TestOllamaCloudBalance(t *testing.T) {
+	resetOllamaCloud(t)
 	var balanceCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

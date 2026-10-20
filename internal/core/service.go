@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -322,6 +323,25 @@ type ExecResponse = executor.ExecResponse
 // Execute proxies POST <base-url>/v1/chat/completions.
 func (s *Service) Execute(ctx context.Context, req ExecRequest) (ExecResponse, error) {
 	return s.exec.Execute(ctx, req)
+}
+
+// CountTokens estimates the request's token count. The generic
+// OpenAI-compatible upstreams this plugin targets expose no count_tokens
+// endpoint, so the plugin answers the host's /v1/messages/count_tokens
+// route with a size heuristic (len(payload)/4) instead of a 501 — the
+// host's own example plugin uses the same convention ({total_tokens}).
+// input_tokens is emitted alongside total_tokens so both the OpenAI and
+// Claude count shapes carry the value.
+func (s *Service) CountTokens(payload []byte) []byte {
+	est := len(payload) / 4
+	if est < 1 {
+		est = 1
+	}
+	out, _ := json.Marshal(map[string]any{
+		"input_tokens": est,
+		"total_tokens": est,
+	})
+	return out
 }
 
 // ExecuteStream opens the upstream stream and pumps chunks to the host.

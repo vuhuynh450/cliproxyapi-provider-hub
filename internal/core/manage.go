@@ -504,9 +504,9 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 		}
 		// Quota surface: adapters implementing providers.Balancer report
 		// per-key balances (masked key -> raw /api/balance document).
-		// quota_provider RPC capability is intentionally not claimed —
-		// see Task 3 deviation note in docs (capability lives in the
-		// read-only ABI layer; this is the documented fallback).
+		// The quota_provider RPC capability is also claimed (normalized
+		// metrics for the management /quota/fetch route); this raw surface
+		// stays for adapters whose document shape is richer than metrics.
 		if q, ok := s.catalog.(interface {
 			InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry
 		}); ok && len(inst.Keys) > 0 {

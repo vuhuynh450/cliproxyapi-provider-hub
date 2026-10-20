@@ -128,7 +128,15 @@ func dispatch(method string, request []byte) (any, error) {
 		return streamStartResponse{Headers: headers}, nil
 
 	case MethodExecutorCountTokens:
-		return nil, &executor.StatusError{Code: "not_supported", Message: "provider-hub does not implement count_tokens", HTTPStatus: http.StatusNotImplemented}
+		var req executorRequest
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		payload := req.Payload
+		if len(payload) == 0 {
+			payload = req.OriginalRequest
+		}
+		return executorResponse{Payload: svc.CountTokens(payload)}, nil
 
 	case MethodExecutorHTTPRequest:
 		return nil, &executor.StatusError{Code: "not_supported", Message: "provider-hub does not implement raw HTTP passthrough", HTTPStatus: http.StatusNotImplemented}
@@ -154,6 +162,35 @@ func dispatch(method string, request []byte) (any, error) {
 		}
 		resp := svc.HandleManagement(ctx, req.Method, req.Path, req.Query, req.Body)
 		return managementResponse{StatusCode: resp.StatusCode, Headers: resp.Headers, Body: resp.Body}, nil
+
+	case MethodQuotaIdentifier:
+		return identifierResponse{Identifier: core.ProviderID}, nil
+
+	case MethodQuotaDescribe:
+		return quotaDescribeResponse{
+			SupportedProviders: []string{core.ProviderID},
+			DisplayName:        "provider-hub quota",
+			SupportsReset:      false,
+		}, nil
+
+	case MethodQuotaFetch:
+		var req quotaFetchRequest
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		summary, err := svc.FetchQuota(ctx, core.QuotaRequest{
+			AuthID:      req.AuthID,
+			StorageJSON: req.StorageJSON,
+			Metadata:    req.Metadata,
+			Attributes:  req.Attributes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return quotaFetchResponse{Summary: summary}, nil
+
+	case MethodQuotaReset:
+		return nil, &executor.StatusError{Code: "not_supported", Message: "provider-hub does not support quota reset", HTTPStatus: http.StatusNotImplemented}
 
 	default:
 		return nil, &executor.StatusError{Code: "unknown_method", Message: "unknown plugin method: " + method, HTTPStatus: http.StatusNotImplemented}
@@ -201,6 +238,9 @@ func pluginRegistration() Registration {
 			ExecutorInputFormats:  []string{"chat-completions"},
 			ExecutorOutputFormats: []string{"chat-completions"},
 			ManagementAPI:         true,
+			// quota_provider: host management /quota/fetch calls quota.fetch
+			// per credential; adapters implementing Balancer answer it.
+			QuotaProvider: true,
 		},
 	}
 }

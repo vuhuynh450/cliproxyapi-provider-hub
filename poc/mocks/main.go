@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,6 +79,10 @@ type server struct {
 	fired   map[string]bool // key -> 429 already consumed
 	reqs    []debugEntry
 	started time.Time
+	// openStreams counts SSE handlers currently inside stream(); the
+	// /__debug/open_streams endpoint reports it so tests can verify a
+	// client disconnect actually closed the upstream connection.
+	openStreams atomic.Int64
 }
 
 // listed returns the advertised model names (sorted for determinism).
@@ -325,6 +330,10 @@ func (s *server) handleDebugRequests(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *server) handleDebugOpenStreams(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"open_streams": s.openStreams.Load()})
+}
+
 func (s *server) handleDebugReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -388,6 +397,8 @@ func sendChunk(w http.ResponseWriter, flusher http.Flusher, model string, delta 
 }
 
 func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest, keyLabel string) {
+	s.openStreams.Add(1)
+	defer s.openStreams.Add(-1)
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -396,6 +407,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 	// Streaming failure fixtures (model-name triggers, like "m-429"):
 	//   m-stream-err  -> one normal chunk, then data: {"error": ...}, close
 	//   m-stream-hang -> headers + one chunk, then hold until disconnect
+	//   m-stream-slow -> 20 chunks at 500ms each (client-abort fixture)
 	switch req.Model {
 	case "m-stream-err":
 		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
@@ -407,6 +419,20 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 	case "m-stream-hang":
 		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
 		<-r.Context().Done()
+		return
+	case "m-stream-slow":
+		for i := 0; i < 20; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+			sendChunk(w, flusher, req.Model, deltaFor(i, fmt.Sprintf("SLOW_%d", i)))
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
 		return
 	}
 
@@ -640,6 +666,7 @@ func main() {
 	mux.HandleFunc("/__debug/add_model", s.handleDebugAddModel)
 	mux.HandleFunc("/__debug/remove_model", s.handleDebugRemoveModel)
 	mux.HandleFunc("/__debug/add_key", s.handleDebugAddKey)
+	mux.HandleFunc("/__debug/open_streams", s.handleDebugOpenStreams)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

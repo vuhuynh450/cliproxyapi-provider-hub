@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core"
 )
 
 // SchemaVersion is the host plugin RPC schema level implemented here.
@@ -35,6 +37,11 @@ const (
 
 	MethodManagementRegister = "management.register"
 	MethodManagementHandle   = "management.handle"
+
+	MethodQuotaIdentifier = "quota.identifier"
+	MethodQuotaDescribe   = "quota.describe"
+	MethodQuotaFetch      = "quota.fetch"
+	MethodQuotaReset      = "quota.reset"
 )
 
 // Host callback names (plugin -> host).
@@ -128,6 +135,7 @@ type WireCapabilities struct {
 	ExecutorInputFormats  []string `json:"executor_input_formats,omitempty"`
 	ExecutorOutputFormats []string `json:"executor_output_formats,omitempty"`
 	ManagementAPI         bool     `json:"management_api"`
+	QuotaProvider         bool     `json:"quota_provider,omitempty"`
 }
 
 type identifierResponse struct {
@@ -247,4 +255,50 @@ type managementResponse struct {
 	StatusCode int         `json:"StatusCode"`
 	Headers    http.Header `json:"Headers,omitempty"`
 	Body       []byte      `json:"Body,omitempty"`
+}
+
+// quotaFetchRequest mirrors rpcQuotaFetchRequest:
+// pluginapi.QuotaFetchRequest (snake_case) + host_callback_id.
+type quotaFetchRequest struct {
+	AuthIndex      string            `json:"auth_index"`
+	AuthID         string            `json:"auth_id"`
+	Provider       string            `json:"provider"`
+	StorageJSON    []byte            `json:"storage_json,omitempty"`
+	Metadata       map[string]any    `json:"metadata,omitempty"`
+	Attributes     map[string]string `json:"attributes,omitempty"`
+	HostCallbackID string            `json:"host_callback_id,omitempty"`
+}
+
+// quotaDescribeResponse mirrors pluginapi.QuotaDescribeResponse.
+type quotaDescribeResponse struct {
+	SupportedProviders []string `json:"supported_providers,omitempty"`
+	DisplayName        string   `json:"display_name,omitempty"`
+	SupportsReset      bool     `json:"supports_reset,omitempty"`
+}
+
+// quotaFetchResponse mirrors pluginapi.QuotaFetchResponse; summary metrics
+// reuse the core type whose JSON tags already match the wire schema.
+type quotaFetchResponse struct {
+	Subscription       *quotaSubscription `json:"subscription,omitempty"`
+	Summary            []core.QuotaMetric `json:"summary,omitempty"`
+	ServerTimeOffsetMs int64              `json:"serverTimeOffsetMs,omitempty"`
+	Groups             []quotaGroup       `json:"groups,omitempty"`
+}
+
+type quotaSubscription struct {
+	Plan     string `json:"plan,omitempty"`
+	TierName string `json:"tierName,omitempty"`
+	TierID   string `json:"tierId,omitempty"`
+}
+
+type quotaGroup struct {
+	DisplayName string        `json:"displayName,omitempty"`
+	Buckets     []quotaBucket `json:"buckets,omitempty"`
+}
+
+type quotaBucket struct {
+	Window            string  `json:"window,omitempty"`
+	RemainingFraction float64 `json:"remainingFraction"`
+	ResetTime         string  `json:"resetTime,omitempty"`
+	Description       string  `json:"description,omitempty"`
 }

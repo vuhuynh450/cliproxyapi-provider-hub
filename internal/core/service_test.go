@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
@@ -373,6 +375,110 @@ func TestSecretPersistAcrossBoot(t *testing.T) {
 	}
 	if host.saves != savesBefore {
 		t.Fatalf("second boot re-minted %d files", host.saves-savesBefore)
+	}
+}
+
+// --- count_tokens / quota (Task 8) -------------------------------------------
+
+func TestCountTokensEstimate(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, true)
+	out := s.CountTokens(make([]byte, 100))
+	var doc map[string]any
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["total_tokens"] != float64(25) || doc["input_tokens"] != float64(25) {
+		t.Fatalf("tokens = %v", doc)
+	}
+	if got := s.CountTokens(nil); !strings.Contains(string(got), `"total_tokens":1`) {
+		t.Fatalf("empty payload estimate = %s", got)
+	}
+}
+
+const quotaConfigYAML = `enabled: true
+instances:
+  ollama-native:
+    adapter: ollamacloud
+    base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
+    keys: ["on-key-1"]
+  plain:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9902"
+    allow-private-upstream: true
+    keys: ["pb-key-1"]
+`
+
+func quotaReq(instance, key string) QuotaRequest {
+	return QuotaRequest{
+		AuthID:      "a1",
+		StorageJSON: []byte(fmt.Sprintf(`{"type":"provider-hub","instance":%q,"upstream_key":%q}`, instance, key)),
+	}
+}
+
+func TestFetchQuotaOllamaCloud(t *testing.T) {
+	up := &fakeUpstream{resp: upstream.Response{StatusCode: 200,
+		Body: []byte(`{"included":{"balance_usd":9.75,"allowance_usd":10},"purchased":{"balance_usd":0}}`)}}
+	s := newService(t, newFakeHost(t), up, false)
+	if err := s.Configure([]byte(quotaConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := s.FetchQuota(context.Background(), quotaReq("ollama-native", "on-key-1"))
+	if err != nil {
+		t.Fatalf("FetchQuota: %v", err)
+	}
+	var found bool
+	for _, m := range metrics {
+		if m.Key == "included_balance_usd" && m.Value == 9.75 {
+			found = true
+			if m.Format != "currency" || m.Currency != "USD" {
+				t.Fatalf("currency flags missing: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("included_balance_usd metric missing: %+v", metrics)
+	}
+}
+
+func TestFetchQuotaUnsupportedAdapter(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, false)
+	if err := s.Configure([]byte(quotaConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.FetchQuota(context.Background(), quotaReq("plain", "pb-key-1"))
+	var se *executor.StatusError
+	if !errors.As(err, &se) || se.HTTPStatus != http.StatusNotImplemented {
+		t.Fatalf("err = %v, want 501 quota_not_supported", err)
+	}
+}
+
+func TestFetchQuotaUnknownInstance(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, false)
+	if err := s.Configure([]byte(quotaConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.FetchQuota(context.Background(), quotaReq("ghost", "k"))
+	var se *executor.StatusError
+	if !errors.As(err, &se) || se.HTTPStatus != http.StatusNotFound {
+		t.Fatalf("err = %v, want 404", err)
+	}
+}
+
+func TestQuotaMetricsFlatten(t *testing.T) {
+	metrics := quotaMetrics(json.RawMessage(`{"a":{"b":1,"c_usd":2.5},"s":"x"}`))
+	if len(metrics) != 2 {
+		t.Fatalf("metrics = %+v", metrics)
+	}
+	byKey := map[string]QuotaMetric{}
+	for _, m := range metrics {
+		byKey[m.Key] = m
+	}
+	if byKey["a_b"].Value != 1 || byKey["a_c_usd"].Currency != "USD" {
+		t.Fatalf("metrics = %+v", metrics)
+	}
+	if m := quotaMetrics(json.RawMessage(`not json`)); m != nil {
+		t.Fatalf("invalid JSON -> %+v", m)
 	}
 }
 
