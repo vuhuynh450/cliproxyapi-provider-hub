@@ -97,7 +97,13 @@ type Service struct {
 	ovLoaded bool
 
 	// catalogRev stamps the harmless `catalog_rev` field written into
-	// re-saved auth files so the watcher observes a content change.
+	// re-saved auth files so the watcher observes a content change. It is
+	// seeded with the process clock (below): after a plugin hot-reload the
+	// counter would restart at 0 and the first post-reload push could
+	// re-stamp a file with the SAME catalog_rev it already carries — an
+	// unchanged hash that the host watcher dedupes, silently dropping the
+	// re-registration event that unregisters/re-registers auths on plugin
+	// swaps. A time seed keeps every stamp unique across reloads.
 	catalogRev atomic.Uint64
 }
 
@@ -122,6 +128,7 @@ func New(host Host, version string, opts Options) *Service {
 		s.catalog = catalog.NewDynamic(opts.Upstream, s.pushCatalogModels, s.logf)
 	}
 	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream, Warnf: s.logf}
+	s.catalogRev.Store(uint64(time.Now().UnixNano()))
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
 	return s
 }

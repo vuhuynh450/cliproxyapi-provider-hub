@@ -3,12 +3,21 @@ package management
 // uiHTML is the single-file Provider Manager UI (no framework, no external
 // resources — CSP allows inline script/style only).
 //
-// Auth UX: the management-key form is the only path; the entered key is
-// kept in this tab's sessionStorage only. The page never reads CPAMC's
-// localStorage on its own: importing a key from the CPAMC session happens
-// ONLY when the user explicitly clicks "Import from CPAMC session"
-// (unversioned CPAMC internals, best-effort — failure shows a hint).
-// The page never embeds or ships a key.
+// Auth UX (Option C — same-origin session integration):
+// When this page runs inside CPAMC's plugin-resource iframe it shares the
+// host origin, so it can read the *same* localStorage entries CPAMC itself
+// writes on login. On boot it tries, in order:
+//  1. a key already entered earlier in this tab (sessionStorage), then
+//  2. the CPAMC persisted session ("cli-proxy-auth" blob + "isLoggedIn").
+//
+// The CPAMC blob is decoded with CPAMC's own client-side obfuscation
+// (enc::v1:: base64 + XOR keyed by a fixed salt + host + user agent).
+// This is a credential REUSE mechanism — the host Management API still
+// authenticates every request. Only the two named keys are read; storage
+// is never enumerated or scanned, the key never enters URLs/logs, and it
+// is kept in this tab's sessionStorage only. Sessions not persisted by
+// CPAMC (login without "remember me") cannot be recovered client-side —
+// the manual key form remains as a documented fallback.
 const uiHTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -53,6 +62,9 @@ summary { cursor:pointer; color:var(--dim); font-size:12px; }
 .mono { font-family:ui-monospace,monospace; font-size:12px; white-space:pre-wrap; word-break:break-all; }
 .hidden { display:none !important; }
 .actions button { margin-right:6px; margin-bottom:4px; }
+.spin { display:inline-block; width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:phspin .8s linear infinite; vertical-align:-2px; margin-right:8px; }
+@keyframes phspin { to { transform:rotate(360deg); } }
+.srclabel { font-size:11px; color:var(--dim); border:1px solid var(--line); border-radius:99px; padding:1px 8px; }
 </style>
 </head>
 <body>
@@ -60,6 +72,11 @@ summary { cursor:pointer; color:var(--dim); font-size:12px; }
   <h1>Provider Hub</h1>
   <div class="sub">Manage upstream provider instances. Authenticated calls go to
     <code>/v0/management/plugins/provider-hub</code> with the management key.</div>
+
+  <div id="connCard" class="card hidden">
+    <h2>Connecting</h2>
+    <div class="sub"><span class="spin"></span><span id="connText">checking session…</span></div>
+  </div>
 
   <div id="keyCard" class="card hidden">
     <h2>Management key</h2>
@@ -70,17 +87,17 @@ summary { cursor:pointer; color:var(--dim); font-size:12px; }
       <div><label>&nbsp;</label><button id="keySave">Connect</button></div>
       <div><label>&nbsp;</label><button id="cpamcImport" class="ghost">Import from CPAMC session</button></div>
     </div>
-    <div class="sub" style="margin-top:10px">The key is read from CPAMC's localStorage only when you click
-      "Import from CPAMC session" — nothing is read or stored without that explicit action.
-      Standalone users paste the key here.</div>
+    <div class="sub" style="margin-top:10px">When opened inside CPAMC this page reuses the persisted CPAMC
+      session automatically. Standalone users paste the key here, or import it explicitly.
+      Only CPAMC's own "cli-proxy-auth"/"isLoggedIn" entries are read — nothing else.</div>
   </div>
 
   <div id="app" class="hidden">
     <div class="card">
       <div class="row">
-        <h2 class="grow">Instances</h2>
+        <h2 class="grow">Instances <span id="srcLabel" class="srclabel hidden"></span></h2>
         <button class="ghost" id="reload">Reload</button>
-        <button class="ghost" id="logout">Forget key</button>
+        <button class="ghost" id="logout">Disconnect</button>
       </div>
       <div id="msg" class="msg"></div>
       <div id="meta" class="sub"></div>
@@ -119,28 +136,75 @@ summary { cursor:pointer; color:var(--dim); font-size:12px; }
 "use strict";
 var API = "/v0/management/plugins/provider-hub";
 var KEY_STORE = "provider-hub-mgmt-key";
+var SRC_STORE = "provider-hub-key-src"; // "cpamc" | "manual"
 var $ = function(id) { return document.getElementById(id); };
+var watchTimer = null;
 
 function mgmtKey() { return sessionStorage.getItem(KEY_STORE) || ""; }
-function setKey(k) { if (k) sessionStorage.setItem(KEY_STORE, k); else sessionStorage.removeItem(KEY_STORE); }
-
-// Opt-in import: CPAMC persists its key in localStorage when the user
-// chose "remember". These are unversioned CPAMC internals — best effort,
-// and only ever called from the explicit button click below.
-function importCpamcKey() {
-  try {
-    var k = localStorage.getItem("managementKey");
-    if (k) return k;
-    var blob = localStorage.getItem("cli-proxy-auth");
-    if (blob) {
-      var s = blob;
-      try { s = atob(blob); } catch (e) {}
-      var m = s.match(/"?(?:managementKey|management_key|key)"?\s*:\s*"([^"]{4,})"/);
-      if (m) return m[1];
-    }
-  } catch (e) {}
-  return "";
+function keySrc() { return sessionStorage.getItem(SRC_STORE) || "manual"; }
+function setKey(k, src) {
+  if (k) {
+    sessionStorage.setItem(KEY_STORE, k);
+    sessionStorage.setItem(SRC_STORE, src || "manual");
+  } else {
+    sessionStorage.removeItem(KEY_STORE);
+    sessionStorage.removeItem(SRC_STORE);
+  }
 }
+
+// ---- CPAMC session decode (enc::v1::) --------------------------------------
+// Mirrors CPAMC's client-side obfuscation: atob -> XOR with
+// TextEncoder("cli-proxy-api-webui::secure-storage|<host>|<UA>") -> UTF-8
+// string -> JSON. Deterministic and identical in a same-origin iframe.
+function cpamcDecode(raw) {
+  if (typeof raw !== "string" || raw.indexOf("enc::v1::") !== 0) return null;
+  var bin = raw.slice(9), bytes, salt, out = "", i;
+  try {
+    bin = atob(bin);
+    bytes = new Uint8Array(bin.length);
+    for (i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    salt = new TextEncoder().encode("cli-proxy-api-webui::secure-storage|" + location.host + "|" + navigator.userAgent);
+    for (i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i] ^ salt[i % salt.length]);
+    return out;
+  } catch (e) { return null; }
+}
+
+// Returns the persisted CPAMC management key, or "" when absent/expired.
+// Reads exactly two keys — never enumerates storage.
+function cpamcSessionKey() {
+  try {
+    var raw = localStorage.getItem("cli-proxy-auth");
+    if (!raw) return "";
+    var dec = cpamcDecode(raw) || raw, blob;
+    try { blob = JSON.parse(dec); } catch (e) { blob = null; }
+    var state = (blob && blob.state) || blob || {};
+    var k = typeof state.managementKey === "string" ? state.managementKey : "";
+    if (!k) return "";
+    // "isLoggedIn" is only persisted for remembered sessions — exactly the
+    // ones we may reuse. When CPAMC logs out it removes both keys.
+    var li = localStorage.getItem("isLoggedIn");
+    if (li != null && li !== "true") return "";
+    return k;
+  } catch (e) { return ""; }
+}
+
+function cpamcSessionAlive() { return cpamcSessionKey() !== ""; }
+
+// Live logout/expiry: while a CPAMC-derived session is in use, verify the
+// persisted session still exists. No retry loop — one clean disconnect.
+function watchSession() {
+  if (watchTimer) clearInterval(watchTimer);
+  watchTimer = setInterval(function() {
+    if (keySrc() !== "cpamc") { clearInterval(watchTimer); watchTimer = null; return; }
+    var k = cpamcSessionKey();
+    if (k !== mgmtKey()) {
+      setKey("");
+      stopAll();
+      showKey("CPAMC session ended — reconnect or paste the management key");
+    }
+  }, 3000);
+}
+function stopAll() { if (watchTimer) { clearInterval(watchTimer); watchTimer = null; } }
 
 function api(path, opts) {
   opts = opts || {};
@@ -168,14 +232,17 @@ function keyMsg(text) {
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) {
   return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 
-function showKey(err) {
-  $("keyCard").classList.remove("hidden");
-  $("app").classList.add("hidden");
-  keyMsg(err || "");
+function showOnly(id) {
+  ["connCard", "keyCard", "app"].forEach(function(x) { $(x).classList.add("hidden"); });
+  if (id) $(id).classList.remove("hidden");
 }
+function showConnecting(text) { $("connText").textContent = text || "checking session…"; showOnly("connCard"); }
+function showKey(err) { showOnly("keyCard"); keyMsg(err || ""); }
 function showApp() {
-  $("keyCard").classList.add("hidden");
-  $("app").classList.remove("hidden");
+  showOnly("app");
+  var s = $("srcLabel");
+  if (keySrc() === "cpamc") { s.textContent = "CPAMC session"; s.classList.remove("hidden"); }
+  else s.classList.add("hidden");
 }
 
 function statePills(inst) {
@@ -207,7 +274,7 @@ function renderInstances(list) {
     }
     btns += '<button class="ghost" data-act="models">Models</button>';
     btns += '<button class="danger" data-act="delete">Delete</button>';
-    tr.innerHTML = "<td><b>" + esc(inst.id) + "</b>" + (inst.disabled ? "" : "") + "</td>" +
+    tr.innerHTML = "<td><b>" + esc(inst.id) + "</b></td>" +
       "<td>" + esc(inst.adapter) + "</td>" +
       "<td><code>" + esc(inst.base_url) + "</code></td>" +
       "<td>" + (keys || '<span class="pill">none</span>') + "</td>" +
@@ -266,16 +333,15 @@ function act(id, action) {
 
 $("keySave").addEventListener("click", function() {
   var k = $("keyInput").value.trim(); if (!k) { keyMsg("key required"); return; }
-  setKey(k); msg(""); load();
+  setKey(k, "manual"); msg(""); load();
 });
 $("cpamcImport").addEventListener("click", function() {
-  var k = importCpamcKey();
-  if (!k) { keyMsg("no CPAMC session key found — paste the management key manually"); return; }
-  $("keyInput").value = k;
-  keyMsg("key imported from CPAMC session — click Connect to use it");
+  var k = cpamcSessionKey();
+  if (!k) { keyMsg("no persisted CPAMC session found — paste the management key manually (CPAMC login without 'remember me' cannot be imported)"); return; }
+  setKey(k, "cpamc"); msg(""); watchSession(); load();
 });
 $("keyInput").addEventListener("keydown", function(e) { if (e.key === "Enter") $("keySave").click(); });
-$("logout").addEventListener("click", function() { setKey(""); location.reload(); });
+$("logout").addEventListener("click", function() { setKey(""); stopAll(); location.reload(); });
 $("reload").addEventListener("click", function() { msg(""); load(); });
 
 $("addBtn").addEventListener("click", function() {
@@ -299,11 +365,27 @@ $("addBtn").addEventListener("click", function() {
     .catch(function(e) { msg(e.message); });
 });
 
-// Boot: a session key (this tab, entered earlier) wins; otherwise the form
-// is shown. CPAMC's localStorage is NEVER probed automatically — importing
-// it requires the explicit button click above.
+// Boot sequence — no flicker: a "connecting" state is shown while probing.
+//  1. key already entered in this tab          -> connect (source kept)
+//  2. persisted CPAMC session (same-origin)    -> auto-connect
+//  3. neither                                  -> manual key form
 (function boot() {
-  if (mgmtKey()) { load(); return; }
+  if (mgmtKey()) {
+    if (keySrc() === "cpamc") {
+      if (!cpamcSessionAlive()) { setKey(""); showKey("CPAMC session ended — reconnect or paste the management key"); return; }
+      watchSession();
+    }
+    load(); return;
+  }
+  var k = cpamcSessionKey();
+  if (k) {
+    showConnecting("CPAMC session detected — connecting…");
+    setKey(k, "cpamc");
+    load().then(function() {
+      if (mgmtKey()) watchSession();
+    });
+    return;
+  }
   showKey("");
 })();
 </script>

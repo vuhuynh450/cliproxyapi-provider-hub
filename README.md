@@ -90,6 +90,12 @@ Stream: thêm `"stream": true` — plugin tự inject
 
 - UI: `GET /v0/resource/plugins/provider-hub/ui` (public — chỉ HTML shell,
   không chứa dữ liệu/secret; mọi dữ liệu đi qua API authed bên dưới).
+- **Auto-connect (v0.1.3+)**: mở từ menu "Provider Hub" trong CPAMC → UI
+  tự tái sử dụng phiên quản trị đã persist (login có "Remember password")
+  — không cần nhập key hay nhấn Connect. Logout CPAMC → UI tự disconnect.
+  Standalone/không-remember: form nhập key + "Import from CPAMC session"
+  vẫn còn như fallback. Cơ chế: decode `localStorage["cli-proxy-auth"]`
+  (`enc::v1::`) cùng-origin — chỉ đọc đúng 2 keys, không enumerate storage.
 - API: `GET/POST/PUT/DELETE /v0/management/plugins/provider-hub/instances`,
   `/status`, `/instances/disable|enable|refresh|models` — cần
   `Authorization: Bearer <management.secret-key>` (hoặc `X-Management-Key`).

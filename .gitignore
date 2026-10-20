@@ -16,3 +16,4 @@ poc/RESULTS.md
 .env
 .env.*
 !.env.example
+.openchamber/

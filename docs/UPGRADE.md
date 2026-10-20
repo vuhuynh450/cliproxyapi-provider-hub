@@ -1,8 +1,29 @@
 # UPGRADE — provider-hub
 
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
-Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**
-(và rollback ngược lại — đã verify trong `poc/tests/staging.sh` S3/S4).
+Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
+**v0.1.2 → v0.1.3** (và rollback ngược lại — đã verify `staging.sh` S3/S4
+và hot-swap live trên production).
+
+## v0.1.2 → v0.1.3
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id, config
+  schema, auth file, overlay, secret ring không đổi.
+- **Hot-swap không cần restart** (đã verify live): copy
+  `provider-hub-v0.1.3.so` vào `plugins.dir`, xoá `.so` cũ, rồi trigger
+  config reload (Management API `PUT /v0/management/config.yaml` hoặc một
+  WRITE vào `config.yaml` từ trong process-namespace của host). Host log
+  `plugin hot reloaded active_version=0.1.3 retired_version=0.1.2`.
+- **Hành vi mong đợi trong swap**: auths/models của plugin bị retract khi
+  bản cũ unload, rồi tự phục hồi sau khi discovery đầu tiên của bản mới
+  hoàn tất (~8s Ollama Cloud; mock gần-như-tức-thì). Credential files
+  không mất. Nếu dùng bản build trước fix `catalog_rev` seed (bất kỳ
+  v0.1.2-dev nào), models có thể không quay lại — tất cả artifact
+  v0.1.3 release đều đã có fix.
+- Thay đổi chức năng: Provider Manager UI tự đăng nhập bằng phiên CPAMC
+  đã persist (xem README). Không đổi request path/executor/discovery.
+- Rollback: đặt lại `.so` versioned cũ + xoá bản mới + trigger reload;
+  hoặc `plugins.configs.provider-hub.enabled: false` rồi reload.
 
 ## v0.1.1 → v0.1.2
 

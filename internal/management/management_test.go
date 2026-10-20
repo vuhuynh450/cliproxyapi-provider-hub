@@ -115,19 +115,43 @@ func TestHandleUI(t *testing.T) {
 	}
 }
 
-// TestUIKeyDiscipline: the embedded UI must never read CPAMC localStorage
-// without an explicit user action — boot() only consults sessionStorage,
-// and key storage is session-scoped.
-func TestUIKeyDiscipline(t *testing.T) {
+// TestUIAutoConnectDiscipline: the embedded UI auto-connects by reusing the
+// persisted CPAMC session (Option C, same-origin). The security invariants
+// that still MUST hold:
+//   - only the two named keys ("cli-proxy-auth", "isLoggedIn") are read —
+//     no storage enumeration (.length/.key(/for-in over localStorage);
+//   - the key stays scoped to this tab's sessionStorage;
+//   - the key never enters URLs, postMessage, or fetch payloads;
+//   - manual key entry + explicit import remain as fallback.
+func TestUIAutoConnectDiscipline(t *testing.T) {
 	if !strings.Contains(uiHTML, `sessionStorage.getItem(KEY_STORE)`) {
 		t.Fatal("UI does not scope the key to sessionStorage")
 	}
-	boot := uiHTML[strings.Index(uiHTML, "function boot()"):]
-	if strings.Contains(boot, "localStorage") || strings.Contains(boot, "Cpamc") {
-		t.Fatal("boot() still auto-probes CPAMC localStorage")
+	boot := uiHTML[strings.Index(uiHTML, "(function boot()"):]
+	if !strings.Contains(boot, "cpamcSessionKey()") {
+		t.Fatal("boot() does not attempt CPAMC session auto-connect")
 	}
-	if !strings.Contains(uiHTML, "cpamcImport") || !strings.Contains(uiHTML, "importCpamcKey") {
-		t.Fatal("opt-in CPAMC import button missing")
+	for _, banned := range []string{
+		"postMessage(",
+		"localStorage.length",
+		"localStorage.key(",
+		"localStorage.setItem(", // UI must never write host storage
+		"location.search",       // no key via URL params
+	} {
+		if strings.Contains(uiHTML, banned) {
+			t.Fatalf("UI contains banned pattern %q", banned)
+		}
+	}
+	for _, required := range []string{
+		`localStorage.getItem("cli-proxy-auth")`,
+		`localStorage.getItem("isLoggedIn")`,
+		"enc::v1::",
+		"cpamcImport", // manual fallback still present
+		"showConnecting",
+	} {
+		if !strings.Contains(uiHTML, required) {
+			t.Fatalf("UI missing required pattern %q", required)
+		}
 	}
 }
 

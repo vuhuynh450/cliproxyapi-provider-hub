@@ -79,7 +79,7 @@ Xóa instance/key → plugin `os.Remove` auth file → watcher → auth unregist
 
 - `resources[]`: `GET /v0/resource/plugins/provider-hub/` → single-file HTML app (embed, inline JS, CSP header).
 - `routes[]` (management key): `GET /status`, `GET/POST/PUT/DELETE /instances`, `POST /instances/{id}/keys`, `POST /instances/{id}/refresh`, `GET /models`.
-- Browser → `fetch('/v0/management/plugins/provider-hub/…', {headers:{Authorization:'Bearer '+key}})` — key lấy từ localStorage CPAMC hoặc nhập tay (sessionStorage). Mutations chỉ qua routes; resources chỉ GET static.
+- Browser → `fetch('/v0/management/plugins/provider-hub/…', {headers:{Authorization:'Bearer '+key}})` — key giữ trong sessionStorage của tab. Nguồn key (v0.1.3+): (a) auto-connect — decode `localStorage["cli-proxy-auth"]` (`enc::v1::` base64+XOR salt `cli-proxy-api-webui::secure-storage|host|UA`) của CPAMC khi chạy same-origin trong iframe, chỉ với phiên có "Remember password"; watcher 3s phát hiện logout (CPAMC xoá keys) → disconnect; (b) nút "Import from CPAMC session" cùng cơ chế, có chủ đích; (c) nhập tay. Chỉ 2 keys được đọc (`cli-proxy-auth`, `isLoggedIn`), không enumerate storage, không postMessage, key không vào URL/log. Mutations chỉ qua routes; resources chỉ GET static.
 - Security: never serialize raw key (mask `pre***suffix`), SSRF guard khi nhập base-url (default chỉ HTTPS public; flag `allow_private_upstream` rõ ràng), payload size cap, validation schema per adapter.
 
 ## 7. Thêm provider mới

@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-10-20
+
+Seamless CPAMC authentication for the Provider Manager UI (Option C —
+same-origin session reuse) + a real hot-reload credential-registration
+fix found on production. **No breaking changes** — ABI `schema_version: 6`,
+plugin id, config schema, auth/overlay/secret formats unchanged.
+
+### Added
+
+- **Auto-connect (CPAMC session reuse)**: when the UI runs inside CPAMC's
+  plugin-resource iframe (same origin) it decodes CPAMC's own persisted
+  `localStorage["cli-proxy-auth"]` blob (`enc::v1::` — base64 + XOR keyed
+  by salt `cli-proxy-api-webui::secure-storage|host|UA`) and reuses the
+  remembered management key. Provider Manager opens directly — no key
+  entry, no Connect click. Only the two named keys are ever read; no
+  storage enumeration; the key stays in this tab's sessionStorage and
+  never enters URLs/logs/fetch payloads.
+- **Session lifecycle**: `CPAMC session` badge; a 3s watcher detects
+  logout/session end (CPAMC clears its keys) and disconnects cleanly —
+  no retry loop; manual keys are unaffected. 401s behave as before.
+- **UI states**: Connecting (spinner, no flicker) → authenticated app →
+  clear auth-failed message + Retry + manual fallback. The explicit
+  "Import from CPAMC session" button and manual entry remain.
+
+### Fixed
+
+- **Hot-reload credential gap**: `catalog_rev` push counter restarted at
+  0 on every plugin reload, so the first post-reload catalog push could
+  re-stamp a file with the SAME `catalog_rev` — an unchanged hash the
+  host watcher dedupes, silently skipping the re-registration event that
+  restores auth/model registrations after a versioned `.so` swap.
+  `catalogRev` is now seeded with the process clock. Verified live:
+  `0.1.3→0.1.4-test→0.1.3` hot swaps retract then self-restore all 23
+  models (~8s — the residual window is upstream-discovery latency, not
+  a regression).
+
+### Notes
+
+- Auto-connect needs CPAMC login **with "Remember password"** — the only
+  form in which CPAMC persists the key client-side. Non-remembered
+  sessions (key kept in memory only) fall back to the manual form;
+  seamless reuse there would require a CPAMC-side change (Option B
+  bridge), deliberately not implemented.
+- CPAMC internals (`cli-proxy-auth`/`isLoggedIn`, `enc::v1::`) are
+  unversioned; if CPAMC changes them the decode fails closed to the
+  manual form. Verified against CPAMC shipped with CLIProxyAPI v8.0.35.
+
 ## [0.1.2] - 2026-10-20
 
 Model discovery primary source, protocol-compat regression coverage and

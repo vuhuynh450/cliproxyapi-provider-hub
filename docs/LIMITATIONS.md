@@ -104,8 +104,17 @@ mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
   browser vẫn đọc được response từ mọi origin nếu có key). Ghi nhận,
   nằm ngoài phạm vi plugin; hạn chế exposure bằng
   `management.allow-remote: false` + bind `127.0.0.1`.
-- **UI key lưu sessionStorage** (per-tab); prefill từ localStorage CPAMC
-  là internals không version (R18).
+- **UI key lưu sessionStorage** (per-tab). Auto-connect (v0.1.3+) đọc
+  `cli-proxy-auth`/`isLoggedIn` của CPAMC — internals không version (R18);
+  chỉ hoạt động với phiên login có "Remember password" (dạng duy nhất
+  CPAMC persist key phía client). Login không-remember giữ key trong
+  memory → không thể reuse mà không sửa CPAMC (Option B bridge — cố ý
+  không implement); rơi về form nhập tay. Nếu CPAMC đổi format
+  `enc::v1::`, decode fail-closed → form nhập tay.
+- **Hot-swap `.so` versioned**: sau khi host unload plugin cũ, auth/
+  models của plugin bị retract; plugin mới phục hồi sau khi discovery
+  đầu tiên hoàn tất (~8s trên Ollama Cloud). Khoảng trống này là độ trễ
+  discovery vốn có, không phải mất dữ liệu — credential files giữ nguyên.
 
 ## SSRF guard — best-effort
 
