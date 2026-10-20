@@ -3,11 +3,14 @@ package management
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 )
+
+func errRaw(msg string) error { return errors.New(msg) }
 
 type fakeBackend struct {
 	status    map[string]any
@@ -89,11 +92,42 @@ func TestHandleUI(t *testing.T) {
 	if ct := resp.Headers.Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("content-type = %q", ct)
 	}
-	if csp := resp.Headers.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
-		t.Fatalf("csp = %q", csp)
+	csp := resp.Headers.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'self'", "frame-ancestors 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Fatalf("csp missing %q: %q", want, csp)
+		}
+	}
+	if xfo := resp.Headers.Get("X-Frame-Options"); xfo != "SAMEORIGIN" {
+		t.Fatalf("x-frame-options = %q", xfo)
+	}
+	if h := resp.Headers.Get("X-Content-Type-Options"); h != "nosniff" {
+		t.Fatalf("x-content-type-options = %q", h)
+	}
+	if h := resp.Headers.Get("Referrer-Policy"); h != "no-referrer" {
+		t.Fatalf("referrer-policy = %q", h)
+	}
+	if h := resp.Headers.Get("Cache-Control"); h != "no-store" {
+		t.Fatalf("cache-control = %q", h)
 	}
 	if !strings.Contains(string(resp.Body), "<html") {
 		t.Fatalf("body not HTML: %.80s", resp.Body)
+	}
+}
+
+// TestUIKeyDiscipline: the embedded UI must never read CPAMC localStorage
+// without an explicit user action — boot() only consults sessionStorage,
+// and key storage is session-scoped.
+func TestUIKeyDiscipline(t *testing.T) {
+	if !strings.Contains(uiHTML, `sessionStorage.getItem(KEY_STORE)`) {
+		t.Fatal("UI does not scope the key to sessionStorage")
+	}
+	boot := uiHTML[strings.Index(uiHTML, "function boot()"):]
+	if strings.Contains(boot, "localStorage") || strings.Contains(boot, "Cpamc") {
+		t.Fatal("boot() still auto-probes CPAMC localStorage")
+	}
+	if !strings.Contains(uiHTML, "cpamcImport") || !strings.Contains(uiHTML, "importCpamcKey") {
+		t.Fatal("opt-in CPAMC import button missing")
 	}
 }
 
@@ -144,6 +178,76 @@ func TestHandleCreateUnknownField(t *testing.T) {
 	}
 }
 
+func TestHandleCreateTrailingData(t *testing.T) {
+	b := newBackend()
+	resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil,
+		[]byte(`{"id":"x"} {"evil":1}`), b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("backend called with trailing data: %v", b.calls)
+	}
+}
+
+// TestHandleCreateIDPolicy: API-created ids follow the strict charset —
+// alphanumeric start, [-_ ] allowed, no dots, 64 chars max. Ids that do
+// not parse never reach the backend.
+func TestHandleCreateIDPolicy(t *testing.T) {
+	for _, id := range []string{"-bad", ".dot", "has space", "has/slash", "un?der", "é",
+		strings.Repeat("a", 65), ""} {
+		b := newBackend()
+		body := []byte(`{"id":` + `"` + id + `"` + `,"adapter":"openai-compat","base-url":"https://x"}`)
+		resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil, body, b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("id %q: status = %d (want 400)", id, resp.StatusCode)
+		}
+		if len(b.calls) != 0 {
+			t.Fatalf("id %q reached backend: %v", id, b.calls)
+		}
+	}
+	for _, id := range []string{"a", "A0", "ok-1", "with_under", strings.Repeat("z", 64)} {
+		b := newBackend()
+		body := []byte(`{"id":"` + id + `","adapter":"openai-compat","base-url":"https://x"}`)
+		resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil, body, b)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("id %q: status = %d (want 201)", id, resp.StatusCode)
+		}
+	}
+}
+
+// TestHandleCreateKeyPolicy: empty and oversized key entries are rejected
+// at the API surface (config.BuildInstance would silently drop empties).
+func TestHandleCreateKeyPolicy(t *testing.T) {
+	for _, keys := range []string{`[""]`, `["  "]`, `["k",""]`, `["` + strings.Repeat("x", 513) + `"]`} {
+		b := newBackend()
+		body := []byte(`{"id":"k1","adapter":"openai-compat","base-url":"https://x","keys":` + keys + `}`)
+		resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil, body, b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("keys %s: status = %d (want 400)", keys, resp.StatusCode)
+		}
+	}
+	// A 512-char key is the boundary: accepted.
+	b := newBackend()
+	body := []byte(`{"id":"k1","adapter":"openai-compat","base-url":"https://x","keys":["` + strings.Repeat("x", 512) + `"]}`)
+	if resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil, body, b); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("512-char key: status = %d", resp.StatusCode)
+	}
+}
+
+func TestHandlePutEmptyPatch(t *testing.T) {
+	b := newBackend()
+	for _, body := range [][]byte{[]byte(`{}`), []byte(`{"id":"ui-1"}`)} {
+		resp := Handle(context.Background(), http.MethodPut, "/v0/management"+InstancesPath, nil, body, b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d (want 400)", body, resp.StatusCode)
+		}
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("empty patch reached backend: %v", b.calls)
+	}
+}
+
 func TestHandlePayloadCap(t *testing.T) {
 	resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstancesPath, nil,
 		make([]byte, maxBodyBytes+1), newBackend())
@@ -175,6 +279,74 @@ func TestHandleDeleteMissingID(t *testing.T) {
 	resp := Handle(context.Background(), http.MethodDelete, "/v0/management"+InstancesPath, nil, nil, newBackend())
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+// TestHandleRefIDPolicy: ?id= and body "id" on existing-instance routes
+// are validated — dots allowed (config ids), control/unsafe chars rejected
+// before any backend lookup.
+func TestHandleRefIDPolicy(t *testing.T) {
+	for _, id := range []string{"bad id", "a/b", "x\ty", strings.Repeat("q", 129)} {
+		q := url.Values{"id": {id}}
+		b := newBackend()
+		resp := Handle(context.Background(), http.MethodDelete, "/v0/management"+InstancesPath, q, nil, b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("id %q: status = %d (want 400)", id, resp.StatusCode)
+		}
+		if len(b.calls) != 0 {
+			t.Fatalf("id %q reached backend: %v", id, b.calls)
+		}
+	}
+	// Dotted config-style ids still pass the reference check.
+	b := newBackend()
+	q := url.Values{"id": {"cfg.owned-1"}}
+	resp := Handle(context.Background(), http.MethodDelete, "/v0/management"+InstancesPath, q, nil, b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "delete:cfg.owned-1" {
+		t.Fatalf("dotted id: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+}
+
+func TestHandleMalformedBody(t *testing.T) {
+	// A non-empty body that is not JSON must not be silently ignored on
+	// id-bearing routes — it is an invalid request, not "missing id".
+	b := newBackend()
+	resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstanceDisablePath, nil,
+		[]byte(`{broken`), b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(resp.Body, &got)
+	if e, _ := got["error"].(map[string]any); e["code"] != "invalid_body" {
+		t.Fatalf("error = %v", got)
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("malformed body reached backend: %v", b.calls)
+	}
+}
+
+// TestHandleGenericErrorSanitized: non-structured backend errors never
+// echo their message — internals (paths, wrapped errors) stay in-process.
+func TestHandleGenericErrorSanitized(t *testing.T) {
+	b := newBackend()
+	b.err = errRaw("/etc/secret/path exploded")
+	q := url.Values{"id": {"x"}}
+	resp := Handle(context.Background(), http.MethodDelete, "/v0/management"+InstancesPath, q, nil, b)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if strings.Contains(string(resp.Body), "/etc/secret/path") {
+		t.Fatalf("internal detail leaked: %s", resp.Body)
+	}
+}
+
+func TestJSONSecurityHeaders(t *testing.T) {
+	resp := Handle(context.Background(), http.MethodGet, "/v0/management"+StatusPath, nil, nil, newBackend())
+	if h := resp.Headers.Get("X-Content-Type-Options"); h != "nosniff" {
+		t.Fatalf("x-content-type-options = %q", h)
+	}
+	if h := resp.Headers.Get("Cache-Control"); h != "no-store" {
+		t.Fatalf("cache-control = %q", h)
 	}
 }
 

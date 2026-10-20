@@ -329,3 +329,69 @@ func TestMgmtKeyMasking(t *testing.T) {
 		t.Fatalf("status leaks raw key: %s", out)
 	}
 }
+
+// assertNoKeyFragments fails when raw contains any >4-char run of any
+// configured key — the redaction contract for every management response
+// (labels, auth_file names, quota maps, error strings included).
+func assertNoKeyFragments(t *testing.T, body []byte, keys []string) {
+	t.Helper()
+	raw := string(body)
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		for l := 5; l <= len(key); l++ {
+			for i := 0; i+l <= len(key); i++ {
+				if frag := key[i : i+l]; strings.Contains(raw, frag) {
+					t.Fatalf("response leaks %d-char key fragment %q", l, frag)
+				}
+			}
+		}
+	}
+}
+
+// TestMgmtRedactionSweep marshals EVERY management surface — /status,
+// /instances, per-instance models, create/update views — and asserts no
+// key fragment >4 chars appears anywhere, including a UI-created instance.
+func TestMgmtRedactionSweep(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	keys := []string{"oc-key-1", "oc-key-2", "pb-key-1"}
+
+	// A UI-created instance adds its own key to the sweep and exercises
+	// the POST/PUT response views.
+	uiKey := "ui-secret-key-987654321"
+	if _, err := s.CreateInstance(management.InstanceSpec{
+		ID: "ui-red", Adapter: "openai-compat", BaseURL: "http://127.0.0.1:9909",
+		Keys: []string{uiKey}, Models: []string{"m1"}, AllowPrivateUpstream: true,
+	}); err != nil {
+		t.Fatalf("create ui-red: %v", err)
+	}
+	keys = append(keys, uiKey)
+
+	render := func(name string, v any) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", name, err)
+		}
+		assertNoKeyFragments(t, raw, keys)
+	}
+	render("status", s.StatusPayload())
+	render("instances", s.ListInstances())
+	for _, id := range []string{"ollama-cloud", "provider-b", "ui-red"} {
+		v, err := s.InstanceModels(id)
+		if err != nil {
+			t.Fatalf("models %s: %v", id, err)
+		}
+		render("models/"+id, v)
+	}
+	// Update view (re-marshals the masked key rows).
+	newKeys := []string{"ui-secret-key-abcdefgh"}
+	view, err := s.UpdateInstance("ui-red", management.InstancePatch{Keys: &newKeys})
+	if err != nil {
+		t.Fatalf("update ui-red: %v", err)
+	}
+	render("update-view", view)
+	keys = append(keys, newKeys[0])
+	render("status-after-update", s.StatusPayload())
+}

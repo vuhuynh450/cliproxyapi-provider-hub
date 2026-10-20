@@ -70,7 +70,11 @@ if [ -z "$PLUGIN_SO" ] && [ -f "$POC_ROOT/plugin/provider-hub.so" ]; then
 	PLUGIN_SO="$POC_ROOT/plugin/provider-hub.so"
 fi
 if [ -n "$PLUGIN_SO" ] && [ -f "$PLUGIN_SO" ]; then
-	cp -f "$PLUGIN_SO" "$RUNTIME/plugins/provider-hub.so"
+	# -so may point at the already-staged file (restart within a run):
+	# copying a file onto itself fails under set -e.
+	if [ ! "$PLUGIN_SO" -ef "$RUNTIME/plugins/provider-hub.so" ] 2>/dev/null; then
+		cp -f "$PLUGIN_SO" "$RUNTIME/plugins/provider-hub.so"
+	fi
 	echo "[host] staged plugin: $PLUGIN_SO"
 else
 	rm -f "$RUNTIME/plugins/provider-hub.so"

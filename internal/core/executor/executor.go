@@ -234,6 +234,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, 
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
+	// Transports that enforce the SSRF policy per request (Direct) read
+	// the instance's allow-private-upstream flag off the context.
+	callCtx = upstream.WithAllowPrivate(callCtx, p.Inst.AllowPrivateUpstream)
 	callCtx, cancel := context.WithTimeout(callCtx, upstreamTimeout)
 	defer cancel()
 	resp, err := e.Upstream.Do(callCtx, p.upstreamRequest(req.HostCallbackID))

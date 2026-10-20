@@ -96,6 +96,7 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 		trust                          auth.Trust
 	}
 	var files []credFile
+	var corrupt []credFile // unparseable files squatting on a minted name
 	if entries, err := s.host.AuthList(); err != nil {
 		problems = append(problems, fmt.Sprintf("auth list: %v", err))
 	} else {
@@ -108,14 +109,27 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 				continue
 			}
 			var doc auth.Credential
-			if json.Unmarshal(raw, &doc) != nil {
-				continue
-			}
+			unmarshalErr := json.Unmarshal(raw, &doc)
 			kind := doc.Type
 			if kind == "" {
 				kind = doc.Kind
 			}
-			if kind != auth.ProviderID {
+			// Garbage under a plugin-minted file name (provider-hub-*-<10
+			// hex>.json) can never serve — auth.parse rejects it — and it
+			// can never become a keeper: remove it so reconcile can re-mint
+			// a valid credential in its place. Files with valid content
+			// under a non-minted name (drops, seeds, alien providers) stay
+			// untouched regardless of content.
+			if unmarshalErr != nil || kind != auth.ProviderID {
+				if auth.IsMintedFileName(e.Name) {
+					corrupt = append(corrupt, credFile{name: e.Name, path: e.Path})
+				}
+				continue
+			}
+			if _, err := auth.ParseFile(raw); err != nil && auth.IsMintedFileName(e.Name) {
+				// Same treatment for structurally-broken provider-hub docs
+				// under a minted name (missing instance/key).
+				corrupt = append(corrupt, credFile{name: e.Name, path: e.Path})
 				continue
 			}
 			files = append(files, credFile{
@@ -131,7 +145,7 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	// (bad sig, foreign-bound key, unknown instance) is removed outright —
 	// a stale file signed by a previous boot can never win over a valid one.
 	keeper := map[string]credFile{} // keeper[key] carries that configured key
-	var prune []credFile
+	prune := corrupt
 	for _, f := range files {
 		f.trust = s.Classify(f.instance, f.key, f.sig)
 		if !f.trust.Accepted() {

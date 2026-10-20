@@ -43,6 +43,7 @@ func (e *Executor) ExecuteStream(ctx context.Context, req ExecRequest, streamID 
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
+	callCtx = upstream.WithAllowPrivate(callCtx, p.Inst.AllowPrivateUpstream)
 	stream, err := e.Upstream.DoStream(callCtx, p.upstreamRequest(req.HostCallbackID))
 	if err != nil {
 		return nil, classifyTransportError(p, err)

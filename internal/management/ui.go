@@ -3,11 +3,11 @@ package management
 // uiHTML is the single-file Provider Manager UI (no framework, no external
 // resources — CSP allows inline script/style only).
 //
-// Auth UX: the management-key form is the primary path; the entered key is
-// kept in sessionStorage (per-tab). As a convenience ONLY, when the page
-// runs inside the CPAMC iframe it also probes CPAMC's own localStorage
-// keys ("managementKey", "cli-proxy-auth") to prefill — those are
-// unversioned CPAMC internals, so failure silently falls back to the form.
+// Auth UX: the management-key form is the only path; the entered key is
+// kept in this tab's sessionStorage only. The page never reads CPAMC's
+// localStorage on its own: importing a key from the CPAMC session happens
+// ONLY when the user explicitly clicks "Import from CPAMC session"
+// (unversioned CPAMC internals, best-effort — failure shows a hint).
 // The page never embeds or ships a key.
 const uiHTML = `<!doctype html>
 <html lang="en">
@@ -68,9 +68,11 @@ summary { cursor:pointer; color:var(--dim); font-size:12px; }
       <div class="grow"><label>Key (kept in this tab's sessionStorage only)</label>
         <input id="keyInput" type="password" placeholder="management.secret-key" autocomplete="off"></div>
       <div><label>&nbsp;</label><button id="keySave">Connect</button></div>
+      <div><label>&nbsp;</label><button id="cpamcImport" class="ghost">Import from CPAMC session</button></div>
     </div>
-    <div class="sub" style="margin-top:10px">Inside CPAMC this is prefilled from its localStorage when available —
-      a convenience, not a requirement. Standalone users paste the key here.</div>
+    <div class="sub" style="margin-top:10px">The key is read from CPAMC's localStorage only when you click
+      "Import from CPAMC session" — nothing is read or stored without that explicit action.
+      Standalone users paste the key here.</div>
   </div>
 
   <div id="app" class="hidden">
@@ -122,9 +124,10 @@ var $ = function(id) { return document.getElementById(id); };
 function mgmtKey() { return sessionStorage.getItem(KEY_STORE) || ""; }
 function setKey(k) { if (k) sessionStorage.setItem(KEY_STORE, k); else sessionStorage.removeItem(KEY_STORE); }
 
-// Prefill convenience: CPAMC persists its key in localStorage when the user
-// chose "remember". These are unversioned CPAMC internals — best effort.
-function detectCpamcKey() {
+// Opt-in import: CPAMC persists its key in localStorage when the user
+// chose "remember". These are unversioned CPAMC internals — best effort,
+// and only ever called from the explicit button click below.
+function importCpamcKey() {
   try {
     var k = localStorage.getItem("managementKey");
     if (k) return k;
@@ -162,8 +165,8 @@ function keyMsg(text) {
   el.className = "msg " + (text ? "err" : "");
 }
 
-function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function(c) {
-  return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) {
+  return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 
 function showKey(err) {
   $("keyCard").classList.remove("hidden");
@@ -265,6 +268,12 @@ $("keySave").addEventListener("click", function() {
   var k = $("keyInput").value.trim(); if (!k) { keyMsg("key required"); return; }
   setKey(k); msg(""); load();
 });
+$("cpamcImport").addEventListener("click", function() {
+  var k = importCpamcKey();
+  if (!k) { keyMsg("no CPAMC session key found — paste the management key manually"); return; }
+  $("keyInput").value = k;
+  keyMsg("key imported from CPAMC session — click Connect to use it");
+});
 $("keyInput").addEventListener("keydown", function(e) { if (e.key === "Enter") $("keySave").click(); });
 $("logout").addEventListener("click", function() { setKey(""); location.reload(); });
 $("reload").addEventListener("click", function() { msg(""); load(); });
@@ -290,13 +299,12 @@ $("addBtn").addEventListener("click", function() {
     .catch(function(e) { msg(e.message); });
 });
 
-// Boot: session key wins; else try the CPAMC prefill convenience, then show
-// the form. The CPAMC probe never silently unlocks — it only fills the form.
+// Boot: a session key (this tab, entered earlier) wins; otherwise the form
+// is shown. CPAMC's localStorage is NEVER probed automatically — importing
+// it requires the explicit button click above.
 (function boot() {
   if (mgmtKey()) { load(); return; }
-  var k = detectCpamcKey();
-  if (k) { $("keyInput").value = k; showKey(""); }
-  else showKey("");
+  showKey("");
 })();
 </script>
 </body>

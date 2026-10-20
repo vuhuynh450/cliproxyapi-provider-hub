@@ -375,6 +375,12 @@ func validateInstanceID(id string) error {
 			return fmt.Errorf("may only contain letters, digits, '-', '_' and '.'")
 		}
 	}
+	// An all-punctuation id ("..", "._-") would produce path-unsafe or
+	// colliding auth file names (auth.FileName sanitizes to the same
+	// charset); require at least one alphanumeric character.
+	if strings.Trim(id, "._-") == "" {
+		return fmt.Errorf("must contain at least one letter or digit")
+	}
 	return nil
 }
 
@@ -443,16 +449,30 @@ func ValidateUpstreamURL(baseURL string, allowPrivate, strict bool) ([]Issue, er
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %v", err)
 	}
-	if allowPrivate {
-		if u.Scheme != "http" && u.Scheme != "https" {
-			return nil, fmt.Errorf("scheme must be http or https")
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("scheme must be http or https")
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("credentials in the URL are not allowed")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid port %q", p)
 		}
+	}
+	if allowPrivate {
+		// Structural checks above still apply; http schemes and private
+		// address families are explicitly permitted (dev/on-prem).
 		return nil, nil
 	}
 	if u.Scheme != "https" {
 		return nil, fmt.Errorf("scheme must be https (set allow-private-upstream for http/dev upstreams)")
 	}
-	host := u.Hostname()
+	// A trailing dot marks a FQDN to resolvers but turns net.ParseIP's
+	// literal check off — strip it so "169.254.169.254." is still
+	// classified as the literal it is.
+	host := strings.TrimRight(u.Hostname(), ".")
 	if host == "" {
 		return nil, fmt.Errorf("host is required")
 	}
@@ -461,6 +481,24 @@ func ValidateUpstreamURL(baseURL string, allowPrivate, strict bool) ([]Issue, er
 			return nil, fmt.Errorf("host %s is a non-public IP (set allow-private-upstream for private upstreams)", host)
 		}
 		return nil, nil
+	}
+	// Non-canonical IPv4 literal forms (decimal 2130706433, hex
+	// 0x7f000001, octal 0177.0.0.1, short 127.1) do not parse via
+	// net.ParseIP, but libc-style resolvers (inet_aton) still convert
+	// them to addresses — classify them as literals so a private
+	// address can never slip past the DNS check in disguise.
+	if ip := parseIPv4Loose(host); ip != nil {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("host %s is a non-public IP literal (set allow-private-upstream for private upstreams)", host)
+		}
+		return nil, nil
+	}
+	// All-numeric/-hex garbage that is neither a valid literal nor a
+	// plausible hostname (e.g. "999.1", "0xzz") is refused outright:
+	// some resolvers treat borderline forms as addresses, others as
+	// names — failing closed avoids a resolver-dependent outcome.
+	if looksNumericHost(host) {
+		return nil, fmt.Errorf("host %q is not a valid hostname or public IP literal", host)
 	}
 	// Hostname: resolve and check every answer.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -488,6 +526,86 @@ func ValidateUpstreamURL(baseURL string, allowPrivate, strict bool) ([]Issue, er
 	return nil, nil
 }
 
+// parseIPv4Loose parses IPv4 literal forms that net.ParseIP rejects but
+// inet_aton-style resolvers accept: fewer-than-4 parts (the last part
+// fills the remaining bytes), and hex (0x) / octal (leading 0) / decimal
+// per part. Returns nil when the string is not such a literal — it is
+// then either a canonical literal (handled by net.ParseIP) or a hostname.
+func parseIPv4Loose(host string) net.IP {
+	parts := strings.Split(host, ".")
+	if len(parts) > 4 {
+		return nil
+	}
+	nums := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			return nil
+		}
+		base := 10
+		s := p
+		if len(s) > 2 && (s[:2] == "0x" || s[:2] == "0X") {
+			base, s = 16, s[2:]
+		} else if len(s) > 1 && s[0] == '0' {
+			base = 8
+		}
+		v, err := strconv.ParseUint(s, base, 32)
+		if err != nil {
+			return nil
+		}
+		nums[i] = v
+	}
+	switch len(nums) {
+	case 1:
+		if nums[0] > 0xffffffff {
+			return nil
+		}
+		return net.IPv4(byte(nums[0]>>24), byte(nums[0]>>16), byte(nums[0]>>8), byte(nums[0]))
+	case 2:
+		if nums[0] > 0xff || nums[1] > 0xffffff {
+			return nil
+		}
+		return net.IPv4(byte(nums[0]), byte(nums[1]>>16), byte(nums[1]>>8), byte(nums[1]))
+	case 3:
+		if nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff {
+			return nil
+		}
+		return net.IPv4(byte(nums[0]), byte(nums[1]), byte(nums[2]>>8), byte(nums[2]))
+	default:
+		for _, n := range nums {
+			if n > 0xff {
+				return nil
+			}
+		}
+		return net.IPv4(byte(nums[0]), byte(nums[1]), byte(nums[2]), byte(nums[3]))
+	}
+}
+
+// looksNumericHost reports whether host consists solely of characters
+// used by IPv4 literal notations (digits, hex letters, 'x', dots) and
+// contains at least one digit. Such strings are ambiguous: a resolver
+// may treat them as addresses (inet_aton quirks) even when they are not
+// valid literals — the guard refuses them instead of asking DNS.
+func looksNumericHost(host string) bool {
+	if strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X") {
+		// Any 0x-prefixed host claims hex-literal intent: invalid hex is
+		// refused outright rather than resolved as a name.
+		return true
+	}
+	digit := false
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digit = true
+		case c == 'x' || c == 'X' || c == '.':
+		case c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return digit
+}
+
 // isPublicIP reports whether ip is a globally-routable unicast address.
 // Rejected: unspecified, loopback, RFC1918, link-local (incl. 169.254/16
 // metadata endpoints), CGNAT 100.64/10, benchmarking 198.18/15, multicast,
@@ -509,6 +627,8 @@ func isPublicIP(ip net.IP) bool {
 			return false
 		case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127: // CGNAT 100.64.0.0/10
 			return false
+		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // IETF assignments 192.0.0.0/24
+			return false
 		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19): // benchmarking 198.18.0.0/15
 			return false
 		case v4[0] == 192 && v4[1] == 0 && v4[2] == 2: // TEST-NET-1 docs
@@ -524,11 +644,23 @@ func isPublicIP(ip net.IP) bool {
 	}
 	if len(ip) != net.IPv6len || ip[0]&0xe0 != 0x20 {
 		// IPv6: only global unicast (2000::/3) counts as public — this
-		// rejects site-local, NAT64, teredo and other special ranges.
+		// rejects site-local, NAT64 and other special ranges.
 		return false
 	}
-	// 2001:db8::/32 documentation range sits inside 2000::/3 — exclude it.
+	// Inside 2000::/3, exclude special-purpose and transition prefixes:
+	//   2001::/23  — Teredo (2001::/32), benchmarking (2001:2::/48),
+	//                ORCHIDv2, documentation 2001:10::/28; none is
+	//                ordinary global unicast, and Teredo embeds an IPv4
+	//                address that may be non-public.
+	//   2001:db8::/32 — documentation range.
+	//   2002::/16  — 6to4, embeds an IPv4 address that may be non-public.
+	if ip[0] == 0x20 && ip[1] == 0x01 && ip[2]&0xfe == 0x00 {
+		return false
+	}
 	if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8 {
+		return false
+	}
+	if ip[0] == 0x20 && ip[1] == 0x02 {
 		return false
 	}
 	return true

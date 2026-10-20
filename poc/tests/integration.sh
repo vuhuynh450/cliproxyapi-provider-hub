@@ -167,6 +167,7 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T12 provider manager" "plugin absent"
 	skip "T13 streaming polish" "plugin absent"
 	skip "T14 test hardening" "plugin absent"
+	skip "T15 security hardening" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -985,6 +986,173 @@ EOF
 		fi
 	else
 		skip "T14c/d/e/f" "plugin without Task 5 management API"
+	fi
+
+	# ---------- T15 security hardening (Phase 2 B2+B3) ------------------------
+	# T15a: SSRF matrix via POST /instances — the strict management path.
+	# Every hostile base-url must come back 400 (not 201/500).
+	MGMT="$HOST/v0/management/plugins/provider-hub"
+	CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+		"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	if [ "$CODE" != "200" ]; then
+		skip "T15 security hardening" "no management API"
+	else
+		SSRF_REJECTS=(
+			# scheme violations
+			"http://127.0.0.1:9901" "file:///etc/passwd" "gopher://x" "ftp://x" "dict://x"
+			# loopback + non-canonical IPv4 forms (decimal/hex/octal/short/trailing dot)
+			"https://127.0.0.1" "https://127.1" "https://127.0.0.1." "https://127.0.0.1:0"
+			"https://2130706433" "https://0x7f000001" "https://0177.0.0.1"
+			# RFC1918 + link-local metadata + CGNAT + unspecified + benchmark + doc
+			"https://10.0.0.1" "https://172.16.5.5" "https://192.168.1.1"
+			"https://169.254.169.254" "https://169.254.169.254."
+			"https://0xa9fea9fe" "https://0251.0376.0251.0376" "https://2852039166"
+			"https://100.64.0.1" "https://0.0.0.0" "https://198.18.0.1"
+			"https://192.0.2.1" "https://192.0.0.8"
+			# IPv6 loopback/private/link-local/NAT64/doc/transition-embedded
+			"https://[::1]" "https://[::ffff:169.254.169.254]"
+			"https://[fd00::1]" "https://[fe80::1]" "https://[64:ff9b::1]"
+			"https://[2001:db8::1]" "https://[2001::a9fe:a9fe]" "https://[2002:a9fe:a9fe::]"
+			# userinfo + bad ports + private-resolving names + numeric junk
+			"https://u:p@8.8.8.8" "https://8.8.8.8:0" "https://8.8.8.8:65536"
+			"https://localhost" "https://localhost." "https://metadata.google.internal"
+			"https://999.1" "https://0xzz" "https://1.2.3.4.5"
+		)
+		SSRF_BAD=()
+		for u in "${SSRF_REJECTS[@]}"; do
+			c=$(curl -sS -o /tmp/opencode/poc-t15-ssrf.json -w '%{http_code}' --max-time 15 \
+				-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+				-H 'Content-Type: application/json' \
+				-d "$(jq -nc --arg u "$u" '{id:"ssrf-t15",adapter:"openai-compat","base-url":$u,keys:["k"]}')" 2>/dev/null)
+			[ "$c" = "400" ] || SSRF_BAD+=("$u->$c")
+		done
+		if [ "${#SSRF_BAD[@]}" -eq 0 ]; then
+			ok "T15a SSRF matrix: ${#SSRF_REJECTS[@]} hostile base-urls rejected with 400"
+		else
+			bad "T15a SSRF matrix" "unexpected results: ${SSRF_BAD[*]}"
+		fi
+
+		# T15b control: a public literal is accepted (deleted immediately so
+		# its discovery loop is cancelled before it can poll a real IP).
+		C1=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ssrf-ok","adapter":"openai-compat","base-url":"https://1.1.1.1","keys":["t15-k"]}' 2>/dev/null)
+		if [ "$C1" = "201" ]; then
+			ok "T15b control: public https literal accepted (201)"
+			curl -sS --max-time 10 -o /dev/null -X DELETE "$MGMT/instances?id=ssrf-ok" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null
+		else
+			bad "T15b control" "https://1.1.1.1 -> http=$C1"
+		fi
+
+		# T15c: instance ids that would corrupt the <instance>/<model>
+		# public id space or auth file names are refused outright.
+		ID_BAD=()
+		for id in 'a/b' 'a b' 'a@b' '..' '._-' 'a%2Fb'; do
+			c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+				-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+				-H 'Content-Type: application/json' \
+				-d "$(jq -nc --arg id "$id" '{id:$id,adapter:"openai-compat","base-url":"https://8.8.8.8",keys:["k"]}')" 2>/dev/null)
+			[ "$c" = "400" ] || ID_BAD+=("$id->$c")
+		done
+		if [ "${#ID_BAD[@]}" -eq 0 ]; then
+			ok "T15c instance ids with unsafe chars rejected (400)"
+		else
+			bad "T15c instance id charset" "accepted: ${ID_BAD[*]}"
+		fi
+
+		# T15d: credential material at rest is 0600 — minted auth files
+		# (host writes them 0600), the signing secret and the overlay.
+		PERM_BAD=""
+		for f in "$AUTH_DIR"/provider-hub-*-??????????.json \
+			"$AUTH_DIR/.provider-hub-secret" "$AUTH_DIR/provider-hub.overlay"; do
+			[ -e "$f" ] || continue
+			m=$(stat -c %a "$f" 2>/dev/null)
+			[ "$m" = "600" ] || PERM_BAD="$PERM_BAD $(basename "$f")=$m"
+		done
+		if [ -z "$PERM_BAD" ]; then
+			ok "T15d auth-dir credential files are 0600"
+		else
+			bad "T15d file permissions" "not 0600:$PERM_BAD"
+		fi
+
+		# T15e/f: orphan credentials of a deleted instance never serve.
+		# Create ui-del via the API (minted signed file), stop the host,
+		# remove the instance by editing the overlay on disk, plant an
+		# UNSIGNED foreign file claiming it, restart:
+		#   - the signed orphan is pruned by reconcile (plugin-minted),
+		#   - the unsigned foreign file survives on disk (not ours to
+		#     delete) but classifies unknown-instance: no auth.parse, no
+		#     models, executor gate rejects.
+		curl -fsS --max-time 5 -X POST "$MOCK_B/__debug/add_key" \
+			-H 'Content-Type: application/json' -d '{"key":"ui-del-key"}' >/dev/null 2>&1
+		CDEL=$(curl -sS -o /tmp/opencode/poc-t15-del.json -w '%{http_code}' --max-time 15 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ui-del","adapter":"openai-compat","base-url":"http://127.0.0.1:9902","keys":["ui-del-key"],"models":["m1"],"allow-private-upstream":true,"refresh-interval":"30s"}' 2>/dev/null)
+		if [ "$CDEL" != "201" ]; then
+			bad "T15e orphan-credential setup" "create ui-del -> http=$CDEL"
+		else
+			UDEL_PUB=0
+			for i in $(seq 1 60); do
+				sleep 1
+				if json_has_model "$(models_list)" "ui-del/m1"; then UDEL_PUB=1; break; fi
+			done
+			if [ "$UDEL_PUB" != 1 ]; then
+				bad "T15e orphan-credential setup" "ui-del/m1 never published"
+			else
+				"$POC_ROOT/host/start_host.sh" stop >/dev/null 2>&1
+				# Remove the instance while the host is down; leave the
+				# signed auth file on disk + drop an unsigned foreign one.
+				jq 'del(.instances["ui-del"])' "$AUTH_DIR/provider-hub.overlay" \
+					> "$AUTH_DIR/provider-hub.overlay.tmp" 2>/dev/null \
+					&& mv "$AUTH_DIR/provider-hub.overlay.tmp" "$AUTH_DIR/provider-hub.overlay" || true
+				cat > "$AUTH_DIR/provider-hub-ui-del-unsigned.json" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"ui-del","upstream_key":"ui-del-key","name":"orphan-unsigned"}
+EOF
+				if "$POC_ROOT/host/start_host.sh" -mode files -so "$RUNTIME_DIR/plugins/provider-hub.so" >/dev/null 2>&1; then
+					HOST_BACK=0
+					for i in $(seq 1 60); do
+						sleep 1
+						if json_has_model "$(models_list)" "ollama-cloud/m1"; then HOST_BACK=1; break; fi
+					done
+					sleep 5  # let reconcile + watcher settle
+					if [ "$HOST_BACK" != 1 ]; then
+						bad "T15e host restart" "host did not come back with plugin models"
+					else
+						UDEL_GONE=1
+						MODELS_JSON=$(models_list)
+						json_has_model "$MODELS_JSON" "ui-del/m1" && UDEL_GONE=0
+						if [ "$UDEL_GONE" = 1 ]; then
+							ok "T15e deleted instance publishes nothing after restart (signed orphan pruned, unsigned orphan inert)"
+						else
+							bad "T15e orphan models" "ui-del/m1 still listed after instance deletion + restart"
+						fi
+						REAL_LEFT=$(for f in "$AUTH_DIR"/*ui-del*.json; do [ -e "$f" ] && basename "$f"; done 2>/dev/null | grep -v unsigned || true)
+						if [ -z "$REAL_LEFT" ]; then
+							ok "T15e2 signed orphan file pruned from auth-dir"
+						else
+							bad "T15e2 signed orphan" "still on disk: $REAL_LEFT"
+						fi
+						if [ -f "$AUTH_DIR/provider-hub-ui-del-unsigned.json" ]; then
+							ok "T15e3 unsigned foreign orphan preserved on disk (not ours to delete)"
+						else
+							bad "T15e3 unsigned foreign file" "was deleted by reconcile (over-prune)"
+						fi
+						CREQ=$(chat "ui-del/m1")
+						if [ "$CURL_CODE" != "200" ]; then
+							ok "T15e4 orphan credential cannot serve (http=$CURL_CODE)"
+						else
+							bad "T15e4 orphan request" "ui-del/m1 executed: $(echo "$CREQ" | head -c 120)"
+						fi
+					fi
+				else
+					bad "T15e host restart" "start_host.sh failed"
+				fi
+				del_auth_file "provider-hub-ui-del-unsigned.json"
+			fi
+		fi
 	fi
 fi
 

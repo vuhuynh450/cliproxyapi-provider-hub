@@ -7,6 +7,30 @@ package upstream
 
 import "context"
 
+// privKey is the context key carrying the per-request allow-private flag
+// read by Direct's redirect guard. It lives in the context (not on
+// Request) because it describes the caller's security policy, not the
+// wire payload — and host.http.* never sees it.
+type privKey struct{}
+
+// WithAllowPrivate marks ctx so transports that can enforce the SSRF
+// policy per request (Direct) accept private/link-local redirect targets
+// for calls made on behalf of an instance configured with
+// allow-private-upstream. Callers stamp it whenever the prepared instance
+// permits private upstreams; absent means public-only.
+func WithAllowPrivate(ctx context.Context, allow bool) context.Context {
+	if !allow || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, privKey{}, true)
+}
+
+// allowPrivateCtx reports whether ctx permits private upstream targets.
+func allowPrivateCtx(ctx context.Context) bool {
+	v, _ := ctx.Value(privKey{}).(bool)
+	return v
+}
+
 // Request describes one upstream HTTP call.
 type Request struct {
 	Method  string

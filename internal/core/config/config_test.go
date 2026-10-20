@@ -155,6 +155,11 @@ func TestParseInvalid(t *testing.T) {
 		"model with slash": "instances:\n  a:\n    base-url: https://x\n    keys: [k]\n    models: ['a/b']\n",
 		"model with space": "instances:\n  a:\n    base-url: https://x\n    keys: [k]\n    models: ['a b']\n",
 		"key with newline": "instances:\n  a:\n    base-url: https://x\n    keys: [\"k\\nx\"]\n    models: [m]\n",
+		"id with slash":    "instances:\n  'a/b':\n    base-url: https://x\n    keys: [k]\n",
+		"id with space":    "instances:\n  'a b':\n    base-url: https://x\n    keys: [k]\n",
+		"id with @":        "instances:\n  'a@b':\n    base-url: https://x\n    keys: [k]\n",
+		"id dotdot":        "instances:\n  '..':\n    base-url: https://x\n    keys: [k]\n",
+		"id all punct":     "instances:\n  '._-':\n    base-url: https://x\n    keys: [k]\n",
 	}
 	for name, doc := range cases {
 		if _, _, err := Parse([]byte(doc)); err == nil {

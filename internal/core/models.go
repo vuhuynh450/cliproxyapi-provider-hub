@@ -23,10 +23,12 @@ func (s *Service) ModelsForAuth(metadata map[string]any, attributes map[string]s
 		return ModelResult{Provider: ProviderID}
 	}
 	snap := s.current()
-	if snap.Config.Instances[instanceID] == nil {
-		// Instance removed from config: publish nothing; the credential
-		// becomes invisible to model-bound requests (defense-in-depth).
-		s.logf("warn", "provider-hub: model.for_auth references unknown instance %q", instanceID)
+	if inst := snap.Config.Instances[instanceID]; inst == nil || inst.Disabled {
+		// Instance removed from config or disabled: publish nothing; the
+		// credential becomes invisible to model-bound requests
+		// (defense-in-depth — a host-registered foreign credential for a
+		// deleted instance must surface zero models).
+		s.logf("warn", "provider-hub: model.for_auth references unavailable instance %q", instanceID)
 		return ModelResult{Provider: ProviderID}
 	}
 	return ModelResult{

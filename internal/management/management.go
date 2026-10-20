@@ -8,10 +8,13 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
@@ -75,6 +78,27 @@ const (
 
 	// maxBodyBytes caps management request payloads (64KB).
 	maxBodyBytes = 64 << 10
+
+	// Field bounds for API-supplied instance data. Generous but bounded so
+	// a malformed request cannot push unbounded key/model material into
+	// the persisted overlay.
+	maxKeys        = 64
+	maxKeyLen      = 512
+	maxListEntries = 512
+	maxNameLen     = 256
+)
+
+var (
+	// createIDRe is the strict id policy for API-created instances — a
+	// conservative subset of the config charset (alphanumeric start, no
+	// dots, <=64 chars) so minted auth filenames and public model
+	// prefixes stay tightly controlled. Config-YAML ids remain more
+	// permissive.
+	createIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+	// refIDRe validates an instance reference (?id= or body "id") on
+	// existing-instance operations — config-owned ids may legally carry
+	// dots and run to 128 chars, matching config.validateInstanceID.
+	refIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 )
 
 // Error is the structured error returned by backend operations; it maps
@@ -239,6 +263,9 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 				return errResp(err)
 			}
 			spec.Normalize()
+			if err := validateSpec(spec); err != nil {
+				return errResp(err)
+			}
 			view, err := b.CreateInstance(spec)
 			if err != nil {
 				return errResp(err)
@@ -253,6 +280,15 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			id := firstNonEmpty(query.Get("id"), patch.ID)
 			if id == "" {
 				return errResp(Err(http.StatusBadRequest, "missing_id", "instance id required (?id= or \"id\" in body)"))
+			}
+			if err := checkRefID(id); err != nil {
+				return errResp(err)
+			}
+			if patch.empty() {
+				return errResp(Err(http.StatusBadRequest, "empty_patch", "no fields to update"))
+			}
+			if err := validatePatch(patch); err != nil {
+				return errResp(err)
 			}
 			view, err := b.UpdateInstance(id, patch)
 			if err != nil {
@@ -328,17 +364,111 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// empty reports whether the patch carries no mutable field (id-only or
+// entirely empty bodies are rejected so a fat-fingered PUT cannot be
+// mistaken for a no-op update).
+func (p *InstancePatch) empty() bool {
+	return p.BaseURL == nil && p.Keys == nil && p.Models == nil &&
+		p.Exclude == nil && p.RefreshInterval == nil &&
+		p.AllowPrivateUpstream == nil
+}
+
+// validateSpec applies the API-surface input bounds that go beyond the
+// shared config validation in config.BuildInstance (id charset/length,
+// non-empty bounded keys, bounded model/exclude names). SSRF checks and
+// the adapter registry live in BuildInstance.
+func validateSpec(s InstanceSpec) error {
+	if !createIDRe.MatchString(s.ID) {
+		return Err(http.StatusBadRequest, "invalid_id", "id must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+	}
+	if err := validateKeys(s.Keys); err != nil {
+		return err
+	}
+	if err := validateNames(s.Models); err != nil {
+		return err
+	}
+	return validateNames(s.Exclude)
+}
+
+// validateKeys enforces per-key bounds. Empty entries are rejected instead
+// of silently dropped, so the accepted keyset always matches the request.
+func validateKeys(keys []string) error {
+	if len(keys) > maxKeys {
+		return Err(http.StatusBadRequest, "invalid_keys", fmt.Sprintf("keys: at most %d entries", maxKeys))
+	}
+	for _, k := range keys {
+		if strings.TrimSpace(k) == "" {
+			return Err(http.StatusBadRequest, "invalid_keys", "keys: entries must be non-empty")
+		}
+		if len(k) > maxKeyLen {
+			return Err(http.StatusBadRequest, "invalid_keys", fmt.Sprintf("keys: each entry at most %d chars", maxKeyLen))
+		}
+	}
+	return nil
+}
+
+func validateNames(list []string) error {
+	if len(list) > maxListEntries {
+		return Err(http.StatusBadRequest, "invalid_models", fmt.Sprintf("at most %d model entries", maxListEntries))
+	}
+	for _, m := range list {
+		if len(m) > maxNameLen {
+			return Err(http.StatusBadRequest, "invalid_models", fmt.Sprintf("model name too long (max %d chars)", maxNameLen))
+		}
+	}
+	return nil
+}
+
+// validatePatch applies the same field bounds to update payloads.
+func validatePatch(p InstancePatch) error {
+	if p.Keys != nil {
+		if err := validateKeys(*p.Keys); err != nil {
+			return err
+		}
+	}
+	if p.Models != nil {
+		if err := validateNames(*p.Models); err != nil {
+			return err
+		}
+	}
+	if p.Exclude != nil {
+		if err := validateNames(*p.Exclude); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkRefID validates an instance reference on existing-instance
+// operations. The config charset (dots allowed, 128 max) applies because
+// config-owned ids are managed through the same routes.
+func checkRefID(id string) error {
+	if !refIDRe.MatchString(id) {
+		return Err(http.StatusBadRequest, "invalid_id", "invalid instance id")
+	}
+	return nil
+}
+
 // instanceID resolves the target instance id from ?id= or the body's "id".
 func instanceID(query url.Values, body []byte) (string, error) {
 	if id := strings.TrimSpace(query.Get("id")); id != "" {
+		if err := checkRefID(id); err != nil {
+			return "", err
+		}
 		return id, nil
 	}
 	if len(body) > 0 {
 		var doc struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(body, &doc); err == nil && strings.TrimSpace(doc.ID) != "" {
-			return strings.TrimSpace(doc.ID), nil
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return "", Err(http.StatusBadRequest, "invalid_body", "invalid JSON body")
+		}
+		if id := strings.TrimSpace(doc.ID); id != "" {
+			if err := checkRefID(id); err != nil {
+				return "", err
+			}
+			return id, nil
 		}
 	}
 	return "", Err(http.StatusBadRequest, "missing_id", "instance id required (?id= or \"id\" in body)")
@@ -348,10 +478,13 @@ func decodeBody(body []byte, v any) error {
 	if len(body) == 0 {
 		return Err(http.StatusBadRequest, "empty_body", "JSON body required")
 	}
-	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return Err(http.StatusBadRequest, "invalid_body", "invalid JSON body: "+err.Error())
+	}
+	if dec.More() {
+		return Err(http.StatusBadRequest, "invalid_body", "unexpected data after JSON body")
 	}
 	return nil
 }
@@ -360,16 +493,26 @@ func errResp(err error) Response {
 	if e, ok := err.(*Error); ok {
 		return JSON(e.HTTPStatus, map[string]any{"error": map[string]any{"code": e.Code, "message": e.Message}})
 	}
-	return JSON(http.StatusInternalServerError, map[string]any{"error": map[string]any{"code": "internal", "message": err.Error()}})
+	// Generic errors are sanitized: the backend surfaces only structured
+	// *Error values, so anything else could carry internals (paths,
+	// wrapped errors) that must not leave the process.
+	return JSON(http.StatusInternalServerError, map[string]any{"error": map[string]any{"code": "internal", "message": "internal error"}})
 }
 
 func uiResponse() Response {
 	return Response{
 		StatusCode: http.StatusOK,
 		Headers: http.Header{
-			"Content-Type":            []string{"text/html; charset=utf-8"},
-			"Content-Security-Policy": []string{"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"},
-			"Cache-Control":           []string{"no-store"},
+			"Content-Type":    []string{"text/html; charset=utf-8"},
+			"Cache-Control":   []string{"no-store"},
+			"Referrer-Policy": []string{"no-referrer"},
+			// frame-ancestors 'self' keeps the page embeddable by the
+			// same-origin CPAMC iframe while blocking foreign-origin
+			// clickjacking. X-Frame-Options SAMEORIGIN is the legacy
+			// fallback for clients without CSP2.
+			"Content-Security-Policy": []string{"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"},
+			"X-Frame-Options":         []string{"SAMEORIGIN"},
+			"X-Content-Type-Options":  []string{"nosniff"},
 		},
 		Body: []byte(uiHTML),
 	}
@@ -384,7 +527,11 @@ func JSON(status int, v any) Response {
 	}
 	return Response{
 		StatusCode: status,
-		Headers:    http.Header{"Content-Type": []string{"application/json; charset=utf-8"}},
-		Body:       body,
+		Headers: http.Header{
+			"Content-Type":           []string{"application/json; charset=utf-8"},
+			"X-Content-Type-Options": []string{"nosniff"},
+			"Cache-Control":          []string{"no-store"},
+		},
+		Body: body,
 	}
 }

@@ -3,24 +3,65 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 )
 
+// maxRedirects bounds redirect hops on the Direct transport (same limit
+// net/http uses for its default client).
+const maxRedirects = 10
+
 // Direct implements Upstream over a plain net/http client. It exists for
-// out-of-host smoke tests and as a last-resort fallback; production traffic
-// goes through HostHTTP so host transport policy applies.
+// out-of-host smoke tests and as a last-resort fallback
+// (PROVIDER_HUB_TRANSPORT=direct); production traffic goes through
+// HostHTTP so host transport policy applies.
 type Direct struct {
 	Client *http.Client
 }
 
-// NewDirect wraps client (a zero-value http.Client when nil).
+// NewDirect wraps client (a zero-value http.Client when nil) and installs
+// a redirect guard UNLESS the caller already set CheckRedirect — a
+// caller-provided policy always wins.
+//
+// Why the guard matters: redirect targets are attacker-controlled input
+// on the same trust surface as the configured base URL, but they are only
+// known at request time. Each hop is re-validated with the SSRF policy —
+// https + public target by default, or unrestricted http/private when the
+// request context carries WithAllowPrivate(true) (instances configured
+// with allow-private-upstream, e.g. the POC mocks on loopback). A private
+// or non-http(s) redirect is refused; DNS answers at redirect time are
+// checked the same way as at configure time (best-effort, see
+// config.ValidateUpstreamURL).
 func NewDirect(client *http.Client) *Direct {
 	if client == nil {
 		client = &http.Client{}
 	}
-	return &Direct{Client: client}
+	d := &Direct{Client: client}
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = d.checkRedirect
+	}
+	return d
+}
+
+// checkRedirect is the http.Client.CheckRedirect hook. Every hop must
+// pass ValidateUpstreamURL under the request's allow-private policy —
+// this closes the "public base-url redirects to 169.254.169.254" bypass.
+func (d *Direct) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return errors.New("provider-hub: stopped after 10 redirects")
+	}
+	allow := false
+	if len(via) > 0 {
+		allow = allowPrivateCtx(via[0].Context())
+	}
+	if _, err := config.ValidateUpstreamURL(req.URL.String(), allow, true); err != nil {
+		return fmt.Errorf("provider-hub: redirect target refused by SSRF policy: %v", err)
+	}
+	return nil
 }
 
 // Do implements Upstream.

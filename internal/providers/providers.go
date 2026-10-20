@@ -157,6 +157,12 @@ func roundTrip(ctx context.Context, up upstream.Upstream, inst *Instance, req up
 	if timeout <= 0 {
 		timeout = discoveryTimeout
 	}
+	// Discovery/auxiliary calls go to the instance's own endpoints; carry
+	// its private-upstream allowance so redirect validation (Direct)
+	// applies the same policy the instance was configured with.
+	if inst != nil {
+		callCtx = upstream.WithAllowPrivate(callCtx, inst.AllowPrivateUpstream)
+	}
 	callCtx, cancel := context.WithTimeout(callCtx, timeout)
 	defer cancel()
 	if req.Headers == nil {

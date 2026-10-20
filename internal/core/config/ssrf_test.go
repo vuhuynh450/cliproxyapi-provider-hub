@@ -41,6 +41,120 @@ func TestValidateUpstreamURLLiterals(t *testing.T) {
 	}
 }
 
+// TestValidateUpstreamURLLiteralVariants covers IPv4 spellings that
+// net.ParseIP refuses but inet_aton-style resolvers accept — they must be
+// classified as literals, not handed to DNS.
+func TestValidateUpstreamURLLiteralVariants(t *testing.T) {
+	reject := []string{
+		// loopback in disguise
+		"https://2130706433", "https://0x7f000001", "https://0X7F000001",
+		"https://0177.0.0.1", "https://127.1", "https://127.0.1",
+		"https://0x7f.0x0.0x0.0x1", "https://127.0.0.1.",
+		// metadata endpoint in disguise
+		"https://0xa9fea9fe", "https://0251.0376.0251.0376",
+		"https://169.254.169.254.", "https://2852039166",
+		// RFC1918 in disguise
+		"https://0x0a000001", "https://10.1", "https://192.168.1",
+		// malformed numeric hosts that are neither literal nor hostname
+		"https://999.1", "https://0xzz", "https://1.2.3.4.5",
+		// IPv6 transition prefixes embedding IPv4 (Teredo 2001::/32,
+		// 6to4 2002::/16) and the 2001::/23 special block
+		"https://[2001::a9fe:a9fe]", "https://[2001:2::a9fe:a9fe]",
+		"https://[2002:a9fe:a9fe::]", "https://[2001:0::ffff:a9fe:a9fe]",
+		// IETF protocol assignments
+		"https://192.0.0.8",
+		// userinfo / bad ports (direct call bypassing NormalizeBaseURL)
+		"https://u:p@8.8.8.8", "https://8.8.8.8:0", "https://8.8.8.8:65536",
+	}
+	for _, u := range reject {
+		if _, err := ValidateUpstreamURL(u, false, true); err == nil {
+			t.Fatalf("%s accepted in strict mode", u)
+		}
+		// Non-canonical literals and structural problems must also fail in
+		// non-strict (config) mode — they are not DNS-dependent.
+		if _, err := ValidateUpstreamURL(u, false, false); err == nil {
+			t.Fatalf("%s accepted in non-strict mode", u)
+		}
+	}
+	// allow-private-upstream bypasses address-family checks but keeps the
+	// structural ones.
+	for _, u := range []string{"https://2130706433", "https://127.1", "https://[2001::a9fe:a9fe]"} {
+		if _, err := ValidateUpstreamURL(u, true, true); err != nil {
+			t.Fatalf("%s rejected with allow-private-upstream: %v", u, err)
+		}
+	}
+	for _, u := range []string{"https://u:p@127.0.0.1", "https://127.0.0.1:0", "file:///x"} {
+		if _, err := ValidateUpstreamURL(u, true, true); err == nil {
+			t.Fatalf("%s accepted with allow-private-upstream", u)
+		}
+	}
+	// Non-canonical PUBLIC literals still pass (resolver equivalence).
+	for _, u := range []string{
+		"https://0x08080808", "https://8.8", "https://134744072", "https://010.0.0.010",
+	} {
+		if _, err := ValidateUpstreamURL(u, false, true); err != nil {
+			t.Fatalf("public literal %s rejected: %v", u, err)
+		}
+	}
+}
+
+// TestValidateUpstreamURLTrailingDotHost: a hostname with a trailing dot
+// is resolved for the check (the FQDN form resolves identically).
+func TestValidateUpstreamURLTrailingDotHost(t *testing.T) {
+	var got string
+	stubResolver(t, func(host string) ([]net.IP, error) {
+		got = host
+		return []net.IP{net.ParseIP("169.254.169.254")}, nil
+	})
+	if _, err := ValidateUpstreamURL("https://internal.example.", false, true); err == nil {
+		t.Fatal("trailing-dot private-resolving host accepted in strict mode")
+	}
+	if got != "internal.example" {
+		t.Fatalf("resolver saw %q, want %q", got, "internal.example")
+	}
+	stubResolver(t, func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1")}, nil
+	})
+	for _, u := range []string{"https://localhost", "https://localhost.", "https://LOCALHOST"} {
+		if _, err := ValidateUpstreamURL(u, false, true); err == nil {
+			t.Fatalf("%s accepted in strict mode", u)
+		}
+	}
+	// metadata.google.internal resolves to 169.254.169.254 on GCP.
+	stubResolver(t, func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("169.254.169.254")}, nil
+	})
+	if _, err := ValidateUpstreamURL("https://metadata.google.internal", false, true); err == nil {
+		t.Fatal("metadata.google.internal accepted in strict mode")
+	}
+}
+
+// TestValidateUpstreamURLRebindingDocumentsBehavior records the actual
+// guarantee: DNS is checked AT VALIDATION TIME ONLY. A host whose answers
+// change later (public at validate, private at connect) is NOT re-checked
+// by this layer — see docs/LIMITATIONS.md (request-path resolution happens
+// in the host transport, which the plugin cannot police). This test pins
+// the known TOCTOU window so the limitation stays honest, not a claim of
+// rebinding defense.
+func TestValidateUpstreamURLRebindingDocumentsBehavior(t *testing.T) {
+	call := 0
+	stubResolver(t, func(host string) ([]net.IP, error) {
+		call++
+		if call == 1 {
+			return []net.IP{net.ParseIP("8.8.8.8")}, nil // validate: public
+		}
+		return []net.IP{net.ParseIP("169.254.169.254")}, nil // later: private
+	})
+	if _, err := ValidateUpstreamURL("https://rebinding.example", false, true); err != nil {
+		t.Fatalf("first (public) resolution rejected: %v", err)
+	}
+	// Re-validating now would fail — but nothing re-validates: the guard
+	// is a configure-time filter, not a connect-time sandbox.
+	if _, err := ValidateUpstreamURL("https://rebinding.example", false, true); err == nil {
+		t.Fatal("second (private) resolution unexpectedly accepted")
+	}
+}
+
 func TestValidateUpstreamURLSchemes(t *testing.T) {
 	for _, u := range []string{
 		"http://api.example.com", "file:///etc/passwd", "gopher://x",
