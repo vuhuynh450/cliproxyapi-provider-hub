@@ -12,11 +12,16 @@
 // A MutationObserver keeps us in live sync with the parent's data-theme
 // until the user picks an explicit override.
 (function () {
-  var manual = false, mq = null;
-  try {
-    var ov = sessionStorage.getItem("provider-hub-theme");
-    manual = (ov === "dark" || ov === "light");
-  } catch (e) {}
+  var mq = null;
+  function manualOverride() {
+    // Read at resolve time — the manual toggle writes sessionStorage later,
+    // and an override must always win over parent/media sync.
+    try {
+      var ov = sessionStorage.getItem("provider-hub-theme");
+      if (ov === "dark" || ov === "light") return ov;
+    } catch (e) {}
+    return null;
+  }
   function parentTheme() {
     try {
       var el = window.parent && window.parent.document &&
@@ -29,7 +34,8 @@
     document.documentElement.setAttribute("data-theme", v ? "dark" : "light");
   }
   function resolve() {
-    if (manual) return;
+    var ov = manualOverride();
+    if (ov) { applyTheme(ov === "dark"); return; }
     var v = parentTheme();
     if (v === "dark") applyTheme(true);
     else if (v === "light" || v === "white") applyTheme(false);
@@ -69,10 +75,10 @@
       <p class="brand-sub" data-i18n="app.subtitle"></p>
     </div>
     <div class="top-actions" id="topActions">
-      <button id="btnLang" class="btn ghost sm" type="button" aria-label="Language" title="Language"></button>
-      <button id="btnTheme" class="btn icon" type="button" aria-label="Theme" title="Theme"></button>
+      <button id="btnLang" class="btn ghost sm" type="button" data-i18n-aria="header.langSwitch" data-i18n-title="header.langSwitch"></button>
+      <button id="btnTheme" class="btn icon" type="button" data-i18n-aria="header.themeSwitch" data-i18n-title="header.themeSwitch"></button>
       <span id="cpamcBadge" class="badge soft hidden" data-i18n="header.cpamcSession"></span>
-      <button id="btnDisconnect" class="btn ghost sm no-auth hidden" type="button" data-i18n="header.disconnect"></button>
+      <button id="btnDisconnect" class="btn ghost sm no-auth" type="button" data-i18n="header.disconnect"></button>
       <button id="btnRefresh" class="btn icon no-auth" type="button" aria-label="Refresh" data-i18n-aria="header.refresh" data-i18n-title="header.refresh" title=""></button>
       <button id="btnAdd" class="btn primary no-auth" type="button" data-i18n="header.add"></button>
     </div>
@@ -93,7 +99,7 @@
         <p class="key-help" data-i18n="auth.help"></p>
         <p id="keyMsg" class="form-alert hidden" role="alert"></p>
         <label class="lbl" for="keyInput" data-i18n="auth.label"></label>
-        <input id="keyInput" class="input" type="password" autocomplete="off" spellcheck="false">
+        <input id="keyInput" class="input" type="password" autocomplete="off" spellcheck="false" data-i18n-aria="auth.label">
         <div class="key-actions">
           <button id="keyConnect" class="btn primary" type="button" data-i18n="auth.connect"></button>
           <button id="cpamcImport" class="btn ghost" type="button" data-i18n="auth.importCpamc"></button>
@@ -107,7 +113,7 @@
       <div class="toolbar">
         <label class="search" for="searchInput">
           <span class="search-ic" id="searchIc" aria-hidden="true"></span>
-          <input id="searchInput" class="input search-input" type="search" autocomplete="off">
+          <input id="searchInput" class="input search-input" type="search" autocomplete="off" data-i18n-ph="filter.search" data-i18n-aria="filter.search">
         </label>
         <div class="chips" id="statusChips" role="group"></div>
       </div>
@@ -134,11 +140,11 @@
     </div>
     <div id="tablist" class="tablist" role="tablist"></div>
     <div class="drawer-body">
-      <div id="panelOverview" class="panel" role="tabpanel"></div>
-      <div id="panelModels" class="panel hidden" role="tabpanel"></div>
-      <div id="panelKeys" class="panel hidden" role="tabpanel"></div>
-      <div id="panelQuota" class="panel hidden" role="tabpanel"></div>
-      <div id="panelSettings" class="panel hidden" role="tabpanel"></div>
+      <div id="panelOverview" class="panel" role="tabpanel" tabindex="0" aria-labelledby="tab-overview"></div>
+      <div id="panelModels" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-models"></div>
+      <div id="panelKeys" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-keys"></div>
+      <div id="panelQuota" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-quota"></div>
+      <div id="panelSettings" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-settings"></div>
     </div>
   </div>
 </div>
@@ -162,14 +168,14 @@
       <div id="addFields">
         <div class="field">
           <label class="lbl" for="fId"><span data-i18n="add.providerId"></span> <span class="req" aria-hidden="true">*</span></label>
-          <input id="fId" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64">
+          <input id="fId" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64" data-i18n-aria="add.providerId">
           <p id="fIdErr" class="err hidden" role="alert"></p>
           <p class="hint" data-i18n="add.idHint"></p>
         </div>
         <p id="fHintAuto" class="hint callout hidden"></p>
         <div class="field" id="fBaseWrap">
           <label class="lbl" for="fBase"><span data-i18n="add.baseUrl"></span> <span class="req" aria-hidden="true">*</span></label>
-          <input id="fBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com">
+          <input id="fBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com" data-i18n-aria="add.baseUrl">
           <p id="fBaseErr" class="err hidden" role="alert"></p>
         </div>
         <div class="field">
@@ -185,24 +191,24 @@
           <div class="adv-body">
             <div class="field">
               <label class="lbl" for="fRefresh" data-i18n="add.refreshInterval"></label>
-              <input id="fRefresh" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="5m">
+              <input id="fRefresh" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="5m" data-i18n-aria="add.refreshInterval">
             </div>
             <div class="field">
               <label class="lbl" for="fInclude" data-i18n="add.includeModels"></label>
-              <input id="fInclude" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="llama3.1, qwen3">
+              <input id="fInclude" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="llama3.1, qwen3" data-i18n-aria="add.includeModels">
               <p class="hint" data-i18n="add.includeHint"></p>
             </div>
             <div class="field">
               <label class="lbl" for="fExclude" data-i18n="add.excludeModels"></label>
-              <input id="fExclude" class="input" type="text" autocomplete="off" spellcheck="false">
+              <input id="fExclude" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.excludeModels">
             </div>
             <div class="field" id="fCustomBaseWrap">
               <label class="lbl" for="fCustomBase" data-i18n="add.customBase"></label>
-              <input id="fCustomBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false">
+              <input id="fCustomBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.customBase">
               <p id="fCustomBaseErr" class="err hidden" role="alert"></p>
             </div>
             <div class="field">
-              <label class="check"><input id="fPrivate" type="checkbox"><span data-i18n="add.private"></span></label>
+              <label class="check"><input id="fPrivate" type="checkbox" data-i18n-aria="add.private"><span data-i18n="add.private"></span></label>
               <p class="warn" data-i18n="add.privateWarn"></p>
             </div>
           </div>
