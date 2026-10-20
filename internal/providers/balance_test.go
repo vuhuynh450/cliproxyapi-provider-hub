@@ -105,11 +105,11 @@ func TestBalancePerKeyNoDoubling(t *testing.T) {
 func TestBalanceFailureModes(t *testing.T) {
 	resetOllamaCloud(t)
 	for name, handler := range map[string]func(w http.ResponseWriter, r *http.Request){
-		"status 401":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
-		"status 500":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
-		"malformed":    func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"balance": broken`) },
-		"empty body":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
-		"non-numeric":  func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `"just a string"`) },
+		"status 401":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+		"status 500":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
+		"malformed":   func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"balance": broken`) },
+		"empty body":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
+		"non-numeric": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `"just a string"`) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := balanceSrv(t, handler)
@@ -197,4 +197,3 @@ func TestBalanceErrorCacheAndTTL(t *testing.T) {
 		t.Fatalf("post-TTL calls = %d, want 3 (k1 x2 + k2 x1)", n)
 	}
 }
-

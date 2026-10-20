@@ -1,4 +1,4 @@
-# LIMITATIONS — provider-hub v0.1.0
+# LIMITATIONS — provider-hub v0.1.1
 
 Giới hạn đã biết, nhóm theo chủ đề. Mục "Ghi nhận" = hành vi cố ý/by-design;
 mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
@@ -100,6 +100,13 @@ mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
   (hostname nội bộ hợp lệ); management path reject — đúng chủ đích nhưng
   nghĩa là hostname chỉ-resolve-trong-mạng-host cần `allow-private-upstream`
   hoặc literal IP.
+- **Redirect guard chỉ phủ `Direct` transport** — `CheckRedirect` + policy
+  theo-ctx (D25) áp cho `hub-smoke`/out-of-host tooling; trên production
+  `host.http.*` path, redirect-policing thuộc host và nằm ngoài tầm plugin.
+- **Strict base-url validator siết hơn ở v0.1.1** — IPv4 non-canonical
+  (decimal/hex/octal/short-form), userinfo, port ngoài 1–65535, numeric-junk
+  host đều bị reject; một upstream hợp lệ thật hiếm khi cần các dạng này —
+  viết lại dạng chuẩn (`https://1.2.3.4`) hoặc hostname.
 
 ## Misc
 

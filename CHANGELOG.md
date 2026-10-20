@@ -4,6 +4,115 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-10-20
+
+Phase 2 hardening release: security audit fixes (lanes B1/B2/B3) and
+stability fixes (lanes E/F) from the Phase 2 program. **No breaking
+changes** — config schema, plugin ABI (`schema_version: 6`), auth-file
+format, overlay and secret ring are unchanged; all new validations are
+additive and only reject input that was previously malformed or unsafe.
+Configs that relied on the previously-accepted invalid shapes will now be
+rejected — see `docs/UPGRADE.md` for the exact cases and remedies.
+
+### Security
+
+- **SSRF matrix** (`internal/core/config`): `ValidateUpstreamURL` now
+  rejects userinfo (`u:p@`), out-of-range ports, and every non-canonical
+  IPv4 spelling — decimal (`2130706433`), hex (`0x7f000001`), octal
+  (`0177.0.0.1`), short-form (`127.1`) — via `parseIPv4Loose`;
+  numeric-looking junk (`999.1`, `0xzz`, `1.2.3.4.5`) is refused instead of
+  falling through to DNS; trailing dots are trimmed before classification;
+  `isPublicIP` additionally covers `192.0.0.0/24`, Teredo `2001::/23` and
+  6to4 `2002::/16`; hostnames resolve with a 3s timeout and **every**
+  A/AAAA answer must be public on the strict (management) path. 42 hostile
+  base-URL integration cases all return 400 (T15a).
+- **Redirect guard** — the `Direct` transport (`hub-smoke` / out-of-host
+  tooling) now runs `CheckRedirect` on every hop (unless the caller set its
+  own): each target must pass `ValidateUpstreamURL` with the per-request
+  `allow-private-upstream` policy carried via `WithAllowPrivate(ctx)` —
+  closes "public base-url → 302 → link-local/private". Redirects capped at
+  10. The production `host.http.*` transport's redirect policy belongs to
+  the host and is out of plugin scope (documented).
+- **Credential lifecycle** — `ModelsForAuth` returns zero models for
+  disabled or deleted instances (orphan credentials publish nothing);
+  `reconcileAuths` prunes corrupt files that sit under plugin-minted names
+  (`provider-hub-*-<10hex>.json`) so a valid credential is re-minted, while
+  foreign non-minted files are never deleted; `validateInstanceID` requires
+  ≥1 alphanumeric (rejects `..`, `._-`, `a%2Fb` path-traversal shapes)
+  before charset checks.
+- **Management API hardening** — create-instance id policy tightened to
+  `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$` (stricter than the config charset);
+  reference ids (`?id=`/body) use `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`;
+  `keys[]` entries must be non-empty after trim, ≤512 chars, ≤64 entries
+  (previously empty keys were silently dropped → applied keyset differed
+  from the submitted spec); `models`/`exclude` capped at 512×256 chars;
+  JSON bodies now reject trailing data; a non-empty but malformed body on
+  id-taking routes returns `invalid_body` instead of being ignored; a PUT
+  patch with no mutable field returns `empty_patch` (previously could
+  silently convert a config-owned instance to UI-managed — the overlay
+  contamination bug); generic (non-structured) errors are sanitized to
+  "internal error" instead of echoing internals.
+- **Provider Manager UI** — `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on `/ui` (and
+  `nosniff`+`no-store` on every JSON response); `Content-Security-Policy`
+  including `frame-ancestors 'self'` plus `X-Frame-Options: SAMEORIGIN`
+  (clickjacking); `esc()` now also escapes `'`; the management key is no
+  longer auto-probed from CPAMC `localStorage` at boot — importing it is an
+  opt-in click ("Import from CPAMC session"), keys stay in per-tab
+  `sessionStorage`.
+- **Auth surface** — file permissions verified: minted auth files,
+  `.provider-hub-secret`, `provider-hub.overlay` all 0600 (T15d); error
+  envelopes carry the `provider-hub:` prefix and never leak raw keys or
+  upstream bodies.
+
+### Fixed
+
+- **2xx + empty upstream body** forwarded as a fake success → now a
+  `502 upstream_error` (non-retryable) naming the base-url and model
+  (BUG-E1).
+- **Malformed/truncated SSE silently closed as success** — unparseable or
+  unterminated frames and clean-EOF leftover fragments are now forwarded
+  verbatim (observability) followed by an error document and
+  `finish(error)`; never silent-success on corrupt data (BUG-E2).
+- **Scalar `/api/balance` documents accepted as balance** — `fetchBalance`
+  now requires the probe to be a JSON object/array; scalars
+  (`"error"`, `42`), malformed, empty and 4xx/5xx bodies become per-entry
+  errors, never fabricated balances (BUG-E3).
+- **Test harness bugs** (not production): `stability.sh` payload quoting,
+  grep counter arithmetic, curl vs timeout exit codes, failover certainty,
+  per-key auth seeding, PUT-rotate poll; mock `m-status-N` fixture extended
+  to the stream-open path; `TestInstanceQuotaPerKeyNoDoubling` cache-key
+  suffix per run.
+
+### Tests
+
+- Integration `poc/run_poc.sh`: **70 PASS / 0 FAIL / 2 SKIP** (was 62) —
+  new T15a–T15e4 security block (SSRF matrix, id policy, file perms,
+  deleted-instance orphan lifecycle).
+- `poc/tests/security_mgmt.sh`: **70 PASS / 0 FAIL** — management-surface
+  security sweep (auth, headers, XSS, redaction, input validation).
+- `poc/tests/stability.sh`: **32 PASS / 0 FAIL / 1 SKIP** — new suite
+  covering concurrency bursts, stream aborts/leaks, hung upstreams,
+  failover/cooldown, malformed upstreams, mid-stream deletes, key rotation,
+  config reloads, restart persistence, panic sweep.
+- `poc/tests/protocol_compat.sh`: **28 PASS / 0 FAIL** — client-protocol
+  matrix (chat/completions, `/v1/messages`, `/v1/responses`, `/v1beta/*`,
+  `/v1/completions`) — see `docs/PROTOCOL_COMPATIBILITY.md`.
+- `go test -race`: 9 packages PASS; `govulncheck`: no vulnerabilities
+  found (deps: `gopkg.in/yaml.v3` + test-only `check.v1`).
+
+### Docs
+
+- New: `docs/UPGRADE.md` (v0.1.0→v0.1.1 + rollback),
+  `docs/PHASE2_SECURITY_B1.md`, `docs/PHASE2_SECURITY_B23.md`,
+  `docs/PHASE2_STABILITY.md`, `docs/PROTOCOL_COMPATIBILITY.md`,
+  `docs/OLLAMA_CLOUD_LIVE_TESTS.md` (live-ollama harness; run is BLOCKED
+  pending `OLLAMA_API_KEY`), `docs/PHASE2_REPORT.md`.
+- `docs/DECISIONS.md`: D25–D28 (redirect guard, corrupt-minted prune,
+  hard-error SSE policy, dual id policy).
+- `docs/LIMITATIONS.md`: version header bump; behavioral notes unchanged
+  (no new limitations).
+
 ## [0.1.0] - 2026-10-20
 
 First release: a single `provider-hub.so` CLIProxyAPI native plugin (Go

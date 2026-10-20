@@ -1,0 +1,106 @@
+# UPGRADE — provider-hub
+
+Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
+Hiện tại chỉ có một đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**.
+
+## v0.1.0 → v0.1.1
+
+### Trước khi bắt đầu
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id
+  `provider-hub`, config schema, định dạng auth file (`provider-hub-<instance>-<sha>.json` + `sig`), `provider-hub.overlay` và secret ring `.provider-hub-secret` đều **không đổi**.
+- **Validation mới chỉ là additive / reject-invalid-only** — plugin vẫn nhận
+  mọi config hợp lệ của v0.1.0. Các trường hợp config cũ *có thể* bị reject
+  sau upgrade (vì trước đây được chấp nhận nhầm) liệt kê ở mục
+  [Config có thể fail sau upgrade](#config-có-thể-fail-sau-upgrade).
+- Plugin `.so` **không bao giờ unload** khỏi process (host `dlopen`
+  shadow-copy, không `dlclose` — xem `docs/LIMITATIONS.md`). Vì vậy upgrade
+  = copy file mới (versioned name) + **restart host**; không overwrite file
+  đang được host load.
+
+### Quy trình
+
+1. Lấy artifact `provider-hub-v0.1.1-linux-amd64.so` (release `dist/` hoặc
+   `make release`) và verify checksum:
+
+   ```bash
+   sha256sum -c checksums.txt   # trong dist/
+   nm -D provider-hub-v0.1.1-linux-amd64.so | grep cliproxy_plugin_init
+   ```
+
+2. Copy vào `plugins.dir` của host **dưới tên versioned**:
+
+   ```bash
+   cp dist/provider-hub-v0.1.1-linux-amd64.so \
+      <plugins.dir>/provider-hub-v0.1.1.so
+   ```
+
+   Host strip hậu tố `-v<semver>` khi suy ra plugin id → vẫn đăng ký là
+   `provider-hub`. **Không** overwrite `provider-hub-v0.1.0.so` đang được
+   host load — để nguyên, hoặc xóa *sau khi* host đã chạy trên bản mới.
+
+3. Giữ nguyên `plugins.configs.provider-hub` trong `config.yaml` — schema
+   không đổi, không cần migrate.
+
+4. Restart host (`.so` image chỉ được nạp lại qua process mới):
+
+   ```bash
+   systemctl restart cliproxyapi   # hoặc cách bạn chạy host
+   ```
+
+5. Kiểm chứng sau restart:
+
+   ```bash
+   # plugin v0.1.1 đăng ký + instances/config cũ giữ nguyên
+   curl -H "Authorization: Bearer $KEY" http://<host>/v1/models
+   curl -H "X-Management-Key: $MGMT" \
+        http://<host>/v0/management/plugins/provider-hub/status
+   # auth files/overlay/secret persist trong oauth.auth-dir
+   ls -la <auth-dir>/provider-hub-*.json \
+          <auth-dir>/.provider-hub-secret \
+          <auth-dir>/provider-hub.overlay
+   ```
+
+   Signed credentials minted bởi v0.1.0 **vẫn verify được** — HMAC secret
+   persist ở `.provider-hub-secret`, không cần re-mint.
+
+### Rollback v0.1.1 → v0.1.0
+
+1. Khôi phục file cũ vào `plugins.dir`:
+
+   ```bash
+   cp provider-hub-v0.1.0.so <plugins.dir>/provider-hub-v0.1.0.so
+   # xóa/di chuyển provider-hub-v0.1.1.so nếu muốn host chỉ thấy bản cũ
+   ```
+
+2. Restart host.
+
+Rollback **tương thích ngược hoàn toàn**: auth files (sig HMAC), overlay và
+secret ring do v0.1.1 ghi vẫn là định dạng v0.1.0 đọc được — không có
+migration nào cần undo. Lưu ý duy nhất: v0.1.1 đã prune các file corrupt
+dưới minted-name (D26); nếu đã bị prune, v0.1.0 sẽ re-mint credential mới
+ở lần reconcile đầu — không mất state thật.
+
+### Config có thể fail sau upgrade
+
+Các input sau **v0.1.0 chấp nhận nhầm**, **v0.1.1 reject** (400/`issue` trên
+config path). Nếu config của bạn dùng chúng, sửa trước khi upgrade:
+
+| Trường hợp | Bị reject ở | Remedy |
+|---|---|---|
+| `base-url` IPv4 non-canonical: decimal `https://2130706433`, hex `https://0x7f000001`, octal `https://0177.0.0.1`, short `https://127.1` | `ValidateUpstreamURL` (strict + config classify) | Viết dạng chuẩn `https://127.0.0.1` |
+| `base-url` có userinfo `https://user:pass@host` | strict path | Bỏ userinfo (credential không thuộc URL) |
+| `base-url` port ngoài 1–65535 | strict path | Sửa port hợp lệ |
+| `base-url` numeric junk (`999.1`, `0xzz`, `1.2.3.4.5`) | `looksNumericHost` | Sửa thành hostname/IP hợp lệ |
+| `base-url` resolve ra private/link-local/CGNAT qua management API | strict path | `allow-private-upstream: true` (opt-in) nếu thật sự cần |
+| Instance `id` trống alnum: `..`, `._-`, `a/b`, `a b`, `a%2Fb` | `validateInstanceID` + `createIDRe`/`refIDRe` | Đổi id sang `[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}` (API) — config charset cho phép thêm `.` |
+| `keys[]` chứa entry trống/whitespace | management create/update | Bỏ entry rỗng (trước đây bị im lặng drop → keyset áp dụng ≠ spec gửi) |
+| PUT `/instances` patch không chứa field mutable nào (`{}`, `{"id":…}`) | `empty_patch` | Gửi field cần đổi; trước đây no-op patch có thể convert instance config-owned → UI-managed |
+| JSON body có trailing data | `decodeBody` (`dec.More()`) | Gửi đúng một document |
+
+### Breaking changes
+
+**KHÔNG CÓ.** Mọi thay đổi là additive hoặc reject-invalid-only. Security
+note: các validation siết hơn ở trên là thay đổi hành vi có chủ đích — một
+config "từng được chấp nhận" nhưng sai-format giờ bị từ chối sớm; đây là
+hardening, không phải regression.
