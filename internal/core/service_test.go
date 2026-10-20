@@ -465,6 +465,46 @@ func TestFetchQuotaUnknownInstance(t *testing.T) {
 	}
 }
 
+// TestFetchQuotaFailureModes: every degraded /api/balance answer maps to
+// a 502 upstream_error — FetchQuota never returns fabricated metrics.
+// Uses a dedicated base-url so the adapter's per-(url,key) balance cache
+// cannot collide with TestFetchQuotaOllamaCloud's successful entry.
+func TestFetchQuotaFailureModes(t *testing.T) {
+	yaml := strings.Replace(quotaConfigYAML, "http://127.0.0.1:9901", "http://127.0.0.1:9991", 1)
+	cases := map[string]upstream.Response{
+		"status 401":     {StatusCode: 401, Body: []byte(`{"error":"bad key"}`)},
+		"status 500":     {StatusCode: 500, Body: []byte(`{"error":"x"}`)},
+		"malformed json": {StatusCode: 200, Body: []byte(`{"balance": broken`)},
+		"empty body":     {StatusCode: 200, Body: []byte("")},
+		"scalar doc":     {StatusCode: 200, Body: []byte(`"oops"`)},
+	}
+	// Every case shares one key on purpose: all error, so cache reuse
+	// cannot mask a wrong result either way.
+	for name, resp := range cases {
+		up := &fakeUpstream{resp: resp}
+		s := newService(t, newFakeHost(t), up, false)
+		if err := s.Configure([]byte(yaml), false); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.FetchQuota(context.Background(), quotaReq("ollama-native", "on-key-1"))
+		var se *executor.StatusError
+		if !errors.As(err, &se) || se.HTTPStatus != http.StatusBadGateway {
+			t.Fatalf("%s: err = %v, want 502 upstream_error", name, err)
+		}
+	}
+	// Transport failure also maps to 502.
+	up := &fakeUpstream{err: errors.New("dial refused")}
+	s := newService(t, newFakeHost(t), up, false)
+	if err := s.Configure([]byte(yaml), false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.FetchQuota(context.Background(), quotaReq("ollama-native", "on-key-1"))
+	var se *executor.StatusError
+	if !errors.As(err, &se) || se.HTTPStatus != http.StatusBadGateway {
+		t.Fatalf("transport: err = %v, want 502", err)
+	}
+}
+
 func TestQuotaMetricsFlatten(t *testing.T) {
 	metrics := quotaMetrics(json.RawMessage(`{"a":{"b":1,"c_usd":2.5},"s":"x"}`))
 	if len(metrics) != 2 {

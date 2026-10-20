@@ -733,6 +733,99 @@ func TestStreamTransportErrorEmitsChunk(t *testing.T) {
 	}
 }
 
+func TestStreamTruncatedEOFIsError(t *testing.T) {
+	// Upstream dies mid-frame at EOF: the unterminated fragment is
+	// delivered verbatim, then a synthesized error doc, and the close is
+	// an error — never a clean [DONE]-less success.
+	st := &fakeStream{status: 200, chunks: [][]byte{
+		[]byte("data: {\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n"),
+		[]byte("data: {\"cho"),
+	}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	msg := sink.waitClose(t)
+	if msg == "" {
+		t.Fatal("truncated stream closed cleanly")
+	}
+	if len(sink.emitted) < 3 {
+		t.Fatalf("emitted = %v", sink.emitted)
+	}
+	if got := sink.emitted[1]; got != `{"cho` {
+		t.Fatalf("fragment not delivered verbatim: %q", got)
+	}
+	last := sink.emitted[len(sink.emitted)-1]
+	if !strings.Contains(last, `"error"`) {
+		t.Fatalf("no error frame after truncation: %v", sink.emitted)
+	}
+}
+
+func TestStreamUnterminatedDoneStillClean(t *testing.T) {
+	// Some upstreams end the stream exactly at "data: [DONE]" without the
+	// blank-line terminator: that is a complete frame, not truncation.
+	st := &fakeStream{status: 200, chunks: [][]byte{
+		[]byte("data: {\"model\":\"m1\",\"choices\":[{}]}\n\ndata: [DONE]"),
+	}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	if msg := sink.waitClose(t); msg != "" {
+		t.Fatalf("unterminated [DONE] closed with error %q", msg)
+	}
+	if len(sink.emitted) != 2 || sink.emitted[1] != "[DONE]" {
+		t.Fatalf("emitted = %v", sink.emitted)
+	}
+}
+
+func TestStreamMalformedFrameIsError(t *testing.T) {
+	// A data frame that is neither [DONE] nor parseable JSON: verbatim
+	// delivery, then error frame + error close (not a silent close).
+	st := &fakeStream{status: 200, chunks: [][]byte{
+		[]byte("data: {\"model\":\"m1\",\"choices\":[{}]}\n\ndata: {broken json\n\ndata: [DONE]\n\n"),
+	}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	msg := sink.waitClose(t)
+	if msg == "" {
+		t.Fatal("malformed frame closed cleanly")
+	}
+	found := 0
+	for _, e := range sink.emitted {
+		if strings.Contains(e, "broken json") {
+			found++
+		}
+	}
+	if found == 0 {
+		t.Fatalf("malformed frame not delivered: %v", sink.emitted)
+	}
+	last := sink.emitted[len(sink.emitted)-1]
+	if !strings.Contains(last, `"error"`) || strings.Contains(last, "[DONE]") {
+		t.Fatalf("no terminal error frame: %v", sink.emitted)
+	}
+}
+
+func TestExecuteEmptyUpstreamBody(t *testing.T) {
+	// A 2xx with an empty body must not reach the client as a fake
+	// success — it is a contract violation on the upstream.
+	up := &fakeUpstream{resp: upstream.Response{StatusCode: 200, Body: []byte("  \n ")}}
+	ex := newExecutor(depsFor("http://x"), up)
+	_, err := ex.Execute(context.Background(), execReq("ollama-cloud/m1", ocStorage("oc-key-1")))
+	var se *StatusError
+	if !errors.As(err, &se) || se.HTTPStatus != http.StatusBadGateway || se.Code != "upstream_error" {
+		t.Fatalf("err = %v, want 502 upstream_error", err)
+	}
+}
+
 func TestNeedsSSEPrefixTable(t *testing.T) {
 	cases := []struct {
 		path string

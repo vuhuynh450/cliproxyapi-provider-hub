@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
@@ -242,6 +245,83 @@ func TestSecretRotateCorrectness(t *testing.T) {
 	st, err := os.Stat(filepath.Join(dir, auth.SecretFileName))
 	if err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("secret file mode: %v", err)
+	}
+}
+
+// TestRotateSecretMidRequestBurst: rotating the signing secret while
+// executor requests are in flight must never invalidate already-minted
+// credentials — the ring keeps prior secrets as verify-only entries, so
+// concurrent Classify/Prepare calls keep accepting them, and credentials
+// minted after rotation verify under the new active secret.
+func TestRotateSecretMidRequestBurst(t *testing.T) {
+	host := newFakeHost(t)
+	s := newService(t, host, &fakeUpstream{}, false)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	// Grab a minted file's binding (sig under the pre-rotation secret).
+	var oldDoc []byte
+	for _, n := range host.fileNames() {
+		if auth.IsMintedFileName(n) {
+			oldDoc, _ = os.ReadFile(filepath.Join(host.authDir, n))
+			break
+		}
+	}
+	if len(oldDoc) == 0 {
+		t.Fatal("no minted credential found")
+	}
+	inst, key, sig := auth.InstanceOf(oldDoc), auth.KeyOf(oldDoc), auth.SigOf(oldDoc)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var classifyFails, execFails int32
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := ExecRequest{
+				AuthID: "burst", Model: "ollama-cloud/m1",
+				Payload:        []byte(`{"model":"ollama-cloud/m1"}`),
+				StorageJSON:    oldDoc,
+				AuthAttributes: map[string]string{"instance": inst},
+			}
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if !s.Classify(inst, key, sig).Accepted() {
+					atomic.AddInt32(&classifyFails, 1)
+				}
+				// Prepare re-verifies the same binding (executor path).
+				if _, err := s.exec.Prepare(req, false); err != nil {
+					atomic.AddInt32(&execFails, 1)
+				}
+			}
+		}(i)
+	}
+	// Rotate several times under load.
+	for i := 0; i < 4; i++ {
+		if _, err := s.sec.Rotate(); err != nil {
+			t.Fatalf("rotate %d: %v", i, err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+	if classifyFails != 0 || execFails != 0 {
+		t.Fatalf("rotation broke in-flight credentials: classify=%d exec=%d", classifyFails, execFails)
+	}
+	// New mints sign with the post-rotation active secret and verify.
+	inst2 := s.Instance("ollama-cloud")
+	doc2 := s.mintedAuthDoc(inst2, "oc-key-2")
+	if s.Classify("ollama-cloud", "oc-key-2", auth.SigOf(doc2)) != auth.TrustSigned {
+		t.Fatal("post-rotation mint not signed-trusted")
+	}
+	// And the persisted ring on disk still verifies the pre-rotation sig.
+	if !s.sec.Verify(inst, key, sig) {
+		t.Fatal("pre-rotation sig no longer verifies after rotation")
 	}
 }
 

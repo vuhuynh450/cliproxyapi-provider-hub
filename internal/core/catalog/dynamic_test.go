@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,100 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// InstanceQuota upstream that answers /api/balance per credential.
+type balanceUpstream struct {
+	mu     sync.Mutex
+	auths  []string
+	status int // 0 => 200
+}
+
+func (b *balanceUpstream) Do(_ context.Context, req upstream.Request) (upstream.Response, error) {
+	b.mu.Lock()
+	auth := ""
+	if vs := req.Headers["Authorization"]; len(vs) > 0 {
+		auth = vs[0]
+	}
+	b.auths = append(b.auths, auth)
+	b.mu.Unlock()
+	if b.status != 0 {
+		return upstream.Response{StatusCode: b.status, Body: []byte(`{"error":"x"}`)}, nil
+	}
+	body := fmt.Sprintf(`{"for":%q,"key_balance_usd":1.5}`, auth)
+	return upstream.Response{StatusCode: 200, Body: []byte(body)}, nil
+}
+
+func (b *balanceUpstream) DoStream(context.Context, upstream.Request) (upstream.Stream, error) {
+	return nil, fmt.Errorf("no stream")
+}
+
+func (b *balanceUpstream) seen() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string{}, b.auths...)
+}
+
+// TestInstanceQuotaPerKeyNoDoubling: the /status quota surface fetches a
+// balance document per configured key — each entry is that key's own
+// document; nothing is summed or shared.
+func TestInstanceQuotaPerKeyNoDoubling(t *testing.T) {
+	up := &balanceUpstream{}
+	d := NewDynamic(up, nil, nil)
+	defer d.Stop()
+	// Unique key suffix: the adapter caches balances per (url,key) for a
+	// minute — reusing literal key names would serve cached entries on
+	// the second run of `go test -count=2` and hide the upstream calls
+	// this test counts.
+	sfx := fmt.Sprintf("-%d", time.Now().UnixNano())
+	inst := &config.Instance{
+		ID: "nat", Adapter: config.AdapterOllamaCloud,
+		BaseURL: "http://quota-nodouble.test", Keys: []string{"on-key-1" + sfx, "on-key-2" + sfx},
+	}
+	quota := d.InstanceQuota(context.Background(), inst)
+	if len(quota) != 2 {
+		t.Fatalf("quota entries = %d, want 2", len(quota))
+	}
+	for _, key := range inst.Keys {
+		e, ok := quota[key]
+		if !ok {
+			t.Fatalf("no quota entry for %s", key)
+		}
+		if e.Error != "" {
+			t.Fatalf("quota error for %s: %s", key, e.Error)
+		}
+		if !strings.Contains(string(e.Balance), "Bearer "+key) {
+			t.Fatalf("key %s balance doc not its own: %s", key, e.Balance)
+		}
+	}
+	// Each key produced exactly one upstream call.
+	seen := up.seen()
+	if len(seen) != 2 || seen[0] != "Bearer on-key-1"+sfx && seen[0] != "Bearer on-key-2"+sfx {
+		t.Fatalf("upstream calls = %v", seen)
+	}
+}
+
+// TestInstanceQuotaFailureReportsPerEntry: a failing /api/balance marks
+// the per-key error — the entry never carries a fabricated balance.
+func TestInstanceQuotaFailureReportsPerEntry(t *testing.T) {
+	up := &balanceUpstream{status: 500}
+	d := NewDynamic(up, nil, nil)
+	defer d.Stop()
+	inst := &config.Instance{
+		ID: "nat", Adapter: config.AdapterOllamaCloud,
+		BaseURL: "http://quota-failure.test", Keys: []string{"on-key-9"},
+	}
+	quota := d.InstanceQuota(context.Background(), inst)
+	e, ok := quota["on-key-9"]
+	if !ok {
+		t.Fatal("no quota entry")
+	}
+	if e.Error == "" {
+		t.Fatalf("500 returned no error: %+v", e)
+	}
+	if len(e.Balance) != 0 && !strings.Contains(string(e.Balance), "error") {
+		t.Fatalf("fabricated balance: %s", e.Balance)
+	}
 }
 
 const modelsV1 = `{"data":[{"id":"m1"},{"id":"m2"}]}`

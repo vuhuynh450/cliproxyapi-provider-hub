@@ -218,11 +218,25 @@ func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bo
 		}
 		data := strings.Join(dataLines, "\n")
 		dataLines = dataLines[:0]
+		if strings.TrimSpace(data) == "" {
+			return true // whitespace-only event: nothing to emit
+		}
 		// An upstream error document is terminal: forward it verbatim,
 		// then close the stream with the error.
 		if msg, isErr := upstreamErrorDoc(data); isErr {
 			emit(data)
 			finish(fmt.Sprintf("provider-hub: upstream stream error: %s", msg))
+			return false
+		}
+		// A data frame that is not [DONE] and does not parse as a JSON
+		// object is a malformed upstream frame: forward it verbatim for
+		// observability, then surface the error — never a silent success
+		// close.
+		if strings.TrimSpace(data) != "[DONE]" && !json.Valid([]byte(data)) {
+			msg := "provider-hub: upstream stream sent a malformed data frame"
+			emit(data)
+			emitErrorDoc(msg)
+			finish(msg)
 			return false
 		}
 		return emit(string(rewriteChunkModel(data, publicModel, warnf)))
@@ -241,16 +255,34 @@ func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bo
 		// event:/id:/retry: lines are ignored — the host side manages
 		// framing.
 	}
-	if len(dataLines) > 0 {
-		if !flush() {
-			return
-		}
-	}
+	// Terminal transport error: flush any buffered fragment first so the
+	// client sees all received data, then the synthesized error doc.
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		msg := fmt.Sprintf("provider-hub: upstream stream error: %v", err)
+		for len(dataLines) > 0 {
+			emit(strings.Join(dataLines, "\n"))
+			dataLines = dataLines[:0]
+		}
 		emitErrorDoc(msg)
 		finish(msg)
 		return
+	}
+	// Clean EOF: a leftover fragment is a data frame the upstream
+	// truncated (no blank-line terminator). A parseable payload
+	// (incl. [DONE]) is delivered verbatim as a completed frame; an
+	// unparseable one marks the stream as truncated — error close.
+	if len(dataLines) > 0 {
+		data := strings.Join(dataLines, "\n")
+		dataLines = dataLines[:0]
+		if strings.TrimSpace(data) != "" {
+			emit(data)
+			if strings.TrimSpace(data) != "[DONE]" && !json.Valid([]byte(data)) {
+				msg := "provider-hub: upstream stream truncated mid-frame"
+				emitErrorDoc(msg)
+				finish(msg)
+				return
+			}
+		}
 	}
 	finish("")
 }

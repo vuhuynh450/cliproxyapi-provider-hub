@@ -307,10 +307,16 @@ func (a *ollamaCloud) fetchBalance(ctx context.Context, up upstream.Upstream, in
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("/api/balance: status %d", resp.StatusCode)
 	}
-	// Validate it is JSON so /status embeds a real object, not junk.
+	// Validate it is a JSON document (object/array) so /status embeds a
+	// real balance document, not a scalar fragment like `"error"` or `42`.
 	var probe any
 	if json.Unmarshal(resp.Body, &probe) != nil {
 		return nil, fmt.Errorf("/api/balance: invalid JSON")
+	}
+	switch probe.(type) {
+	case map[string]any, []any:
+	default:
+		return nil, fmt.Errorf("/api/balance: not a JSON document")
 	}
 	return json.RawMessage(resp.Body), nil
 }

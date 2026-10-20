@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,13 @@ type server struct {
 	fired   map[string]bool // key -> 429 already consumed
 	reqs    []debugEntry
 	started time.Time
+	// throttle maps raw key -> forced HTTP status (Phase-2 stability: lets
+	// a test pin e.g. both keys of one instance to 429/503 until cleared).
+	// throttleAll applies the same status to every key; 0 disables.
+	throttle    map[string]int
+	throttleAll int
+	// balanceCalls counts /api/balance hits per masked key (quota tests).
+	balanceCalls map[string]int
 	// openStreams counts SSE handlers currently inside stream(); the
 	// /__debug/open_streams endpoint reports it so tests can verify a
 	// client disconnect actually closed the upstream connection.
@@ -216,6 +224,9 @@ func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
 
 // handleBalance serves Ollama GET /api/balance: a static credit snapshot
 // for the T11f /status quota surface. The requesting key is required.
+// "key_balance_usd" derives a distinct per-key value (last digit of the
+// raw key) so per-credential quota fetches are provably non-aggregated;
+// the aggregate "balance_usd" stays 9.75 for T11f.
 func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
 	key := strings.TrimPrefix(strings.TrimSpace(auth), "Bearer ")
@@ -223,14 +234,25 @@ func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid api key"})
 		return
 	}
+	perKey := 0.0
+	if n := len(key); n > 0 {
+		if d := key[n-1]; d >= '0' && d <= '9' {
+			perKey = float64(d - '0')
+		}
+	}
+	masked := maskKey(key)
+	s.mu.Lock()
+	s.balanceCalls[masked]++
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"included": map[string]any{
-			"balance_usd":   9.75,
-			"allowance_usd": 10.0,
-			"period":        map[string]any{"from": "2026-10-01T00:00:00Z", "until": "2026-11-01T00:00:00Z"},
+			"balance_usd":     9.75,
+			"key_balance_usd": perKey,
+			"allowance_usd":   10.0,
+			"period":          map[string]any{"from": "2026-10-01T00:00:00Z", "until": "2026-11-01T00:00:00Z"},
 		},
 		"purchased": map[string]any{"balance_usd": 0.0},
-		"key":       maskKey(key),
+		"key":       masked,
 	})
 }
 
@@ -334,6 +356,64 @@ func (s *server) handleDebugOpenStreams(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"open_streams": s.openStreams.Load()})
 }
 
+func (s *server) handleDebugBalanceCalls(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	out := make(map[string]int, len(s.balanceCalls))
+	for k, v := range s.balanceCalls {
+		out[k] = v
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"balance_calls": out})
+}
+
+// throttleRequest is the /__debug/throttle payload. key selects one
+// credential ("all" = every key); status 0 clears that key's override.
+// Cleared overrides also drop the one-shot 429 memory so fixtures re-arm.
+type throttleRequest struct {
+	Key    string `json:"key"`
+	Status int    `json:"status"`
+}
+
+func (s *server) handleDebugThrottle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req throttleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	key := strings.TrimSpace(req.Key)
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key required"})
+		return
+	}
+	s.mu.Lock()
+	if key == "all" {
+		s.throttleAll = req.Status
+	} else if req.Status == 0 {
+		delete(s.throttle, key)
+	} else {
+		s.throttle[key] = req.Status
+	}
+	if req.Status == 0 {
+		delete(s.fired, key)
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"key": key, "status": req.Status})
+}
+
+// throttleStatus returns the forced status for key, or 0 when unset.
+func (s *server) throttleStatus(key string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, ok := s.throttle[key]; ok {
+		return st
+	}
+	return s.throttleAll
+}
+
 func (s *server) handleDebugReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -342,6 +422,8 @@ func (s *server) handleDebugReset(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.reqs = nil
 	s.fired = map[string]bool{}
+	s.throttle = map[string]int{}
+	s.throttleAll = 0
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"reset": true})
 }
@@ -405,9 +487,14 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 	w.WriteHeader(http.StatusOK)
 
 	// Streaming failure fixtures (model-name triggers, like "m-429"):
-	//   m-stream-err  -> one normal chunk, then data: {"error": ...}, close
-	//   m-stream-hang -> headers + one chunk, then hold until disconnect
-	//   m-stream-slow -> 20 chunks at 500ms each (client-abort fixture)
+	//   m-stream-err        -> one normal chunk, then data: {"error": ...}, close
+	//   m-stream-hang       -> headers + one chunk, then hold until disconnect
+	//   m-stream-hang0      -> headers only (silent stream; no chunks)
+	//   m-stream-slow       -> 20 chunks at 500ms each (client-abort fixture)
+	//   m-slow              -> 10 chunks at 300ms each (slow-but-alive stream)
+	//   m-stream-invalid    -> one good chunk, a malformed data frame, [DONE]
+	//   m-stream-partial    -> good chunk, then a truncated frame, EOF
+	//   m-stream-disconnect -> good chunk, then the TCP connection dies
 	switch req.Model {
 	case "m-stream-err":
 		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
@@ -418,6 +505,11 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 		return
 	case "m-stream-hang":
 		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		<-r.Context().Done()
+		return
+	case "m-stream-hang0":
+		// Stream open but silent: nothing arrives until the client or the
+		// host cancels (hung-upstream fixture for the stream path).
 		<-r.Context().Done()
 		return
 	case "m-stream-slow":
@@ -432,6 +524,51 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		if flusher != nil {
 			flusher.Flush()
+		}
+		return
+	case "m-slow":
+		for i := 0; i < 10; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			sendChunk(w, flusher, req.Model, deltaFor(i, fmt.Sprintf("SLOW_%d", i)))
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	case "m-stream-invalid":
+		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		fmt.Fprint(w, "data: {broken json\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	case "m-stream-partial":
+		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		// Truncated final frame + EOF — no blank-line terminator.
+		fmt.Fprint(w, `data: {"cho`)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	case "m-stream-disconnect":
+		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		// Abrupt transport kill: RST when possible, close otherwise —
+		// the client sees the stream die mid-body with no [DONE].
+		if rc := http.NewResponseController(w); rc != nil {
+			_ = rc.SetWriteDeadline(time.Now().Add(-time.Second))
+			_, _ = w.Write([]byte("x"))
 		}
 		return
 	}
@@ -539,10 +676,27 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	label := s.keys[key]
 
+	// Debug throttle: a per-key (or "all") forced status set via
+	// /__debug/throttle beats everything else — used to pin a whole
+	// instance's keyset on 429/5xx until cleared.
+	if st := s.throttleStatus(key); st != 0 {
+		status = st
+		if st == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
+		writeJSON(w, status, map[string]string{"error": fmt.Sprintf("mock forced status %d", st)})
+		return
+	}
+
 	// Special probe models are allowed implicitly even though they are not
 	// in the configured models list: m-429 throttles the request, the
-	// m-stream-* models drive the streaming failure fixtures.
-	if !s.models[body.Model] && body.Model != "m-429" && !strings.HasPrefix(body.Model, "m-stream-") {
+	// m-stream-* models drive the streaming failure fixtures, and the
+	// non-stream fixtures (m-hang/m-empty/m-status-N) never reach the
+	// normal reply path.
+	if !s.models[body.Model] && body.Model != "m-429" &&
+		!strings.HasPrefix(body.Model, "m-stream-") &&
+		body.Model != "m-hang" && body.Model != "m-empty" && body.Model != "m-slow" &&
+		!strings.HasPrefix(body.Model, "m-status-") {
 		status = http.StatusNotFound
 		writeJSON(w, status, map[string]string{"error": "model not found: " + body.Model})
 		return
@@ -567,8 +721,55 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logf("chat model=%s key=%s stream=%v", body.Model, label, body.Stream)
+	// m-status-N applies to stream opens too: the upstream contract
+	// violation (HTTP error at request time) is identical for both.
+	if body.Stream && strings.HasPrefix(body.Model, "m-status-") {
+		n, _ := strconv.Atoi(strings.TrimPrefix(body.Model, "m-status-"))
+		if n < 100 || n > 599 {
+			n = http.StatusInternalServerError
+		}
+		status = n
+		if n == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"message": fmt.Sprintf("upstream returned %d", n),
+			"type":    "server_error",
+		}})
+		return
+	}
 	if body.Stream {
 		s.stream(w, r, body.chatRequest, label)
+		return
+	}
+
+	// Non-streaming failure fixtures (model-name triggers):
+	//   m-hang      -> accept the request, then go silent until disconnect
+	//   m-empty     -> 200 with an empty body (contract violation upstream)
+	//   m-status-N  -> HTTP N with an upstream error document
+	switch {
+	case body.Model == "m-hang":
+		s.openStreams.Add(1)
+		defer s.openStreams.Add(-1)
+		<-r.Context().Done()
+		return
+	case body.Model == "m-empty":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		return
+	case strings.HasPrefix(body.Model, "m-status-"):
+		n, _ := strconv.Atoi(strings.TrimPrefix(body.Model, "m-status-"))
+		if n < 100 || n > 599 {
+			n = http.StatusInternalServerError
+		}
+		status = n
+		if n == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"message": fmt.Sprintf("upstream returned %d", n),
+			"type":    "server_error",
+		}})
 		return
 	}
 
@@ -635,13 +836,15 @@ func main() {
 	}
 
 	s := &server{
-		name:    *name,
-		keys:    map[string]string{},
-		models:  map[string]bool{},
-		hidden:  map[string]bool{},
-		caps:    map[string][]string{},
-		fired:   map[string]bool{},
-		started: time.Now(),
+		name:         *name,
+		keys:         map[string]string{},
+		models:       map[string]bool{},
+		hidden:       map[string]bool{},
+		caps:         map[string][]string{},
+		fired:        map[string]bool{},
+		throttle:     map[string]int{},
+		balanceCalls: map[string]int{},
+		started:      time.Now(),
 	}
 	for _, k := range splitCSV(*keysCSV) {
 		s.keys[k] = maskKey(k)
@@ -667,6 +870,8 @@ func main() {
 	mux.HandleFunc("/__debug/remove_model", s.handleDebugRemoveModel)
 	mux.HandleFunc("/__debug/add_key", s.handleDebugAddKey)
 	mux.HandleFunc("/__debug/open_streams", s.handleDebugOpenStreams)
+	mux.HandleFunc("/__debug/balance_calls", s.handleDebugBalanceCalls)
+	mux.HandleFunc("/__debug/throttle", s.handleDebugThrottle)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

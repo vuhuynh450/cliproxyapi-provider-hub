@@ -246,6 +246,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return ExecResponse{}, upstreamStatusError(p, resp.StatusCode, http.Header(resp.Headers), resp.Body)
 	}
+	if len(bytes.TrimSpace(resp.Body)) == 0 {
+		// A 2xx with an empty body is an upstream contract violation;
+		// forwarding it would hand the client a success-shaped empty
+		// response. Surface a non-retryable gateway error instead.
+		return ExecResponse{}, statusf(http.StatusBadGateway, "upstream_error",
+			"provider-hub: upstream %s returned an empty body for model %s", p.Inst.BaseURL, p.Inst.ID+"/"+p.UpstreamModel)
+	}
 	// Echo the public model ID back to the client (upstream bodies carry
 	// the bare upstream name).
 	body := resp.Body
