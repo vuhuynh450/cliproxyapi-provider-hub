@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -202,6 +203,76 @@ func TestParseDedupKeys(t *testing.T) {
 	}
 	if n := len(cfg.Instances["a"].Keys); n != 1 {
 		t.Fatalf("dedup keys = %d, want 1", n)
+	}
+}
+
+// TestIssueLevel: expected behaviors are classified "info" (and carry the
+// field in JSON); real config gaps stay default warn, which omits the
+// field entirely so the wire shape is unchanged for existing issues.
+func TestIssueLevel(t *testing.T) {
+	// private base-url → no DNS/SSRF noise in these assertions.
+	spec := Spec{
+		ID: "x", Adapter: AdapterOllamaCloud,
+		BaseURL: "http://127.0.0.1:9901", AllowPrivateUpstream: true,
+		Keys: []string{"k"},
+	}
+	_, issues, err := BuildInstance(spec, false)
+	if err != nil {
+		t.Fatalf("BuildInstance: %v", err)
+	}
+	var modelsIssue *Issue
+	for i := range issues {
+		if issues[i].Field == "instances.x.models" {
+			modelsIssue = &issues[i]
+		}
+	}
+	if modelsIssue == nil || modelsIssue.Level != IssueLevelInfo {
+		t.Fatalf("no-models issue = %+v (want level info)", modelsIssue)
+	}
+	raw, err := json.Marshal(modelsIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"level":"info"`) {
+		t.Fatalf("info issue marshals without level: %s", raw)
+	}
+
+	// A warn issue keeps the zero level — the field must not appear.
+	spec.Models = []string{"m"}
+	spec.Keys = nil
+	_, issues, err = BuildInstance(spec, false)
+	if err != nil {
+		t.Fatalf("BuildInstance: %v", err)
+	}
+	var keysIssue *Issue
+	for i := range issues {
+		if issues[i].Field == "instances.x.keys" {
+			keysIssue = &issues[i]
+		}
+	}
+	if keysIssue == nil || keysIssue.Level != "" {
+		t.Fatalf("no-keys issue = %+v (want default warn, empty level)", keysIssue)
+	}
+	raw, _ = json.Marshal(keysIssue)
+	if strings.Contains(string(raw), "level") {
+		t.Fatalf("warn issue leaks level field: %s", raw)
+	}
+
+	// The refresh-interval clamp note is informational too.
+	spec.Keys = []string{"k"}
+	spec.RefreshInterval = "10s" // below RefreshIntervalMin → clamps
+	_, issues, err = BuildInstance(spec, false)
+	if err != nil {
+		t.Fatalf("BuildInstance: %v", err)
+	}
+	var clampIssue *Issue
+	for i := range issues {
+		if issues[i].Field == "instances.x.refresh-interval" {
+			clampIssue = &issues[i]
+		}
+	}
+	if clampIssue == nil || clampIssue.Level != IssueLevelInfo {
+		t.Fatalf("clamp issue = %+v (want level info)", clampIssue)
 	}
 }
 

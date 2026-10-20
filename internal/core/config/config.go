@@ -52,10 +52,21 @@ type Config struct {
 	Instances map[string]*Instance
 }
 
+// Issue severity levels. The zero value is a warning so all existing
+// constructors keep their current shape; IssueLevelInfo marks expected,
+// informational notes the UI should not render as warnings.
+const (
+	IssueLevelWarn = "warn"
+	IssueLevelInfo = "info"
+)
+
 // Issue is a non-fatal validation problem surfaced via /status.
 type Issue struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
+	// Level is "warn" by default (omitted from JSON); set IssueLevelInfo
+	// for expected behaviors that need no operator action.
+	Level string `json:"level,omitempty"`
 }
 
 // raw mirrors the YAML document under plugins.configs.provider-hub.
@@ -311,6 +322,7 @@ func BuildInstance(spec Spec, strict bool) (*Instance, []Issue, error) {
 		issues = append(issues, Issue{
 			Field:   "instances." + instID + ".refresh-interval",
 			Message: fmt.Sprintf("value %s outside [%s, %s]; clamped to %s", interval, RefreshIntervalMin, RefreshIntervalMax, clamped),
+			Level:   IssueLevelInfo,
 		})
 		interval = clamped
 	}
@@ -355,7 +367,11 @@ func BuildInstance(spec Spec, strict bool) (*Instance, []Issue, error) {
 		issues = append(issues, Issue{Field: "instances." + instID + ".keys", Message: "no keys configured; instance cannot serve requests"})
 	}
 	if len(inst.Models) == 0 {
-		issues = append(issues, Issue{Field: "instances." + instID + ".models", Message: "no models configured; instance publishes the adapter's discovered catalog"})
+		issues = append(issues, Issue{
+			Field:   "instances." + instID + ".models",
+			Message: "no models configured; instance publishes the adapter's discovered catalog",
+			Level:   IssueLevelInfo,
+		})
 	}
 	return inst, issues, nil
 }
