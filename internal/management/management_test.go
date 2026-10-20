@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,14 @@ func (f *fakeBackend) CreateInstance(spec InstanceSpec) (map[string]any, error) 
 }
 func (f *fakeBackend) UpdateInstance(id string, p InstancePatch) (map[string]any, error) {
 	f.calls = append(f.calls, "update:"+id)
+	return f.view, f.err
+}
+func (f *fakeBackend) AddInstanceKeys(id string, keys []string) (map[string]any, error) {
+	f.calls = append(f.calls, "addkeys:"+id+":"+strings.Join(keys, ","))
+	return f.view, f.err
+}
+func (f *fakeBackend) RemoveInstanceKey(id string, index int) (map[string]any, error) {
+	f.calls = append(f.calls, "delkey:"+id+":"+strconv.Itoa(index))
 	return f.view, f.err
 }
 func (f *fakeBackend) DeleteInstance(id string) error {
@@ -70,6 +79,8 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + InstanceEnablePath:  "",
 		"POST " + InstanceRefreshPath: "",
 		"GET " + InstanceModelsPath:   "",
+		"POST " + InstanceKeysPath:    "",
+		"DELETE " + InstanceKeysPath:  "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -444,5 +455,143 @@ func TestHandleUnknownRoute(t *testing.T) {
 	resp := Handle(context.Background(), http.MethodGet, "/v0/management/plugins/provider-hub/nope", nil, nil, newBackend())
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+// TestInstanceKeysEndpoints covers the per-key management routes:
+// POST /instances/keys appends (the backend dedupes and returns the
+// masked view), DELETE removes keys[index]. Auth itself happens on the
+// host before dispatch — Handle never sees a request's credentials, so
+// 401 cannot arise in this layer (the UI treats host 401/403 as
+// session-expired).
+func TestInstanceKeysEndpoints(t *testing.T) {
+	path := "/v0/management" + InstanceKeysPath
+
+	// POST appends: id from ?id=, keys from the body; response is the
+	// instance view (masked key labels produced backend-side).
+	b := newBackend()
+	q := url.Values{"id": {"ui-1"}}
+	resp := Handle(context.Background(), http.MethodPost, path, q,
+		[]byte(`{"keys":["oc-key-1"," k3 ",""]}`), b)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST keys: status = %d body=%s", resp.StatusCode, resp.Body)
+	}
+	if len(b.calls) != 1 || b.calls[0] != "addkeys:ui-1:oc-key-1, k3 ," {
+		t.Fatalf("calls = %v", b.calls)
+	}
+	var view map[string]any
+	if err := json.Unmarshal(resp.Body, &view); err != nil {
+		t.Fatalf("view not JSON: %v", err)
+	}
+
+	// id may also travel inside the body (PUT-style fallback).
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, path, nil,
+		[]byte(`{"id":"ui-2","keys":["k1"]}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "addkeys:ui-2:k1" {
+		t.Fatalf("body-id POST: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// POST without any id → missing_id, backend untouched.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, path, nil,
+		[]byte(`{"keys":["k1"]}`), b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing id: status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(resp.Body, &got)
+	if e, _ := got["error"].(map[string]any); e["code"] != "missing_id" {
+		t.Fatalf("error = %v", got)
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("missing id reached backend: %v", b.calls)
+	}
+
+	// API-surface bounds: >64 keys or an over-length key are rejected
+	// before the backend; empty/missing lists reach it (400 empty_keys
+	// comes back as the backend's structured error).
+	b = newBackend()
+	big := make([]string, maxKeys+1)
+	for i := range big {
+		big[i] = "k"
+	}
+	raw, _ := json.Marshal(map[string]any{"keys": big})
+	resp = Handle(context.Background(), http.MethodPost, path, q, raw, b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("over-count keys: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	resp = Handle(context.Background(), http.MethodPost, path, q,
+		[]byte(`{"keys":["`+strings.Repeat("x", maxKeyLen+1)+`"]}`), b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("over-length key: status = %d", resp.StatusCode)
+	}
+	b.err = Err(http.StatusBadRequest, "empty_keys", "keys: no non-empty entries")
+	resp = Handle(context.Background(), http.MethodPost, path, q,
+		[]byte(`{"keys":["",""]}`), b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty keys: status = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal(resp.Body, &got)
+	if e, _ := got["error"].(map[string]any); e["code"] != "empty_keys" {
+		t.Fatalf("error = %v", got)
+	}
+
+	// DELETE by index.
+	b = newBackend()
+	q2 := url.Values{"id": {"ui-1"}, "index": {"1"}}
+	resp = Handle(context.Background(), http.MethodDelete, path, q2, nil, b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "delkey:ui-1:1" {
+		t.Fatalf("DELETE: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// index missing / non-integer / negative → bad_index, backend untouched.
+	for _, idx := range []string{"", "x", "1.5", "-1"} {
+		b = newBackend()
+		q3 := url.Values{"id": {"ui-1"}}
+		if idx != "" {
+			q3.Set("index", idx)
+		}
+		resp = Handle(context.Background(), http.MethodDelete, path, q3, nil, b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("index %q: status = %d (want 400)", idx, resp.StatusCode)
+		}
+		_ = json.Unmarshal(resp.Body, &got)
+		if e, _ := got["error"].(map[string]any); e["code"] != "bad_index" {
+			t.Fatalf("index %q: error = %v", idx, got)
+		}
+		if len(b.calls) != 0 {
+			t.Fatalf("index %q reached backend: %v", idx, b.calls)
+		}
+	}
+
+	// Backend semantics surface unchanged: last_key → 409, bad_index
+	// (concurrent removal) → 400, not_found → 404.
+	for _, tc := range []struct {
+		err    *Error
+		status int
+	}{
+		{Err(409, "last_key", "x"), 409},
+		{Err(400, "bad_index", "x"), 400},
+		{Err(404, "not_found", "x"), 404},
+	} {
+		b = newBackend()
+		b.err = tc.err
+		resp = Handle(context.Background(), http.MethodDelete, path, q2, nil, b)
+		if resp.StatusCode != tc.status {
+			t.Fatalf("%s: status = %d (want %d)", tc.err.Code, resp.StatusCode, tc.status)
+		}
+	}
+
+	// Other methods → 405; the route must not be swallowed by /instances.
+	b = newBackend()
+	for _, m := range []string{http.MethodGet, http.MethodPut} {
+		resp = Handle(context.Background(), m, path, q, nil, b)
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s keys: status = %d", m, resp.StatusCode)
+		}
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("405 path reached backend: %v", b.calls)
 	}
 }

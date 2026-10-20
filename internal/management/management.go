@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
@@ -73,6 +74,11 @@ const (
 	InstanceEnablePath  = InstancesPath + "/enable"
 	InstanceRefreshPath = InstancesPath + "/refresh"
 	InstanceModelsPath  = InstancesPath + "/models"
+	// InstanceKeysPath appends (POST {"keys":[...]}) and removes (DELETE
+	// ?index=N) single upstream keys without touching the rest of the
+	// instance spec — the UI never sees raw keys, so whole-list PUT
+	// cannot express key edits safely.
+	InstanceKeysPath = InstancesPath + "/keys"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -167,6 +173,15 @@ type InstancePatch struct {
 	AllowPrivateKebab    *bool     `json:"allow-private-upstream"`
 }
 
+// InstanceKeysRequest is the JSON body of POST /instances/keys (id via
+// ?id= or "id"). Keys are appended to the instance's existing set —
+// entries are trimmed, empties and duplicates (within the request and
+// against stored keys) are dropped by the backend.
+type InstanceKeysRequest struct {
+	ID   string   `json:"id"`
+	Keys []string `json:"keys"`
+}
+
 // Normalize folds kebab-case aliases.
 func (p *InstancePatch) Normalize() {
 	if p.BaseURL == nil {
@@ -192,6 +207,13 @@ type Backend interface {
 	CreateInstance(spec InstanceSpec) (map[string]any, error)
 	// UpdateInstance patches mutable fields of an existing instance.
 	UpdateInstance(id string, patch InstancePatch) (map[string]any, error)
+	// AddInstanceKeys appends keys to an instance (deduplicated against
+	// the existing set and within the input); a no-new-keys request still
+	// returns the current view.
+	AddInstanceKeys(id string, keys []string) (map[string]any, error)
+	// RemoveInstanceKey drops keys[index] — 400 bad_index out of range,
+	// 409 last_key when it would leave the instance keyless.
+	RemoveInstanceKey(id string, index int) (map[string]any, error)
 	// DeleteInstance removes the instance and its auth files.
 	DeleteInstance(id string) error
 	// SetInstanceDisabled retracts (true) or restores (false) the
@@ -218,6 +240,8 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: InstanceEnablePath, Description: "re-enable a disabled instance (?id=)"},
 			{Method: http.MethodPost, Path: InstanceRefreshPath, Description: "force model discovery refresh (?id=)"},
 			{Method: http.MethodGet, Path: InstanceModelsPath, Description: "published model set for one instance (?id=)"},
+			{Method: http.MethodPost, Path: InstanceKeysPath, Description: "append upstream keys to an instance (?id=)"},
+			{Method: http.MethodDelete, Path: InstanceKeysPath, Description: "remove one upstream key by index (?id=&index=)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -239,7 +263,7 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	var suffix string
 	for _, cand := range []string{
 		"/instances/disable", "/instances/enable", "/instances/refresh",
-		"/instances/models", "/instances", "/status",
+		"/instances/models", "/instances/keys", "/instances", "/status",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -347,6 +371,53 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/keys":
+		switch {
+		case isMethod(method, http.MethodPost):
+			var req InstanceKeysRequest
+			if err := decodeBody(body, &req); err != nil {
+				return errResp(err)
+			}
+			id := firstNonEmpty(query.Get("id"), req.ID)
+			if id == "" {
+				return errResp(Err(http.StatusBadRequest, "missing_id", "instance id required (?id= or \"id\" in body)"))
+			}
+			if err := checkRefID(id); err != nil {
+				return errResp(err)
+			}
+			// API-surface bounds only (count + per-key length); empty
+			// entries are trimmed/dropped by the backend — unlike create,
+			// the UI legitimately sends stray empty rows here.
+			if len(req.Keys) > maxKeys {
+				return errResp(Err(http.StatusBadRequest, "invalid_keys", fmt.Sprintf("keys: at most %d entries", maxKeys)))
+			}
+			for _, k := range req.Keys {
+				if len(k) > maxKeyLen {
+					return errResp(Err(http.StatusBadRequest, "invalid_keys", fmt.Sprintf("keys: each entry at most %d chars", maxKeyLen)))
+				}
+			}
+			view, err := b.AddInstanceKeys(id, req.Keys)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, view)
+		case isMethod(method, http.MethodDelete):
+			id, err := instanceID(query, body)
+			if err != nil {
+				return errResp(err)
+			}
+			index, err := strconv.Atoi(strings.TrimSpace(query.Get("index")))
+			if err != nil || index < 0 {
+				return errResp(Err(http.StatusBadRequest, "bad_index", "index query param must be a non-negative integer"))
+			}
+			view, err := b.RemoveInstanceKey(id, index)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, view)
+		}
+		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST/DELETE only"))
 	}
 	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
 }

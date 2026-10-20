@@ -395,3 +395,120 @@ func TestMgmtRedactionSweep(t *testing.T) {
 	keys = append(keys, newKeys[0])
 	render("status-after-update", s.StatusPayload())
 }
+
+// TestMgmtInstanceKeys covers the per-key operations: POST appends with
+// trimming + dedupe (existing order preserved), a duplicates-only request
+// returns the view untouched, DELETE removes by index, and the guards —
+// last_key (409), bad_index (400), not_found (404), empty_keys (400).
+func TestMgmtInstanceKeys(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+
+	// Append to a config-owned instance converts it to managed (same as
+	// PUT). ollama-cloud starts with keys [oc-key-1, oc-key-2].
+	view, err := s.AddInstanceKeys("ollama-cloud", []string{" k3 ", "oc-key-1", "", "k3", "k4"})
+	if err != nil {
+		t.Fatalf("AddInstanceKeys: %v", err)
+	}
+	inst := s.current().Config.Instances["ollama-cloud"]
+	if got, want := inst.Keys, []string{"oc-key-1", "oc-key-2", "k3", "k4"}; !equalStrs(got, want) {
+		t.Fatalf("keys = %v (want %v)", got, want)
+	}
+	if view["managed"] != true {
+		t.Fatalf("view managed flag missing: %v", view)
+	}
+	// The view masks labels — raw key material must not appear.
+	raw, _ := json.Marshal(view)
+	for _, k := range []string{"oc-key-1", "oc-key-2", "k3", "k4"} {
+		if strings.Contains(string(raw), k) {
+			t.Fatalf("view leaks key %q: %s", k, raw)
+		}
+	}
+	// New keys mint auth files; overlay carries them for restart rebuild.
+	e := readOverlay(t, host).Instances["ollama-cloud"]
+	if e == nil || e.Spec == nil || len(e.Spec.Keys) != 4 {
+		t.Fatalf("overlay entry = %+v", e)
+	}
+	if len(authFilesFor(host, "ollama-cloud")) != 4 {
+		t.Fatalf("auth files = %v", authFilesFor(host, "ollama-cloud"))
+	}
+	// keys[] view rows carry sequential indexes matching spec order.
+	rows, _ := view["keys"].([]map[string]any)
+	if len(rows) != 4 || rows[2]["index"] != 2 {
+		t.Fatalf("key rows = %v", rows)
+	}
+
+	// Duplicates-only request: no rebuild, same view back (200 no-op).
+	view2, err := s.AddInstanceKeys("ollama-cloud", []string{"k3", " oc-key-2 "})
+	if err != nil {
+		t.Fatalf("dupes AddInstanceKeys: %v", err)
+	}
+	if len(s.current().Config.Instances["ollama-cloud"].Keys) != 4 || view2 == nil {
+		t.Fatalf("dupes changed state: %v", view2)
+	}
+
+	// All-empty input is rejected, not a no-op.
+	if _, err := s.AddInstanceKeys("ollama-cloud", []string{" ", ""}); mgmtErrCode(err) != "empty_keys" {
+		t.Fatalf("empty keys: %v", err)
+	}
+	if _, err := s.AddInstanceKeys("ghost", []string{"k"}); mgmtErrCode(err) != "not_found" {
+		t.Fatalf("unknown add: %v", err)
+	}
+
+	// Remove by index — the minted file for that key is retracted.
+	if view, err = s.RemoveInstanceKey("ollama-cloud", 0); err != nil {
+		t.Fatalf("RemoveInstanceKey: %v", err)
+	}
+	inst = s.current().Config.Instances["ollama-cloud"]
+	if got, want := inst.Keys, []string{"oc-key-2", "k3", "k4"}; !equalStrs(got, want) {
+		t.Fatalf("keys after remove = %v (want %v)", got, want)
+	}
+	for _, f := range authFilesFor(host, "ollama-cloud") {
+		fraw, _ := os.ReadFile(filepath.Join(host.authDir, f))
+		var doc map[string]any
+		_ = json.Unmarshal(fraw, &doc)
+		if doc["upstream_key"] == "oc-key-1" {
+			t.Fatalf("oc-key-1 file should have been pruned: %v", f)
+		}
+	}
+
+	// Guards: bad index (neg, len), unknown instance, then drain to one
+	// key and confirm last_key is refused.
+	for _, idx := range []int{-1, 3, 99} {
+		if _, err := s.RemoveInstanceKey("ollama-cloud", idx); mgmtErrCode(err) != "bad_index" {
+			t.Fatalf("index %d: %v", idx, err)
+		}
+	}
+	if _, err := s.RemoveInstanceKey("ghost", 0); mgmtErrCode(err) != "not_found" {
+		t.Fatalf("unknown remove: %v", err)
+	}
+	// provider-b carries exactly one config-owned key.
+	if _, err := s.RemoveInstanceKey("provider-b", 0); mgmtErrCode(err) != "last_key" {
+		t.Fatalf("last_key: %v", err)
+	}
+	// Down to two keys, remove once, then the final removal is refused.
+	if _, err := s.RemoveInstanceKey("ollama-cloud", 0); err != nil {
+		t.Fatalf("remove #2: %v", err)
+	}
+	if _, err := s.RemoveInstanceKey("ollama-cloud", 0); err != nil {
+		t.Fatalf("remove #3: %v", err)
+	}
+	if _, err := s.RemoveInstanceKey("ollama-cloud", 0); mgmtErrCode(err) != "last_key" {
+		t.Fatalf("last_key after drain: %v", err)
+	}
+	if got := s.current().Config.Instances["ollama-cloud"].Keys; len(got) != 1 || got[0] != "k4" {
+		t.Fatalf("final keys = %v", got)
+	}
+}
+
+func equalStrs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

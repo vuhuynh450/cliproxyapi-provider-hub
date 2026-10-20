@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
@@ -304,6 +305,104 @@ func (s *Service) UpdateInstance(id string, patch management.InstancePatch) (map
 	}
 	entry.Spec = spec
 	entry.Disabled = inst.Disabled
+	return s.persistSpecAndView(id, ov)
+}
+
+// AddInstanceKeys implements management.Backend: appends keys to an
+// existing instance. Entries are trimmed, empties dropped, duplicates
+// (within the request and against the current keyset) skipped while
+// preserving existing order. A request carrying only duplicates/empties
+// is a no-op that still returns the current view — callers cannot tell
+// masked labels apart, so treating it as an error would be confusing.
+func (s *Service) AddInstanceKeys(id string, keys []string) (map[string]any, error) {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config.Instances[id]
+	if cur == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	seen := make(map[string]struct{}, len(cur.Keys))
+	for _, k := range cur.Keys {
+		seen[k] = struct{}{}
+	}
+	var fresh []string
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		fresh = append(fresh, k)
+	}
+	if len(fresh) == 0 {
+		// Nothing to change — but an all-empty request is meaningless,
+		// not a no-op.
+		if strings.TrimSpace(strings.Join(keys, "")) == "" {
+			return nil, management.Err(400, "empty_keys", "keys: no non-empty entries")
+		}
+		snap := s.current()
+		return s.instanceViewWith(snap, s.loadOverlay().Instances, id), nil
+	}
+	spec := instanceSpecOf(cur)
+	spec.Keys = append(spec.Keys, fresh...)
+	inst, _, err := config.BuildInstance(*spec, true)
+	if err != nil {
+		return nil, management.Err(400, "invalid_instance", err.Error())
+	}
+	spec.Disabled = inst.Disabled
+	ov := s.loadOverlay()
+	entry := ov.Instances[id]
+	if entry == nil {
+		entry = &overlayEntry{}
+		ov.Instances[id] = entry
+	}
+	entry.Spec = spec
+	entry.Disabled = inst.Disabled
+	return s.persistSpecAndView(id, ov)
+}
+
+// RemoveInstanceKey implements management.Backend: drops the key at
+// keys[index] (view ordering). Removing the last key is refused — a
+// keyless instance cannot authenticate anywhere.
+func (s *Service) RemoveInstanceKey(id string, index int) (map[string]any, error) {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config.Instances[id]
+	if cur == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	if index < 0 || index >= len(cur.Keys) {
+		return nil, management.Err(400, "bad_index", fmt.Sprintf("index %d out of range (0..%d)", index, len(cur.Keys)-1))
+	}
+	if len(cur.Keys) == 1 {
+		return nil, management.Err(409, "last_key", "cannot remove the last key — a keyless instance cannot authenticate")
+	}
+	spec := instanceSpecOf(cur)
+	spec.Keys = append(spec.Keys[:index], spec.Keys[index+1:]...)
+	inst, _, err := config.BuildInstance(*spec, true)
+	if err != nil {
+		return nil, management.Err(400, "invalid_instance", err.Error())
+	}
+	spec.Disabled = inst.Disabled
+	ov := s.loadOverlay()
+	entry := ov.Instances[id]
+	if entry == nil {
+		entry = &overlayEntry{}
+		ov.Instances[id] = entry
+	}
+	entry.Spec = spec
+	entry.Disabled = inst.Disabled
+	return s.persistSpecAndView(id, ov)
+}
+
+// persistSpecAndView is the shared tail of spec mutations (update, key
+// add/remove): persist the overlay, re-apply base+overlay, and render the
+// post-change view with the same degrade-to-in-memory behavior as
+// UpdateInstance. Caller holds s.mgmtMu.
+func (s *Service) persistSpecAndView(id string, ov overlay) (map[string]any, error) {
 	persistErr := s.persistOverlay(ov)
 	s.reapplyFromOverlay()
 	view := s.instanceViewWith(s.current(), ov.Instances, id)
