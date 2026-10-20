@@ -35,6 +35,7 @@ API_KEY="${OLLAMA_API_KEY:-}"
 YES=0; DRY=0
 MAX_REQUESTS=15
 TIMEOUT=30
+MODEL_OVERRIDE="${OLLAMA_MODEL:-}"
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -45,6 +46,8 @@ while [ $# -gt 0 ]; do
 		--max-requests)   MAX_REQUESTS="$2"; shift 2 ;;
 		--max-requests=*) MAX_REQUESTS="${1#*=}"; shift ;;
 		--timeout)        TIMEOUT="$2"; shift 2 ;;
+		--model)          MODEL_OVERRIDE="$2"; shift 2 ;;
+		--model=*)        MODEL_OVERRIDE="${1#*=}"; shift ;;
 		-h|--help)        sed -n '2,30p' "$0"; exit 0 ;;
 		*) echo "unknown arg: $1" >&2; exit 2 ;;
 	esac
@@ -158,11 +161,21 @@ req C2a GET /api/tags || { bad "C2 budget"; echo; printf '%s\n' "${RESULTS[@]}";
 MODEL=""
 if [ "$R_CODE" = "200" ] && echo "$R_BODY" | jq -e '.models|type=="array"' >/dev/null 2>&1; then
 	ok "C2a /api/tags 200 + models[] ($(echo "$R_BODY" | jq '.models|length') models)"
-	# pick smallest completion-capable model: prefer capability list, fall back to first entry
-	MODEL=$(echo "$R_BODY" | jq -r '
-		([.models[] | select((.capabilities//[]) | index("completion") != null and (index("embedding") == null))]
-		 | sort_by(.size // 0) | .[0].name) // .models[0].name // empty' 2>/dev/null)
-	[ -n "$MODEL" ] && note "C2a picked model: $MODEL"
+	# --model / OLLAMA_MODEL overrides auto-pick; still verified against tags.
+	if [ -n "$MODEL_OVERRIDE" ]; then
+		MODEL="$MODEL_OVERRIDE"
+		if echo "$R_BODY" | jq -e --arg m "$MODEL" '[.models[]?.name] | index($m) != null' >/dev/null 2>&1; then
+			note "C2a override model: $MODEL (present in tags)"
+		else
+			note "C2a override model: $MODEL (NOT in tags — requests will fail upstream)"
+		fi
+	else
+		# pick smallest completion-capable model: prefer capability list, fall back to first entry
+		MODEL=$(echo "$R_BODY" | jq -r '
+			([.models[] | select((.capabilities//[]) | index("completion") != null and (index("embedding") == null))]
+			 | sort_by(.size // 0) | .[0].name) // .models[0].name // empty' 2>/dev/null)
+		[ -n "$MODEL" ] && note "C2a picked model: $MODEL"
+	fi
 else
 	bad "C2a /api/tags" "http=$R_CODE body=$(echo "$R_BODY" | head -c 160)"
 fi

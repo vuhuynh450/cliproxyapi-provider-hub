@@ -144,7 +144,9 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	// Classify first, then decide: anything not passing the binding check
 	// (bad sig, foreign-bound key, unknown instance) is removed outright —
 	// a stale file signed by a previous boot can never win over a valid one.
-	keeper := map[string]credFile{} // keeper[key] carries that configured key
+	// keeper keys on (instance, key): two instances may legitimately reuse
+	// the same upstream key material (each needs its own sig-bound file).
+	keeper := map[string]credFile{} // keeper[inst+"\x00"+key]
 	prune := corrupt
 	for _, f := range files {
 		f.trust = s.Classify(f.instance, f.key, f.sig)
@@ -178,17 +180,21 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 			}
 			continue
 		}
-		if existing, ok := keeper[f.key]; ok {
+		// Duplicate credential files for the SAME (instance, key) pair
+		// compete for a single keeper slot — the higher-trust (or
+		// lexicographically first on ties) file wins, the rest is pruned.
+		pair := f.instance + "\x00" + f.key
+		if existing, ok := keeper[pair]; ok {
 			if f.trust.Rank() > existing.trust.Rank() ||
 				f.trust.Rank() == existing.trust.Rank() && f.name < existing.name {
 				prune = append(prune, existing)
-				keeper[f.key] = f
+				keeper[pair] = f
 			} else {
 				prune = append(prune, f)
 			}
 			continue
 		}
-		keeper[f.key] = f
+		keeper[pair] = f
 	}
 
 	for _, f := range prune {
@@ -211,7 +217,7 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 			continue // disabled instances never mint credentials
 		}
 		for _, key := range inst.Keys {
-			if _, covered := keeper[key]; covered {
+			if _, covered := keeper[inst.ID+"\x00"+key]; covered {
 				continue
 			}
 			name := auth.FileName(inst.ID, key)

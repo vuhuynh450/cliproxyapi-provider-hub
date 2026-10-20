@@ -121,6 +121,39 @@ func TestDeletedInstanceCredentialCannotServe(t *testing.T) {
 	}
 }
 
+// TestSharedKeyAcrossInstancesMintsEach: two instances may reuse the same
+// upstream key material (e.g. one Ollama account feeding both a mock and a
+// live instance). Regression: keeper used to index by raw key only, so a
+// second instance sharing oc-key-1 was silently never minted — the
+// instance existed, published models and served... nothing (live
+// validation on v0.1.1 exposed this).
+func TestSharedKeyAcrossInstancesMintsEach(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+
+	// Create a second instance reusing a key already bound to another
+	// instance (oc-key-1 is configured for ollama-cloud in testConfigYAML).
+	if _, err := s.CreateInstance(management.InstanceSpec{
+		ID: "dump", Adapter: "openai-compat", BaseURL: "http://127.0.0.1:9909",
+		Keys: []string{"oc-key-1"}, AllowPrivateUpstream: true,
+	}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if got := authFilesFor(host, "dump"); len(got) != 1 {
+		t.Fatalf("dump shared-key auth files = %v (want 1 minted)", got)
+	}
+	if got := authFilesFor(host, "ollama-cloud"); len(got) != 2 {
+		t.Fatalf("ollama-cloud auth files disturbed: %v", got)
+	}
+	// And the minted dump credential must actually classify+execute.
+	files := authFilesFor(host, "dump")
+	raw, _ := os.ReadFile(filepath.Join(host.authDir, files[0]))
+	parsed, handled, err := s.ParseAuth("provider-hub", files[0], raw)
+	if err != nil || !handled || parsed == nil {
+		t.Fatalf("shared-key cred parse: handled=%v parsed=%v err=%v", handled, parsed, err)
+	}
+}
+
 // TestReconcilePrunesCorruptMinted: garbage sitting on a plugin-minted
 // file name can never serve and can never become a keeper — reconcile
 // removes it so a valid credential can be minted in its place.

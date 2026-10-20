@@ -4,7 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.1] - 2026-10-20
+## [0.1.1] - 2026-10-20 (re-spun after live Ollama validation)
+
+Phase 2 hardening release: security audit fixes (lanes B1/B2/B3) and
+stability fixes (lanes E/F) from the Phase 2 program. **No breaking
+changes** — config schema, plugin ABI (`schema_version: 6`), auth-file
+format, overlay and secret ring are unchanged; all new validations are
+additive and only reject input that was previously malformed or unsafe.
+Configs that relied on the previously-accepted invalid shapes will now be
+rejected — see `docs/UPGRADE.md` for the exact cases and remedies.
+
+### Fixed (post-live-validation)
+
+- **Shared upstream key across instances silently never minted**
+  (`internal/core/authflow.go`): `reconcileAuths` indexed its keeper set by
+  raw key only, so a second instance reusing the same upstream key
+  material was skipped at mint time — the instance published models
+  plugin-side but had no host auth (requests → `unknown provider`).
+  Found by live Ollama Cloud validation; keeper now keys on
+  `(instance, key)`. Regression: `TestSharedKeyAcrossInstancesMintsEach`.
+
+### Verified on live Ollama Cloud (2026-10-20)
+
+Direct harness 11/11 PASS + through-plugin checks on real
+`https://ollama.com`: discovery (22 models), chat/stream (usage chunk,
+`delta.reasoning`), tool calling (`arguments` string, `call_*` ids),
+vision base64, `quota.fetch` → `/api/balance` (`remaining_percent` shape),
+management delete retract. See `docs/OLLAMA_CLOUD_LIVE_TESTS.md`.
+
+### Security
 
 Phase 2 hardening release: security audit fixes (lanes B1/B2/B3) and
 stability fixes (lanes E/F) from the Phase 2 program. **No breaking
