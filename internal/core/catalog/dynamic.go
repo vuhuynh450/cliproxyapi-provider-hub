@@ -258,6 +258,19 @@ func (d *Dynamic) InstanceQuota(ctx context.Context, inst *config.Instance) map[
 	return out
 }
 
+// InvalidateInstanceQuota drops the adapter's cached balance entries for
+// inst so the next InstanceQuota call re-fetches them. Adapters without
+// a balance cache (non-Balancer, or Balancer without BalanceInvalidator)
+// make this a no-op.
+func (d *Dynamic) InvalidateInstanceQuota(inst *config.Instance) {
+	if d == nil || inst == nil {
+		return
+	}
+	if inv, ok := providers.Lookup(inst.Adapter).(providers.BalanceInvalidator); ok {
+		inv.InvalidateBalance(inst)
+	}
+}
+
 // QuotaEntry is one credential's balance snapshot for /status. Balance
 // carries the adapter's raw document (e.g. the /api/balance JSON).
 type QuotaEntry struct {

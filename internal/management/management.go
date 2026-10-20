@@ -73,7 +73,11 @@ const (
 	InstanceDisablePath = InstancesPath + "/disable"
 	InstanceEnablePath  = InstancesPath + "/enable"
 	InstanceRefreshPath = InstancesPath + "/refresh"
-	InstanceModelsPath  = InstancesPath + "/models"
+	// InstanceQuotaPath force-refreshes per-key balance reads (POST ?id=):
+	// the adapter's balance cache is dropped and the live quota is
+	// returned inside the instance view.
+	InstanceQuotaPath  = InstancesPath + "/quota"
+	InstanceModelsPath = InstancesPath + "/models"
 	// InstanceKeysPath appends (POST {"keys":[...]}) and removes (DELETE
 	// ?index=N) single upstream keys without touching the rest of the
 	// instance spec — the UI never sees raw keys, so whole-list PUT
@@ -221,6 +225,10 @@ type Backend interface {
 	SetInstanceDisabled(id string, disabled bool) (map[string]any, error)
 	// RefreshInstance forces an immediate discovery pass.
 	RefreshInstance(ctx context.Context, id string) error
+	// RefreshInstanceQuota drops the adapter's cached balances for the
+	// instance and returns the instance view with live quota (works for
+	// disabled instances too — a disabled credential still has a balance).
+	RefreshInstanceQuota(ctx context.Context, id string) (map[string]any, error)
 	// InstanceModels renders the published model set for one instance.
 	InstanceModels(id string) (map[string]any, error)
 }
@@ -239,6 +247,7 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: InstanceDisablePath, Description: "disable an instance (?id=)"},
 			{Method: http.MethodPost, Path: InstanceEnablePath, Description: "re-enable a disabled instance (?id=)"},
 			{Method: http.MethodPost, Path: InstanceRefreshPath, Description: "force model discovery refresh (?id=)"},
+			{Method: http.MethodPost, Path: InstanceQuotaPath, Description: "force quota/balance refresh (?id=)"},
 			{Method: http.MethodGet, Path: InstanceModelsPath, Description: "published model set for one instance (?id=)"},
 			{Method: http.MethodPost, Path: InstanceKeysPath, Description: "append upstream keys to an instance (?id=)"},
 			{Method: http.MethodDelete, Path: InstanceKeysPath, Description: "remove one upstream key by index (?id=&index=)"},
@@ -263,7 +272,8 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	var suffix string
 	for _, cand := range []string{
 		"/instances/disable", "/instances/enable", "/instances/refresh",
-		"/instances/models", "/instances/keys", "/instances", "/status",
+		"/instances/quota", "/instances/models", "/instances/keys",
+		"/instances", "/status",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -357,6 +367,20 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		return JSON(http.StatusOK, map[string]any{"status": "refreshed", "id": id})
+
+	case suffix == "/instances/quota":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.RefreshInstanceQuota(ctx, id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
 
 	case suffix == "/instances/models":
 		if !isMethod(method, http.MethodGet) {

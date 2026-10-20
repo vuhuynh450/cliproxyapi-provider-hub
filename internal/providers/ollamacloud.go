@@ -389,6 +389,21 @@ func (a *ollamaCloud) Balance(ctx context.Context, up upstream.Upstream, inst *I
 	return raw, err
 }
 
+// InvalidateBalance implements BalanceInvalidator: drop every cached
+// balance entry whose cacheKey belongs to this instance (entries are
+// keyed BaseURL(inst)+"\x00"+key, so the prefix selects exactly the
+// instance's credentials — a same-URL sibling instance shares them).
+func (a *ollamaCloud) InvalidateBalance(inst *Instance) {
+	prefix := BaseURL(inst) + "\x00"
+	a.mu.Lock()
+	for k := range a.balance {
+		if strings.HasPrefix(k, prefix) {
+			delete(a.balance, k)
+		}
+	}
+	a.mu.Unlock()
+}
+
 func (a *ollamaCloud) fetchBalance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error) {
 	if up == nil {
 		return nil, fmt.Errorf("no upstream transport configured")

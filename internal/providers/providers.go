@@ -84,6 +84,16 @@ type Balancer interface {
 	Balance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
 }
 
+// BalanceInvalidator is an optional companion to Balancer: adapters that
+// cache balance results implement it so callers (e.g. the management
+// quota force-refresh) can drop the cached entries of one instance and
+// force a live re-fetch.
+type BalanceInvalidator interface {
+	// InvalidateBalance drops any cached balance entries belonging to
+	// inst. It is a no-op for adapters without a balance cache.
+	InvalidateBalance(inst *Instance)
+}
+
 // discoveryTimeout bounds one catalog fetch; discovery is a background
 // poll, never on the request path.
 const discoveryTimeout = 30 * time.Second

@@ -51,6 +51,10 @@ func (f *fakeBackend) RefreshInstance(ctx context.Context, id string) error {
 	f.calls = append(f.calls, "refresh:"+id)
 	return f.err
 }
+func (f *fakeBackend) RefreshInstanceQuota(ctx context.Context, id string) (map[string]any, error) {
+	f.calls = append(f.calls, "quota:"+id)
+	return f.view, f.err
+}
 func (f *fakeBackend) InstanceModels(id string) (map[string]any, error) {
 	f.calls = append(f.calls, "models:"+id)
 	return f.view, f.err
@@ -78,6 +82,7 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + InstanceDisablePath: "",
 		"POST " + InstanceEnablePath:  "",
 		"POST " + InstanceRefreshPath: "",
+		"POST " + InstanceQuotaPath:   "",
 		"GET " + InstanceModelsPath:   "",
 		"POST " + InstanceKeysPath:    "",
 		"DELETE " + InstanceKeysPath:  "",
@@ -433,6 +438,77 @@ func TestHandleRefreshQueryID(t *testing.T) {
 	resp := Handle(context.Background(), http.MethodPost, "/v0/management"+InstanceRefreshPath, q, nil, b)
 	if resp.StatusCode != 200 || b.calls[0] != "refresh:x" {
 		t.Fatalf("status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+}
+
+// TestHandleInstanceQuota covers POST /instances/quota: the id comes
+// from ?id= or the body's "id" (same conventions as /instances/refresh),
+// the response is the backend's instance view, and other methods 405.
+func TestHandleInstanceQuota(t *testing.T) {
+	path := "/v0/management" + InstanceQuotaPath
+
+	// POST with ?id= → 200 + view JSON.
+	b := newBackend()
+	b.view = map[string]any{"id": "x", "quota": map[string]any{"k***y": map[string]any{"key_balance_usd": 7}}}
+	resp := Handle(context.Background(), http.MethodPost, path, url.Values{"id": {"x"}}, nil, b)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST quota: status = %d body=%s", resp.StatusCode, resp.Body)
+	}
+	if len(b.calls) != 1 || b.calls[0] != "quota:x" {
+		t.Fatalf("calls = %v", b.calls)
+	}
+	var view map[string]any
+	if err := json.Unmarshal(resp.Body, &view); err != nil {
+		t.Fatalf("view not JSON: %v", err)
+	}
+	if _, ok := view["quota"]; !ok {
+		t.Fatalf("view missing quota: %v", view)
+	}
+
+	// id may also travel inside the body.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, path, nil, []byte(`{"id":"y"}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "quota:y" {
+		t.Fatalf("body-id POST: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// Missing id → missing_id, backend untouched.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, path, nil, nil, b)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing id: status = %d", resp.StatusCode)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(resp.Body, &got)
+	if e, _ := got["error"].(map[string]any); e["code"] != "missing_id" {
+		t.Fatalf("error = %v", got)
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("missing id reached backend: %v", b.calls)
+	}
+
+	// Backend errors surface unchanged (404 unknown instance).
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "not_found", "instance ghost not found")
+	resp = Handle(context.Background(), http.MethodPost, path, url.Values{"id": {"ghost"}}, nil, b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("not_found: status = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal(resp.Body, &got)
+	if e, _ := got["error"].(map[string]any); e["code"] != "not_found" {
+		t.Fatalf("error = %v", got)
+	}
+
+	// Non-POST methods → 405; the route must not be swallowed by /instances.
+	b = newBackend()
+	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		resp = Handle(context.Background(), m, path, url.Values{"id": {"x"}}, nil, b)
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s quota: status = %d", m, resp.StatusCode)
+		}
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("405 path reached backend: %v", b.calls)
 	}
 }
 

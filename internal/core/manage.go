@@ -500,6 +500,59 @@ func (s *Service) RefreshInstance(ctx context.Context, id string) error {
 	return management.Err(501, "not_supported", "catalog source does not support refresh")
 }
 
+// RefreshInstanceQuota implements management.Backend: drop the adapter's
+// cached balance entries for the instance, then return the full
+// (redacted) instance view whose quota map is computed live. Unlike
+// discovery refresh this also works for disabled instances — a disabled
+// credential still owns an upstream balance.
+func (s *Service) RefreshInstanceQuota(ctx context.Context, id string) (map[string]any, error) {
+	inst := s.current().Config.Instances[id]
+	if inst == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	if dyn, ok := s.catalog.(interface {
+		InvalidateInstanceQuota(inst *config.Instance)
+	}); ok {
+		dyn.InvalidateInstanceQuota(inst)
+	}
+	view := s.instanceViewWith(s.current(), s.loadOverlayList(), id)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "instance vanished before view render")
+	}
+	// Disabled instances carry no quota in the normal view (they publish
+	// nothing), but a force-refresh still answers with live balances —
+	// the credential's account exists upstream.
+	if _, has := view["quota"]; !has && inst.Disabled {
+		if quota := s.instanceQuota(ctx, inst); len(quota) > 0 {
+			view["quota"] = quota
+		}
+	}
+	return view, nil
+}
+
+// instanceQuota renders the masked per-key quota map of an instance, or
+// nil when the catalog source does not expose quota / the instance has
+// no keys. Upstream calls are bounded by a 10s timeout.
+func (s *Service) instanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry {
+	q, ok := s.catalog.(interface {
+		InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry
+	})
+	if !ok || len(inst.Keys) == 0 {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	quota := q.InstanceQuota(callCtx, inst)
+	cancel()
+	if len(quota) == 0 {
+		return nil
+	}
+	masked := make(map[string]catalog.QuotaEntry, len(quota))
+	for k, v := range quota {
+		masked[auth.MaskKey(k)] = v
+	}
+	return masked
+}
+
 // InstanceModels implements management.Backend.
 func (s *Service) InstanceModels(id string) (map[string]any, error) {
 	snap := s.current()
@@ -611,19 +664,8 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 		// The quota_provider RPC capability is also claimed (normalized
 		// metrics for the management /quota/fetch route); this raw surface
 		// stays for adapters whose document shape is richer than metrics.
-		if q, ok := s.catalog.(interface {
-			InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry
-		}); ok && len(inst.Keys) > 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			quota := q.InstanceQuota(ctx, inst)
-			cancel()
-			if len(quota) > 0 {
-				masked := make(map[string]catalog.QuotaEntry, len(quota))
-				for k, v := range quota {
-					masked[auth.MaskKey(k)] = v
-				}
-				entry["quota"] = masked
-			}
+		if quota := s.instanceQuota(context.Background(), inst); len(quota) > 0 {
+			entry["quota"] = quota
 		}
 	}
 	return entry

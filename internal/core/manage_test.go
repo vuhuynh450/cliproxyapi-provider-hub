@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
 
@@ -313,6 +320,162 @@ func TestMgmtRefreshInstance(t *testing.T) {
 	// Static catalog lacks Refresh → 501.
 	if err := s.RefreshInstance(context.Background(), "ollama-cloud"); mgmtErrCode(err) != "not_supported" {
 		t.Fatalf("static catalog refresh: %v", err)
+	}
+}
+
+// fakeQuotaCatalog extends the static catalog with the quota hooks:
+// canned per-key quota entries plus a record of Invalidate calls.
+type fakeQuotaCatalog struct {
+	testStaticCatalog
+	quotaCalls  int
+	invalidated []string
+	quota       map[string]catalog.QuotaEntry
+}
+
+func (f *fakeQuotaCatalog) InstanceQuota(_ context.Context, inst *Instance) map[string]catalog.QuotaEntry {
+	f.quotaCalls++
+	out := make(map[string]catalog.QuotaEntry, len(inst.Keys))
+	for _, k := range inst.Keys {
+		out[k] = f.quota[k]
+	}
+	return out
+}
+
+func (f *fakeQuotaCatalog) InvalidateInstanceQuota(inst *Instance) {
+	f.invalidated = append(f.invalidated, inst.ID)
+}
+
+// TestMgmtRefreshInstanceQuota: POST /instances/quota invalidates the
+// adapter cache first, then answers the full view (masked quota map).
+// Unknown ids 404; a catalog without quota hooks still returns the view
+// (invalidation is best-effort).
+func TestMgmtRefreshInstanceQuota(t *testing.T) {
+	host := newFakeHost(t)
+	cat := &fakeQuotaCatalog{
+		quota: map[string]catalog.QuotaEntry{
+			"oc-key-1": {Balance: json.RawMessage(`{"key_balance_usd":5}`)},
+		},
+	}
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: cat})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	if _, err := s.RefreshInstanceQuota(context.Background(), "ghost"); mgmtErrCode(err) != "not_found" {
+		t.Fatalf("quota refresh unknown instance: %v", err)
+	}
+	view, err := s.RefreshInstanceQuota(context.Background(), "ollama-cloud")
+	if err != nil {
+		t.Fatalf("RefreshInstanceQuota: %v", err)
+	}
+	if len(cat.invalidated) != 1 || cat.invalidated[0] != "ollama-cloud" {
+		t.Fatalf("InvalidateInstanceQuota calls = %v", cat.invalidated)
+	}
+	if cat.quotaCalls != 1 {
+		t.Fatalf("InstanceQuota calls = %d, want 1", cat.quotaCalls)
+	}
+	quota, _ := view["quota"].(map[string]catalog.QuotaEntry)
+	if len(quota) == 0 {
+		t.Fatalf("view missing quota: %v", view)
+	}
+	entry, ok := quota[auth.MaskKey("oc-key-1")]
+	if !ok {
+		t.Fatalf("quota not keyed by masked label: %v", quota)
+	}
+	if !strings.Contains(string(entry.Balance), "key_balance_usd") {
+		t.Fatalf("quota entry = %s", entry.Balance)
+	}
+	// The view is still redacted — no raw key material anywhere.
+	raw, _ := json.Marshal(view)
+	assertNoKeyFragments(t, raw, []string{"oc-key-1", "oc-key-2", "pb-key-1"})
+
+	// A catalog without the quota hooks: no 501, just a quota-less view.
+	s2 := newManagedService(t, newFakeHost(t))
+	view2, err := s2.RefreshInstanceQuota(context.Background(), "ollama-cloud")
+	if err != nil {
+		t.Fatalf("static catalog quota refresh: %v", err)
+	}
+	if _, has := view2["quota"]; has {
+		t.Fatalf("static catalog view carries quota: %v", view2)
+	}
+}
+
+// TestMgmtQuotaForceRefreshDynamic exercises the real chain:
+// RefreshInstanceQuota → Dynamic.InvalidateInstanceQuota →
+// ollamacloud.InvalidateBalance → live /api/balance re-fetch. Without
+// invalidation the adapter's 1m TTL cache would replay the first read —
+// the incrementing server response proves each refresh re-fetched.
+func TestMgmtQuotaForceRefreshDynamic(t *testing.T) {
+	var balanceCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/balance" {
+			http.NotFound(w, r)
+			return
+		}
+		n := atomic.AddInt32(&balanceCalls, 1)
+		fmt.Fprintf(w, `{"key_balance_usd":%d}`, n)
+	}))
+	defer srv.Close()
+
+	yaml := "enabled: true\ninstances:\n  oc:\n    adapter: ollamacloud\n" +
+		"    base-url: \"" + srv.URL + "\"\n" +
+		"    allow-private-upstream: true\n    keys: [\"qk\"]\n"
+	host := newFakeHost(t)
+	up := upstream.NewDirect(nil)
+	// No Sync: quota reads do not need the discovery loop running.
+	dyn := catalog.NewDynamic(up, nil, nil)
+	s := New(host, "test", Options{Upstream: up, Catalog: dyn})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(yaml), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	quotaUSD := func(view map[string]any) string {
+		t.Helper()
+		quota, _ := view["quota"].(map[string]catalog.QuotaEntry)
+		entry, ok := quota[auth.MaskKey("qk")]
+		if !ok {
+			t.Fatalf("view missing masked quota: %v", view)
+		}
+		var doc struct {
+			USD int `json:"key_balance_usd"`
+		}
+		if err := json.Unmarshal(entry.Balance, &doc); err != nil {
+			t.Fatalf("balance doc: %v", err)
+		}
+		return fmt.Sprint(doc.USD)
+	}
+
+	view, err := s.RefreshInstanceQuota(context.Background(), "oc")
+	if err != nil {
+		t.Fatalf("refresh #1: %v", err)
+	}
+	if got := quotaUSD(view); got != "1" {
+		t.Fatalf("first refresh balance = %s (want 1)", got)
+	}
+	view, err = s.RefreshInstanceQuota(context.Background(), "oc")
+	if err != nil {
+		t.Fatalf("refresh #2: %v", err)
+	}
+	if got := quotaUSD(view); got != "2" {
+		t.Fatalf("second refresh balance = %s (want 2 — invalidate must drop the TTL cache)", got)
+	}
+
+	// Disabled instances still report quota: the credential owns a
+	// balance upstream even though it publishes no models.
+	if _, err := s.SetInstanceDisabled("oc", true); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	view, err = s.RefreshInstanceQuota(context.Background(), "oc")
+	if err != nil {
+		t.Fatalf("disabled refresh: %v", err)
+	}
+	if view["disabled"] != true {
+		t.Fatalf("view not marked disabled: %v", view)
+	}
+	if got := quotaUSD(view); got != "3" {
+		t.Fatalf("disabled refresh balance = %s (want 3)", got)
 	}
 }
 
