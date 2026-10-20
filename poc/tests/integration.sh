@@ -499,6 +499,201 @@ EOF
 			bad "T11f quota" "$(echo "$STATUS_JSON" | jq -c '.instances[]? | select(.id=="ollama-native") | .quota' 2>/dev/null | head -c 200)"
 		fi
 	fi
+
+	# ---------- T12 Provider Manager API (Task 4+5) --------------------------
+	# Authenticated management routes: POST/PUT/DELETE /instances,
+	# /instances/disable|enable|refresh|models with the id via ?id= (the
+	# host routes exactly, so REST path params are not possible).
+	# Skipped on the POC plugin: GET /instances 404s there.
+	MGMT="$HOST/v0/management/plugins/provider-hub"
+	CODE=$(curl -sS -o /tmp/opencode/poc-t12-list.json -w '%{http_code}' --max-time 10 \
+		"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	T12_BODY=$(cat /tmp/opencode/poc-t12-list.json 2>/dev/null)
+	if [ "$CODE" != "200" ]; then
+		skip "T12 provider manager API" "GET /instances -> $CODE (plugin without Task 5)"
+	else
+		ok "T12a0 GET /instances -> 200 (management routes live)"
+
+		# T12f unauthorized must run while no Bearer is attached.
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances" -H 'Content-Type: application/json' \
+			-d '{"id":"x","adapter":"openai-compat","base-url":"https://x"}' 2>/dev/null)
+		if [ "$CODE" = "401" ] || [ "$CODE" = "403" ]; then
+			ok "T12f POST /instances without key -> $CODE"
+		else
+			bad "T12f unauthorized" "expected 401/403, got $CODE"
+		fi
+
+		# T12e SSRF guard: link-local metadata IP and file:// are rejected;
+		# a private upstream WITH the flag is accepted.
+		CODE=$(curl -sS -o /tmp/opencode/poc-t12e.json -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ssrf-1","adapter":"openai-compat","base-url":"https://169.254.169.254","keys":["k"]}' 2>/dev/null)
+		if [ "$CODE" = "400" ]; then
+			ok "T12e1 SSRF: 169.254.169.254 rejected ($(jq -r '.error.code // "?"' /tmp/opencode/poc-t12e.json 2>/dev/null))"
+		else
+			bad "T12e1 SSRF" "http=$CODE body=$(head -c 120 /tmp/opencode/poc-t12e.json)"
+		fi
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ssrf-2","adapter":"openai-compat","base-url":"file:///etc/passwd","keys":["k"]}' 2>/dev/null)
+		if [ "$CODE" = "400" ]; then
+			ok "T12e2 SSRF: file:// rejected"
+		else
+			bad "T12e2 SSRF" "file:// -> $CODE"
+		fi
+		CODE=$(curl -sS -o /tmp/opencode/poc-t12e3.json -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ssrf-3","adapter":"openai-compat","base-url":"http://127.0.0.1:9902","keys":["k"],"allow-private-upstream":true}' 2>/dev/null)
+		if [ "$CODE" = "201" ]; then
+			ok "T12e3 private upstream + allow-private-upstream accepted"
+			curl -sS --max-time 10 -o /dev/null -X DELETE "$MGMT/instances?id=ssrf-3" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null
+		else
+			bad "T12e3 flagged private" "http=$CODE body=$(head -c 160 /tmp/opencode/poc-t12e3.json)"
+		fi
+
+		# T12g: the list must not leak raw upstream keys.
+		CODE=$(curl -sS -o /tmp/opencode/poc-t12-list2.json -w '%{http_code}' --max-time 10 \
+			"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+		LIST_BODY=$(cat /tmp/opencode/poc-t12-list2.json 2>/dev/null)
+		if echo "$LIST_BODY" | grep -qE 'oc-key-1|pb-key-1|on-key-1'; then
+			bad "T12g key masking" "raw upstream key leaked in /instances"
+		else
+			ok "T12g /instances leaks no raw keys"
+		fi
+
+		# T12a: create a managed instance pointing at mock B. Its key is
+		# registered on the mock first; models:["m1"] publishes m1 from the
+		# include list (discovery will intersect it afterwards).
+		curl -fsS --max-time 5 -X POST "$MOCK_B/__debug/add_key" \
+			-H 'Content-Type: application/json' -d '{"key":"ui-key-1"}' >/dev/null 2>&1
+		CODE=$(curl -sS -o /tmp/opencode/poc-t12a.json -w '%{http_code}' --max-time 15 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"ui-added","adapter":"openai-compat","base-url":"http://127.0.0.1:9902","keys":["ui-key-1"],"models":["m1"],"allow-private-upstream":true,"refresh-interval":"30s"}' 2>/dev/null)
+		if [ "$CODE" != "201" ]; then
+			bad "T12a create ui-added" "http=$CODE body=$(head -c 200 /tmp/opencode/poc-t12a.json)"
+		else
+			if grep -q 'ui-key-1' /tmp/opencode/poc-t12a.json; then
+				bad "T12a2 create response masking" "raw key in response"
+			else
+				ok "T12a2 create response is redacted"
+			fi
+			UIOK=0; ELAPSED=0
+			for i in $(seq 1 60); do
+				sleep 1; ELAPSED=$i
+				MODELS_JSON=$(models_list)
+				if json_has_model "$MODELS_JSON" "ui-added/m1"; then UIOK=1; break; fi
+			done
+			if [ "$UIOK" = 1 ]; then
+				ok "T12a ui-added/m1 published in ${ELAPSED}s"
+			else
+				bad "T12a ui-added models" "ui-added/m1 absent after ${ELAPSED}s"
+			fi
+			dreset "$MOCK_B"
+			B=$(chat "ui-added/m1")
+			if echo "$B" | grep -q 'MARKER_OK' && echo "$B" | grep -q 'KEY=ui-k'; then
+				ok "T12a3 ui-added/m1 callable via ui-key-1"
+			else
+				bad "T12a3 ui-added call" "$(echo "$B" | head -c 160)"
+			fi
+		fi
+
+		# T12b/c: disable retracts models; enable restores them.
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances/disable?id=ui-added" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+		if [ "$CODE" != "200" ]; then
+			bad "T12b disable" "http=$CODE"
+		else
+			GONE=0
+			for i in $(seq 1 45); do
+				sleep 1
+				MODELS_JSON=$(models_list)
+				if ! json_has_model "$MODELS_JSON" "ui-added/m1"; then GONE=1; break; fi
+			done
+			if [ "$GONE" = 1 ]; then
+				ok "T12b disable retracted ui-added/m1"
+			else
+				bad "T12b disable" "ui-added/m1 still listed after 45s"
+			fi
+		fi
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances/enable?id=ui-added" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+		if [ "$CODE" != "200" ]; then
+			bad "T12c enable" "http=$CODE"
+		else
+			BACK=0
+			for i in $(seq 1 60); do
+				sleep 1
+				MODELS_JSON=$(models_list)
+				if json_has_model "$MODELS_JSON" "ui-added/m1"; then BACK=1; break; fi
+			done
+			if [ "$BACK" = 1 ]; then
+				ok "T12c enable restored ui-added/m1"
+			else
+				bad "T12c enable" "ui-added/m1 not back after 60s"
+			fi
+		fi
+
+		# T12h: the disable tombstone works on config-owned instances too.
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances/disable?id=provider-b" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+		if [ "$CODE" != "200" ]; then
+			bad "T12h disable provider-b" "http=$CODE"
+		else
+			GONE=0
+			for i in $(seq 1 45); do
+				sleep 1
+				MODELS_JSON=$(models_list)
+				if ! json_has_model "$MODELS_JSON" "provider-b/m1"; then GONE=1; break; fi
+			done
+			if [ "$GONE" = 1 ]; then
+				ok "T12h config-owned disable retracted provider-b/m1"
+			else
+				bad "T12h config-owned disable" "provider-b/m1 still listed"
+			fi
+			curl -sS --max-time 10 -o /dev/null \
+				-X POST "$MGMT/instances/enable?id=provider-b" -H "Authorization: Bearer $MGMT_KEY" \
+				-H 'Content-Type: application/json' -d '{}' 2>/dev/null
+			BACK=0
+			for i in $(seq 1 60); do
+				sleep 1
+				MODELS_JSON=$(models_list)
+				if json_has_model "$MODELS_JSON" "provider-b/m1"; then BACK=1; break; fi
+			done
+			if [ "$BACK" = 1 ]; then
+				ok "T12h2 config-owned enable restored provider-b/m1"
+			else
+				bad "T12h2 config-owned enable" "provider-b/m1 not back after 60s"
+			fi
+		fi
+
+		# T12d: delete removes the managed instance and its auth files.
+		CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X DELETE "$MGMT/instances?id=ui-added" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+		if [ "$CODE" != "200" ]; then
+			bad "T12d delete" "http=$CODE"
+		else
+			GONE=0
+			for i in $(seq 1 45); do
+				sleep 1
+				MODELS_JSON=$(models_list)
+				if ! json_has_model "$MODELS_JSON" "ui-added/m1"; then GONE=1; break; fi
+			done
+			if [ "$GONE" = 1 ]; then
+				ok "T12d delete retracted ui-added/m1"
+			else
+				bad "T12d delete" "ui-added/m1 still listed after 45s"
+			fi
+		fi
+	fi
 fi
 
 # ---------- summary -----------------------------------------------------------

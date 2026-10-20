@@ -81,9 +81,11 @@ func (s *Service) mintedAuthDoc(inst *config.Instance, key string) json.RawMessa
 //   - keys with no keeper are minted via host.auth.save (signed, hashed
 //     name).
 //
-// Foreign files for keys NOT in config (runtime drops like T7's oc-key-3)
-// are left alone. All failures are recorded — reconcile never fails
-// registration.
+// Foreign UNSIGNED files for keys not in config (runtime drops like T7's
+// oc-key-3) are left alone; plugin-signed files for keys dropped from the
+// keyset are pruned (the configured keyset is authoritative — a removed
+// key must lose access). All failures are recorded — reconcile never
+// fails registration.
 func (s *Service) reconcileAuths(cfg config.Config) {
 	var problems []string
 	s.sec.Ensure() // persisted ring -> sigs from a previous boot stay valid
@@ -144,7 +146,15 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 			continue
 		}
 		if _, ok := inst.KeySet[f.key]; !ok {
-			continue // ad-hoc runtime key (T7 flow) — leave the file alone
+			if f.trust == auth.TrustSigned {
+				// A plugin-signed credential for a key dropped from the
+				// keyset was minted by an earlier config — prune it so
+				// removing a key actually retracts access (config and UI
+				// keysets are authoritative). Unsigned ad-hoc files (T7
+				// runtime drops) still pass through untouched.
+				prune = append(prune, f)
+			}
+			continue
 		}
 		if existing, ok := keeper[f.key]; ok {
 			if f.trust.Rank() > existing.trust.Rank() ||
@@ -175,6 +185,9 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	secretBefore := s.sec.Sentinel() // detects any secret change during minting
 	for _, id := range ids {
 		inst := cfg.Instances[id]
+		if inst.Disabled {
+			continue // disabled instances never mint credentials
+		}
 		for _, key := range inst.Keys {
 			if _, covered := keeper[key]; covered {
 				continue
@@ -209,6 +222,129 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	snap.MintedAt = time.Now().UTC()
 	s.snap.Store(&snap)
 	s.mu.Unlock()
+}
+
+// syncDisabledFiles sets `disabled:true` on every provider-hub auth file
+// claiming a DISABLED instance. Verified host behaviour (v8.0.35):
+// disabled:true makes the watcher re-parse the file, auth.Disabled is
+// set, the scheduler skips the credential and the host unregisters its
+// published models (sdk/cliproxy/service_models.go
+// registerModelsForAuthWithCache → unregisterModelsForAuthFenced).
+//
+// Direction matters: the flag is only ever SET here, never cleared —
+// a credential-level disabled flag written by hand or via the host's own
+// auth-files API stays intact on enabled instances. Re-enabling an
+// instance clears the flag through enableInstanceFiles.
+//
+// Files are matched by CONTENT (the instance field), not name, and the
+// binding check is bypassed deliberately: a file for a disabled instance
+// fails Classify (unknown-instance for disabled configs) and must still
+// be rewritten so its on-host auth becomes invalid. catalog_rev is bumped
+// alongside so the watcher sees a content change.
+func (s *Service) syncDisabledFiles(cfg config.Config) {
+	if s.noPush || s.skipMint || s.host == nil {
+		return
+	}
+	var disabled map[string]bool
+	for id, inst := range cfg.Instances {
+		if inst != nil && inst.Disabled {
+			if disabled == nil {
+				disabled = map[string]bool{}
+			}
+			disabled[id] = true
+		}
+	}
+	if len(disabled) == 0 {
+		return
+	}
+	s.rewriteInstanceFiles(disabled, true)
+}
+
+// enableInstanceFiles clears `disabled` on every provider-hub auth file
+// claiming instanceID (called on instance enable). Note this normalizes
+// any per-credential disabled flag on that instance too — instance-level
+// enable is an explicit operator action.
+func (s *Service) enableInstanceFiles(instanceID string) {
+	if s.noPush || s.skipMint || s.host == nil {
+		return
+	}
+	s.rewriteInstanceFiles(map[string]bool{instanceID: true}, false)
+}
+
+// rewriteInstanceFiles re-saves every file claiming one of the matched
+// instances, setting or clearing the top-level `disabled` flag and
+// bumping catalog_rev so the watcher observes a content change.
+func (s *Service) rewriteInstanceFiles(match map[string]bool, disabled bool) {
+	entries, err := s.host.AuthList()
+	if err != nil {
+		s.logf("warn", "provider-hub: disabled-flag sync: auth list: %v", err)
+		return
+	}
+	rev := s.catalogRev.Add(1)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
+			continue
+		}
+		raw, err := readFile(e.Path)
+		if err != nil {
+			continue
+		}
+		doc, err := auth.ParseFile(raw)
+		if err != nil || doc == nil {
+			continue
+		}
+		if !match[doc.Instance] || doc.Disabled == disabled {
+			continue
+		}
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		if disabled {
+			fields["disabled"] = true
+		} else {
+			delete(fields, "disabled")
+		}
+		fields["catalog_rev"] = rev
+		out, err := json.Marshal(fields)
+		if err != nil {
+			continue
+		}
+		if _, err := s.host.AuthSave(e.Name, out); err != nil {
+			s.logf("warn", "provider-hub: disabled-flag sync %s: %v", e.Name, err)
+		}
+	}
+}
+
+// removeAuthsForInstance deletes every provider-hub auth file claiming
+// instanceID (minted and runtime-added alike). The file deletions make the
+// host retract the auths and their models — verified mechanism also used
+// by the T7 runtime-add flow in reverse.
+func (s *Service) removeAuthsForInstance(instanceID string) {
+	if s.host == nil {
+		return
+	}
+	entries, err := s.host.AuthList()
+	if err != nil {
+		s.logf("warn", "provider-hub: remove auths for %s: auth list: %v", instanceID, err)
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
+			continue
+		}
+		raw, err := readFile(e.Path)
+		if err != nil {
+			continue
+		}
+		doc, err := auth.ParseFile(raw)
+		if err != nil || doc == nil || doc.Instance != instanceID {
+			continue
+		}
+		if err := removeFile(e.Path); err != nil {
+			s.logf("warn", "provider-hub: remove auth %s: %v", e.Name, err)
+		}
+	}
 }
 
 // pushCatalogModels re-saves every accepted provider-hub auth file bound

@@ -1,0 +1,331 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
+)
+
+// testStaticCatalog keeps instance models from config (no upstream calls).
+type testStaticCatalog struct{}
+
+func (testStaticCatalog) Models(inst *Instance) []string {
+	out := make([]string, len(inst.Models))
+	copy(out, inst.Models)
+	return out
+}
+func (testStaticCatalog) Sync(Config) {}
+func (testStaticCatalog) Stop()       {}
+
+func newManagedService(t *testing.T, host *fakeHost) *Service {
+	t.Helper()
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	return s
+}
+
+func overlayPathOf(host *fakeHost) string {
+	return filepath.Join(host.authDir, overlayFileName)
+}
+
+func readOverlay(t *testing.T, host *fakeHost) overlay {
+	t.Helper()
+	raw, err := os.ReadFile(overlayPathOf(host))
+	if err != nil {
+		return overlay{Instances: map[string]*overlayEntry{}}
+	}
+	var ov overlay
+	if err := json.Unmarshal(raw, &ov); err != nil {
+		t.Fatalf("overlay parse: %v", err)
+	}
+	if ov.Instances == nil {
+		ov.Instances = map[string]*overlayEntry{}
+	}
+	return ov
+}
+
+func authFileHasFlag(t *testing.T, host *fakeHost, instance, flag string, want any) bool {
+	t.Helper()
+	entries, err := os.ReadDir(host.authDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, _ := os.ReadFile(filepath.Join(host.authDir, e.Name()))
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil || doc["instance"] != instance {
+			continue
+		}
+		if got, ok := doc[flag]; !ok || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+func authFilesFor(host *fakeHost, instance string) []string {
+	var out []string
+	entries, _ := os.ReadDir(host.authDir)
+	for _, e := range entries {
+		raw, _ := os.ReadFile(filepath.Join(host.authDir, e.Name()))
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) == nil && doc["instance"] == instance {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// TestMgmtCreatePersistDelete covers the managed-instance lifecycle:
+// create persists the overlay + mints auth files; delete removes both.
+func TestMgmtCreatePersistDelete(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+
+	view, err := s.CreateInstance(management.InstanceSpec{
+		ID: "ui-1", Adapter: "openai-compat", BaseURL: "http://127.0.0.1:9909",
+		Keys: []string{"ui-key-1"}, AllowPrivateUpstream: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if view["id"] != "ui-1" || view["managed"] != true {
+		t.Fatalf("view = %v", view)
+	}
+	// Overlay persisted with the full spec (keys included — same exposure
+	// level as the minted auth files).
+	ov := readOverlay(t, host)
+	e := ov.Instances["ui-1"]
+	if e == nil || e.Spec == nil || e.Spec.BaseURL != "http://127.0.0.1:9909" || len(e.Spec.Keys) != 1 {
+		t.Fatalf("overlay = %+v", e)
+	}
+	if len(authFilesFor(host, "ui-1")) != 1 {
+		t.Fatalf("minted files = %v", authFilesFor(host, "ui-1"))
+	}
+	// Instance is effective.
+	if s.current().Config.Instances["ui-1"] == nil {
+		t.Fatal("ui-1 missing from effective config")
+	}
+
+	if err := s.DeleteInstance("ui-1"); err != nil {
+		t.Fatalf("DeleteInstance: %v", err)
+	}
+	if s.current().Config.Instances["ui-1"] != nil {
+		t.Fatal("ui-1 still in effective config")
+	}
+	if len(authFilesFor(host, "ui-1")) != 0 {
+		t.Fatalf("auth files remain: %v", authFilesFor(host, "ui-1"))
+	}
+	if e := readOverlay(t, host).Instances["ui-1"]; e != nil {
+		t.Fatalf("overlay entry remains: %+v", e)
+	}
+}
+
+func mgmtErrCode(err error) string {
+	var me *management.Error
+	if errors.As(err, &me) {
+		return me.Code
+	}
+	return ""
+}
+
+// TestMgmtDeleteConfigOwned: config-owned instances cannot be deleted via
+// the API — they belong to the YAML author.
+func TestMgmtDeleteConfigOwned(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	if err := s.DeleteInstance("ollama-cloud"); mgmtErrCode(err) != "config_owned" {
+		t.Fatalf("err = %v", err)
+	}
+	if err := s.DeleteInstance("ghost"); mgmtErrCode(err) != "not_found" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestMgmtDisableEnable: disable writes disabled:true on the instance's
+// auth files (host retracts models — verified mechanism), Classify gates
+// execution, enable restores.
+func TestMgmtDisableEnable(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+
+	if _, err := s.SetInstanceDisabled("ollama-cloud", true); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if !s.current().Config.Instances["ollama-cloud"].Disabled {
+		t.Fatal("instance not marked disabled")
+	}
+	if !authFileHasFlag(t, host, "ollama-cloud", "disabled", true) {
+		t.Fatal("auth files missing disabled:true")
+	}
+	// Defense-in-depth: executor/binding gate rejects disabled instance.
+	if tr := s.Classify("ollama-cloud", "oc-key-1", ""); tr.Accepted() {
+		t.Fatalf("disabled instance classified %v", tr)
+	}
+	if s.Instance("ollama-cloud") != nil {
+		t.Fatal("executor Deps.Instance visible for disabled instance")
+	}
+	// The overlay tombstone exists without a spec.
+	e := readOverlay(t, host).Instances["ollama-cloud"]
+	if e == nil || e.Spec != nil || !e.Disabled {
+		t.Fatalf("overlay entry = %+v", e)
+	}
+
+	if _, err := s.SetInstanceDisabled("ollama-cloud", false); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if s.current().Config.Instances["ollama-cloud"].Disabled {
+		t.Fatal("instance still disabled")
+	}
+	if !authFileHasFlag(t, host, "ollama-cloud", "disabled", nil) {
+		// flag removed → lookup fails (doc[flag] absent). Simpler: assert
+		// no file carries disabled:true.
+		for _, f := range authFilesFor(host, "ollama-cloud") {
+			raw, _ := os.ReadFile(filepath.Join(host.authDir, f))
+			var doc map[string]any
+			_ = json.Unmarshal(raw, &doc)
+			if doc["disabled"] == true {
+				t.Fatalf("file %s still disabled", f)
+			}
+		}
+	}
+	if tr := s.Classify("ollama-cloud", "oc-key-1", ""); !tr.Accepted() {
+		t.Fatalf("re-enabled instance classified %v", tr)
+	}
+	if e := readOverlay(t, host).Instances["ollama-cloud"]; e != nil {
+		t.Fatalf("enable tombstone remains: %+v", e)
+	}
+}
+
+// TestMgmtDisabledMintSkip: a disabled instance mints no credentials.
+func TestMgmtDisabledMintSkip(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	if _, err := s.CreateInstance(management.InstanceSpec{
+		ID: "ui-2", Adapter: "openai-compat", BaseURL: "http://127.0.0.1:9909",
+		Keys: []string{"uk"}, AllowPrivateUpstream: true, Disabled: true,
+	}); err != nil {
+		t.Fatalf("create disabled: %v", err)
+	}
+	if len(authFilesFor(host, "ui-2")) != 0 {
+		t.Fatalf("disabled instance minted files: %v", authFilesFor(host, "ui-2"))
+	}
+}
+
+// TestMgmtOverlaySurvivesReconfigure: a host reconfigure re-applies the
+// overlay on top of the fresh base document.
+func TestMgmtOverlaySurvivesReconfigure(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	if _, err := s.CreateInstance(management.InstanceSpec{
+		ID: "ui-1", Adapter: "openai-compat", BaseURL: "http://127.0.0.1:9909",
+		Keys: []string{"ui-key-1"}, AllowPrivateUpstream: true,
+	}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := s.SetInstanceDisabled("provider-b", true); err != nil {
+		t.Fatalf("disable provider-b: %v", err)
+	}
+	// Host pushes a reconfigure (same YAML) — overlay must re-apply.
+	if err := s.Configure([]byte(testConfigYAML), true); err != nil {
+		t.Fatalf("reconfigure: %v", err)
+	}
+	if s.current().Config.Instances["ui-1"] == nil {
+		t.Fatal("managed instance lost after reconfigure")
+	}
+	if !s.current().Config.Instances["provider-b"].Disabled {
+		t.Fatal("disabled state lost after reconfigure")
+	}
+}
+
+// TestMgmtUpdateInstance: PUT on a config-owned instance converts it to a
+// managed overlay entry seeded from its current spec.
+func TestMgmtUpdateInstance(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	keys := []string{"oc-key-1"}
+	models := []string{"m2"}
+	view, err := s.UpdateInstance("ollama-cloud", management.InstancePatch{
+		Keys: &keys, Models: &models,
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	inst := s.current().Config.Instances["ollama-cloud"]
+	if len(inst.Keys) != 1 || inst.Keys[0] != "oc-key-1" || len(inst.Models) != 1 || inst.Models[0] != "m2" {
+		t.Fatalf("inst = %+v", inst)
+	}
+	if view["managed"] != true {
+		t.Fatalf("view managed flag missing: %v", view)
+	}
+	e := readOverlay(t, host).Instances["ollama-cloud"]
+	if e == nil || e.Spec == nil || e.Spec.BaseURL != "http://127.0.0.1:9901" {
+		t.Fatalf("managed entry = %+v", e)
+	}
+	// The dropped key's auth file must be pruned on next reconcile.
+	for _, f := range authFilesFor(host, "ollama-cloud") {
+		raw, _ := os.ReadFile(filepath.Join(host.authDir, f))
+		var doc map[string]any
+		_ = json.Unmarshal(raw, &doc)
+		if doc["upstream_key"] == "oc-key-2" {
+			t.Fatalf("oc-key-2 file should have been pruned: %v", f)
+		}
+	}
+}
+
+// TestMgmtSSRFReject: management path is strict — private literals, http
+// schemes and metadata IPs are rejected even when DNS never runs.
+func TestMgmtSSRFReject(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	for _, base := range []string{
+		"https://169.254.169.254", "http://127.0.0.1:9902", "file:///etc/passwd",
+		"https://10.0.0.1", "https://[::1]",
+	} {
+		if _, err := s.CreateInstance(management.InstanceSpec{
+			ID: "bad", Adapter: "openai-compat", BaseURL: base, Keys: []string{"k"},
+		}); err == nil {
+			t.Fatalf("%s accepted", base)
+		}
+	}
+}
+
+// TestMgmtRefreshInstance covers the refresh route behavior.
+func TestMgmtRefreshInstance(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	if err := s.RefreshInstance(context.Background(), "ghost"); mgmtErrCode(err) != "not_found" {
+		t.Fatalf("refresh unknown instance: %v", err)
+	}
+	// Static catalog lacks Refresh → 501.
+	if err := s.RefreshInstance(context.Background(), "ollama-cloud"); mgmtErrCode(err) != "not_supported" {
+		t.Fatalf("static catalog refresh: %v", err)
+	}
+}
+
+// TestMgmtKeyMasking: instance views must never carry raw keys.
+func TestMgmtKeyMasking(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	out, _ := json.Marshal(s.ListInstances())
+	if strings.Contains(string(out), "oc-key-1") || strings.Contains(string(out), "pb-key-1") {
+		t.Fatalf("raw key leaked: %s", out)
+	}
+	out, _ = json.Marshal(s.StatusPayload())
+	if strings.Contains(string(out), "oc-key-1") {
+		t.Fatalf("status leaks raw key: %s", out)
+	}
+}

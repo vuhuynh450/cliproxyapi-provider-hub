@@ -48,6 +48,10 @@ plugins:
           # the mock's /v1/models.
           adapter: openai-chat
           base-url: "http://127.0.0.1:9901"
+          # SSRF guard bypass: mocks are plain http on loopback. The
+          # production build requires this flag for non-public upstreams;
+          # the POC plugin ignores unknown keys.
+          allow-private-upstream: true
           keys: ["oc-key-1", "oc-key-2"]
           # Include-list: models[] intersects the discovered catalog —
           # m4 is pre-declared but only publishes once upstream discovery
@@ -61,6 +65,7 @@ plugins:
           # openai-chat is the legacy alias of openai-compat.
           adapter: openai-chat
           base-url: "http://127.0.0.1:9902"
+          allow-private-upstream: true
           keys: ["pb-key-1"]
           # include-list: only models intersecting discovery are published.
           models: ["m1"]
@@ -74,6 +79,7 @@ plugins:
           adapter: openai-chat
           hub-adapter: ollamacloud
           base-url: "http://127.0.0.1:9901"
+          allow-private-upstream: true
           keys: ["on-key-1"]
           # Empty models -> publishes the whole discovered /api/tags set.
           # Clamped to the 30s minimum (same as ollama-cloud).

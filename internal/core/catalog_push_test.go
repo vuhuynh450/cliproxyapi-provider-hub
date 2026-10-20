@@ -60,7 +60,7 @@ func TestCatalogPushReSavesAuthFiles(t *testing.T) {
 instances:
   a:
     adapter: openai-chat
-    base-url: "http://x"
+    base-url: "https://x"
     keys: ["k1"]
 `
 	if err := s.Configure([]byte(doc), false); err != nil {
@@ -122,11 +122,11 @@ func TestCatalogPushSkipsForeignAndRejected(t *testing.T) {
 instances:
   a:
     adapter: openai-chat
-    base-url: "http://x"
+    base-url: "https://x"
     keys: ["k1"]
   b:
     adapter: openai-chat
-    base-url: "http://y"
+    base-url: "https://y"
     keys: ["kb"]
 `
 	if err := s.Configure([]byte(doc), false); err != nil {

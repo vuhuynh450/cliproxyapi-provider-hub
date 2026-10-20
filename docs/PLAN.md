@@ -23,7 +23,9 @@ Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC 
 
 `catalog` service per instance: `GET <base>/api/tags` (ollamacloud) / `GET <base>/v1/models` (generic) → lọc `capabilities` chứa `completion`; cache `atomic.Pointer`; refresh interval config; last-known-good khi lỗi; `model.for_auth` đọc catalog snapshot của instance thay vì config `models` tĩnh (giữ override `models` nếu user muốn khóa list). Auth dir models mới → conductor pick-up (đã verify qua T7). Manual include/exclude. Không block register khi discovery fail.
 
-### Task 3 — Ollama Cloud adapter hoàn chỉnh
+### Task 3 — Ollama Cloud adapter hoàn chỉnh ✅ DONE (2026-10-20, 35/35 integration)
+
+`internal/providers/ollamacloud.go`: default base-url `https://ollama.com`; `/api/tags` + enrich `/api/show` (context_length, thinking.values — cache per digest, cap 12 calls/pass, fail-soft); `RequestPreparer` strip `tool_choice/n/logit_bias/user/logprobs` + warn; inject `stream_options.include_usage`; tools pass-through; `/api/balance` (TTL 60s) → `quota` trong `/status`. `quota_provider` capability SKIP (ngoài scope wire — xem deviation). Deviation: POC config dùng `hub-adapter: ollamacloud` vì poc/plugin chỉ chấp nhận `openai-chat`.
 
 `internal/providers/ollamacloud`: `base-url=https://ollama.com`; discovery `/api/tags` + optional `/api/show` cho context length; chat `/v1/chat/completions`; `stream_options.include_usage`; tool calling pass-through; field restrictions (bỏ `tool_choice`,`n`,`logit_bias`,image URL→base64 warning); `quota` map `GET /api/balance` nếu khai `quota_provider`. Error mapping theo `{"error":msg}`.
 

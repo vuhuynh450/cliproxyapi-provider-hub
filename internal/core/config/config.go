@@ -3,7 +3,9 @@
 package config
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -31,7 +33,16 @@ type Instance struct {
 	// RefreshInterval is the model-discovery poll period (clamped to
 	// [RefreshIntervalMin, RefreshIntervalMax]).
 	RefreshInterval time.Duration
-	KeySet          map[string]struct{} // normalized keys, for status/dedup only
+	// AllowPrivateUpstream permits http schemes and non-public IPs in
+	// base-url (SSRF guard bypass) for dev/on-prem upstreams. Default off:
+	// base-url must be https and resolve to a public IP.
+	AllowPrivateUpstream bool
+	// Disabled retracts the instance's credentials and models without
+	// removing its config. Set via the management overlay (or YAML); the
+	// service re-saves its auth files with disabled:true so the host
+	// unregisters them.
+	Disabled bool
+	KeySet   map[string]struct{} // normalized keys, for status/dedup only
 }
 
 // Config is the validated plugin configuration.
@@ -70,6 +81,12 @@ type rawInstance struct {
 	Exclude         []string `yaml:"exclude"`
 	RefreshInterval string   `yaml:"refresh-interval"`
 	RefreshSnake    string   `yaml:"refresh_interval"`
+	// AllowPrivateUpstream disables the SSRF guard for this instance
+	// (dev/on-prem http + private-IP upstreams such as the POC mocks).
+	AllowPrivateUpstream      bool `yaml:"allow-private-upstream"`
+	AllowPrivateUpstreamSnake bool `yaml:"allow_private_upstream"`
+	// Disabled keeps the config but retracts credentials/models.
+	Disabled bool `yaml:"disabled"`
 }
 
 var knownTopLevelKeys = map[string]struct{}{
@@ -182,94 +199,11 @@ func Parse(data []byte) (Config, []Issue, error) {
 
 	for id, ri := range r.Instances {
 		instID := strings.TrimSpace(id)
-		if err := validateInstanceID(instID); err != nil {
-			return Config{}, nil, fmt.Errorf("instances.%s: invalid id: %v", id, err)
-		}
-		// hub-adapter (or hub_adapter) wins over adapter when present.
-		adapterName := strings.TrimSpace(ri.HubAdapter)
-		if adapterName == "" {
-			adapterName = strings.TrimSpace(ri.HubAdapterSnake)
-		}
-		if adapterName == "" {
-			adapterName = strings.TrimSpace(ri.Adapter)
-		}
-		adapter, ok := NormalizeAdapter(adapterName)
-		if !ok {
-			return Config{}, nil, fmt.Errorf("instances.%s.adapter: unsupported adapter %q", instID, adapterName)
-		}
-		base := ri.BaseURL
-		if base == "" {
-			base = ri.BaseURLSnake
-		}
-		var baseURL string
-		if strings.TrimSpace(base) == "" {
-			// Adapters with a canonical public endpoint may omit base-url.
-			baseURL = DefaultBaseURLs[adapter]
-			if baseURL == "" {
-				return Config{}, nil, fmt.Errorf("instances.%s.base-url: must not be empty (adapter %q has no default)", instID, adapter)
-			}
-		} else {
-			var err error
-			baseURL, err = NormalizeBaseURL(base)
-			if err != nil {
-				return Config{}, nil, fmt.Errorf("instances.%s.base-url: %v", instID, err)
-			}
-		}
-		refresh := ri.RefreshInterval
-		if refresh == "" {
-			refresh = ri.RefreshSnake
-		}
-		interval, err := ParseRefreshInterval(refresh)
+		spec := specFromRaw(instID, ri)
+		inst, iss, err := BuildInstance(spec, false)
+		issues = append(issues, iss...)
 		if err != nil {
-			return Config{}, nil, fmt.Errorf("instances.%s.refresh-interval: %v", instID, err)
-		}
-		if clamped, clampedOK := ClampRefreshInterval(interval); clampedOK {
-			issues = append(issues, Issue{
-				Field:   "instances." + instID + ".refresh-interval",
-				Message: fmt.Sprintf("value %s outside [%s, %s]; clamped to %s", interval, RefreshIntervalMin, RefreshIntervalMax, clamped),
-			})
-			interval = clamped
-		}
-		inst := &Instance{
-			ID:              instID,
-			Adapter:         adapter,
-			BaseURL:         baseURL,
-			KeySet:          map[string]struct{}{},
-			RefreshInterval: interval,
-		}
-		for _, k := range ri.Keys {
-			k = strings.TrimSpace(k)
-			if k == "" {
-				continue
-			}
-			if len(k) > 4096 || strings.ContainsAny(k, "\r\n") {
-				return Config{}, nil, fmt.Errorf("instances.%s.keys: key must be a single line of at most 4096 chars", instID)
-			}
-			if _, dup := inst.KeySet[k]; dup {
-				continue
-			}
-			inst.KeySet[k] = struct{}{}
-			inst.Keys = append(inst.Keys, k)
-		}
-		for _, m := range ri.Models {
-			m = strings.TrimSpace(m)
-			if m == "" || strings.ContainsAny(m, "\r\n\t ") || strings.Contains(m, "/") {
-				return Config{}, nil, fmt.Errorf("instances.%s.models: invalid upstream model name %q", instID, m)
-			}
-			inst.Models = append(inst.Models, m)
-		}
-		for _, m := range ri.Exclude {
-			m = strings.TrimSpace(m)
-			if m == "" || strings.ContainsAny(m, "\r\n\t ") || strings.Contains(m, "/") {
-				return Config{}, nil, fmt.Errorf("instances.%s.exclude: invalid upstream model name %q", instID, m)
-			}
-			inst.Exclude = append(inst.Exclude, m)
-		}
-		if len(inst.Keys) == 0 {
-			issues = append(issues, Issue{Field: "instances." + instID + ".keys", Message: "no keys configured; instance cannot serve requests"})
-		}
-		if len(inst.Models) == 0 {
-			issues = append(issues, Issue{Field: "instances." + instID + ".models", Message: "no models configured; instance publishes the adapter's discovered catalog"})
+			return Config{}, nil, fmt.Errorf("instances.%s: %v", id, err)
 		}
 		cfg.Instances[instID] = inst
 	}
@@ -281,6 +215,149 @@ func Parse(data []byte) (Config, []Issue, error) {
 	}
 
 	return cfg, issues, nil
+}
+
+// Spec is the transport-neutral instance declaration. config.Parse builds
+// one from rawInstance (YAML); the management surface builds one from the
+// JSON request body — both funnel into BuildInstance.
+type Spec struct {
+	ID                   string
+	Adapter              string
+	BaseURL              string
+	Keys                 []string
+	Models               []string
+	Exclude              []string
+	RefreshInterval      string // "30s", "5m" or seconds
+	AllowPrivateUpstream bool
+	Disabled             bool
+}
+
+func specFromRaw(id string, ri rawInstance) Spec {
+	// hub-adapter (or hub_adapter) wins over adapter when present.
+	adapter := strings.TrimSpace(ri.HubAdapter)
+	if adapter == "" {
+		adapter = strings.TrimSpace(ri.HubAdapterSnake)
+	}
+	if adapter == "" {
+		adapter = strings.TrimSpace(ri.Adapter)
+	}
+	base := ri.BaseURL
+	if base == "" {
+		base = ri.BaseURLSnake
+	}
+	refresh := ri.RefreshInterval
+	if refresh == "" {
+		refresh = ri.RefreshSnake
+	}
+	return Spec{
+		ID:                   id,
+		Adapter:              adapter,
+		BaseURL:              base,
+		Keys:                 ri.Keys,
+		Models:               ri.Models,
+		Exclude:              ri.Exclude,
+		RefreshInterval:      refresh,
+		AllowPrivateUpstream: ri.AllowPrivateUpstream || ri.AllowPrivateUpstreamSnake,
+		Disabled:             ri.Disabled,
+	}
+}
+
+// BuildInstance validates one instance spec. With strict=false (config
+// parse) the SSRF DNS check is best-effort: private results and resolution
+// failures are reported as issues instead of failing — the local
+// administrator may point at internal hostnames that resolve differently
+// inside the host's network. With strict=true (management/UI path) any
+// non-public result or DNS failure rejects the instance: remote callers
+// must not probe internal addresses through us.
+func BuildInstance(spec Spec, strict bool) (*Instance, []Issue, error) {
+	var issues []Issue
+	instID := strings.TrimSpace(spec.ID)
+	if err := validateInstanceID(instID); err != nil {
+		return nil, nil, fmt.Errorf("invalid id: %v", err)
+	}
+	adapterName := strings.TrimSpace(spec.Adapter)
+	adapter, ok := NormalizeAdapter(adapterName)
+	if !ok {
+		return nil, nil, fmt.Errorf("adapter: unsupported adapter %q", adapterName)
+	}
+	var baseURL string
+	if strings.TrimSpace(spec.BaseURL) == "" {
+		// Adapters with a canonical public endpoint may omit base-url.
+		baseURL = DefaultBaseURLs[adapter]
+		if baseURL == "" {
+			return nil, nil, fmt.Errorf("base-url: must not be empty (adapter %q has no default)", adapter)
+		}
+	} else {
+		var err error
+		baseURL, err = NormalizeBaseURL(spec.BaseURL)
+		if err != nil {
+			return nil, nil, fmt.Errorf("base-url: %v", err)
+		}
+	}
+	allowPrivate := spec.AllowPrivateUpstream
+	if iss, err := ValidateUpstreamURL(baseURL, allowPrivate, strict); err != nil {
+		return nil, nil, fmt.Errorf("base-url: %v", err)
+	} else {
+		for _, i := range iss {
+			i.Field = "instances." + instID + ".base-url"
+			issues = append(issues, i)
+		}
+	}
+	interval, err := ParseRefreshInterval(spec.RefreshInterval)
+	if err != nil {
+		return nil, nil, fmt.Errorf("refresh-interval: %v", err)
+	}
+	if clamped, clampedOK := ClampRefreshInterval(interval); clampedOK {
+		issues = append(issues, Issue{
+			Field:   "instances." + instID + ".refresh-interval",
+			Message: fmt.Sprintf("value %s outside [%s, %s]; clamped to %s", interval, RefreshIntervalMin, RefreshIntervalMax, clamped),
+		})
+		interval = clamped
+	}
+	inst := &Instance{
+		ID:                   instID,
+		Adapter:              adapter,
+		BaseURL:              baseURL,
+		KeySet:               map[string]struct{}{},
+		RefreshInterval:      interval,
+		AllowPrivateUpstream: allowPrivate,
+		Disabled:             spec.Disabled,
+	}
+	for _, k := range spec.Keys {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if len(k) > 4096 || strings.ContainsAny(k, "\r\n") {
+			return nil, nil, fmt.Errorf("keys: key must be a single line of at most 4096 chars")
+		}
+		if _, dup := inst.KeySet[k]; dup {
+			continue
+		}
+		inst.KeySet[k] = struct{}{}
+		inst.Keys = append(inst.Keys, k)
+	}
+	for _, m := range spec.Models {
+		m = strings.TrimSpace(m)
+		if m == "" || strings.ContainsAny(m, "\r\n\t ") || strings.Contains(m, "/") {
+			return nil, nil, fmt.Errorf("models: invalid upstream model name %q", m)
+		}
+		inst.Models = append(inst.Models, m)
+	}
+	for _, m := range spec.Exclude {
+		m = strings.TrimSpace(m)
+		if m == "" || strings.ContainsAny(m, "\r\n\t ") || strings.Contains(m, "/") {
+			return nil, nil, fmt.Errorf("exclude: invalid upstream model name %q", m)
+		}
+		inst.Exclude = append(inst.Exclude, m)
+	}
+	if len(inst.Keys) == 0 {
+		issues = append(issues, Issue{Field: "instances." + instID + ".keys", Message: "no keys configured; instance cannot serve requests"})
+	}
+	if len(inst.Models) == 0 {
+		issues = append(issues, Issue{Field: "instances." + instID + ".models", Message: "no models configured; instance publishes the adapter's discovered catalog"})
+	}
+	return inst, issues, nil
 }
 
 func validateInstanceID(id string) error {
@@ -327,6 +404,132 @@ func NormalizeBaseURL(value string) (string, error) {
 	if u.RawQuery != "" || u.Fragment != "" {
 		return "", fmt.Errorf("query strings and fragments are not allowed")
 	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("invalid port %q", p)
+		}
+	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// ssrfResolver is replaceable in tests.
+var ssrfResolver = func(ctx context.Context, host string) ([]net.IP, error) {
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	return ips, err
+}
+
+// ValidateUpstreamURL applies the SSRF policy to an already-normalized
+// base URL.
+//
+//   - allowPrivate=false (default): https only, and the host must be a
+//     public IP — literal or resolved. http, loopback/private/link-local/
+//     CGNAT/unspecified/multicast/benchmark ranges are rejected.
+//   - allowPrivate=true: http + any address family allowed (dev and
+//     on-prem upstreams; POC mocks live on 127.0.0.1).
+//   - strict=false (config parse): DNS lookup is best-effort — resolution
+//     failures and privately-resolving hostnames become issues, because
+//     the local admin may legitimately point at internal names.
+//   - strict=true (management path): DNS failure or a privately-resolving
+//     host is fatal — remote callers must not use the plugin as a probe.
+//
+// Limitation: DNS is resolved at validation time only. A hostname whose
+// answers change later (rebinding) is not re-checked; the request path
+// connects via the host's transport, which resolves again — this is a
+// best-effort guard, not a sandbox.
+func ValidateUpstreamURL(baseURL string, allowPrivate, strict bool) ([]Issue, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid URL: %v", err)
+	}
+	if allowPrivate {
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return nil, fmt.Errorf("scheme must be http or https")
+		}
+		return nil, nil
+	}
+	if u.Scheme != "https" {
+		return nil, fmt.Errorf("scheme must be https (set allow-private-upstream for http/dev upstreams)")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, fmt.Errorf("host is required")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("host %s is a non-public IP (set allow-private-upstream for private upstreams)", host)
+		}
+		return nil, nil
+	}
+	// Hostname: resolve and check every answer.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ips, err := ssrfResolver(ctx, host)
+	cancel()
+	if err != nil || len(ips) == 0 {
+		msg := fmt.Sprintf("cannot resolve %q", host)
+		if err != nil {
+			msg = fmt.Sprintf("cannot resolve %q: %v", host, err)
+		}
+		if strict {
+			return nil, fmt.Errorf("%s (set allow-private-upstream for private upstreams)", msg)
+		}
+		return []Issue{{Message: msg + "; SSRF check deferred (set allow-private-upstream for private upstreams)"}}, nil
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			msg := fmt.Sprintf("host %q resolves to non-public IP %s (set allow-private-upstream for private upstreams)", host, ip)
+			if strict {
+				return nil, fmt.Errorf("%s", msg)
+			}
+			return []Issue{{Message: msg}}, nil
+		}
+	}
+	return nil, nil
+}
+
+// isPublicIP reports whether ip is a globally-routable unicast address.
+// Rejected: unspecified, loopback, RFC1918, link-local (incl. 169.254/16
+// metadata endpoints), CGNAT 100.64/10, benchmarking 198.18/15, multicast,
+// and the unspecified/reserved v6 ranges covered by the same checks.
+func isPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	if ip.IsPrivate() { // RFC1918 v4 + ULA fc00::/7
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		switch {
+		case v4[0] == 0: // "this host" 0.0.0.0/8
+			return false
+		case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127: // CGNAT 100.64.0.0/10
+			return false
+		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19): // benchmarking 198.18.0.0/15
+			return false
+		case v4[0] == 192 && v4[1] == 0 && v4[2] == 2: // TEST-NET-1 docs
+			return false
+		case v4[0] == 198 && v4[1] == 51 && v4[2] == 100: // TEST-NET-2 docs
+			return false
+		case v4[0] == 203 && v4[1] == 0 && v4[2] == 113: // TEST-NET-3 docs
+			return false
+		case v4[0] >= 240: // reserved 240.0.0.0/4
+			return false
+		}
+		return true
+	}
+	if len(ip) != net.IPv6len || ip[0]&0xe0 != 0x20 {
+		// IPv6: only global unicast (2000::/3) counts as public — this
+		// rejects site-local, NAT64, teredo and other special ranges.
+		return false
+	}
+	// 2001:db8::/32 documentation range sits inside 2000::/3 — exclude it.
+	if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8 {
+		return false
+	}
+	return true
 }

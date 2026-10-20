@@ -1,6 +1,10 @@
 // Package management implements the plugin's Management API surface:
 // authenticated JSON routes under /v0/management plus public resource
-// routes under /v0/resource/plugins/provider-hub/ (the embedded UI stub).
+// routes under /v0/resource/plugins/provider-hub/ (the embedded UI).
+//
+// Host routing is EXACT match on (method, path) — no path params — so
+// instance-scoped operations take the id from ?id= or the JSON body's
+// "id" field instead of /instances/{id} segments.
 package management
 
 import (
@@ -58,71 +62,317 @@ const (
 	routePrefix = "/plugins/" + auth.ProviderID
 	// StatusPath is the authenticated JSON status endpoint.
 	StatusPath = routePrefix + "/status"
+	// InstancesPath lists (GET) and creates (POST) instances.
+	InstancesPath = routePrefix + "/instances"
+	// Instance sub-actions (id via ?id= or body "id"): the host matches
+	// routes exactly, so path parameters cannot be used.
+	InstanceDisablePath = InstancesPath + "/disable"
+	InstanceEnablePath  = InstancesPath + "/enable"
+	InstanceRefreshPath = InstancesPath + "/refresh"
+	InstanceModelsPath  = InstancesPath + "/models"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
-	uiHTML = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Provider Hub</title>
-<style>body{font-family:sans-serif;max-width:720px;margin:2em auto;padding:0 1em}code{background:#eee;padding:2px 4px}</style>
-</head><body>
-<h1>Provider Hub</h1>
-<p>One .so, many internal upstream providers; credentials minted as per-key auth files managed by the native conductor.</p>
-<p>Authenticated status API: <code>GET /v0/management` + StatusPath + `</code> (management key).</p>
-<div id="app"><noscript>Enable JavaScript to load status.</noscript></div>
-<script>
-(async () => {
-  const el = document.getElementById('app');
-  // In the CPAMC iframe the management key may be available in localStorage;
-  // standalone users paste it here. Never ship keys inside this page.
-  const saved = sessionStorage.getItem('provider-hub-mgmt-key') || '';
-  const key = saved || prompt('Management key:') || '';
-  if (!key) return;
-  sessionStorage.setItem('provider-hub-mgmt-key', key);
-  try {
-    const r = await fetch('/v0/management` + StatusPath + `', {headers: {'Authorization': 'Bearer ' + key}});
-    const text = await r.text();
-    el.innerHTML = '<h2>/status (' + r.status + ')</h2><pre>' +
-      text.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</pre>';
-  } catch (e) { el.textContent = 'fetch failed: ' + e; }
-})();
-</script>
-</body></html>`
+	// maxBodyBytes caps management request payloads (64KB).
+	maxBodyBytes = 64 << 10
 )
 
-// Routes returns the management registration: one authenticated JSON route
+// Error is the structured error returned by backend operations; it maps
+// to {"error":{"code","message"}} plus the HTTP status.
+type Error struct {
+	HTTPStatus int
+	Code       string
+	Message    string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Err builds an Error.
+func Err(status int, code, message string) *Error {
+	return &Error{HTTPStatus: status, Code: code, Message: message}
+}
+
+// InstanceSpec is the JSON body of POST /instances. Field names accept
+// both snake_case and the YAML-style kebab-case (base-url,
+// refresh-interval, allow-private-upstream).
+type InstanceSpec struct {
+	ID      string   `json:"id"`
+	Adapter string   `json:"adapter"`
+	BaseURL string   `json:"base_url"`
+	Keys    []string `json:"keys"`
+	Models  []string `json:"models"`
+	Exclude []string `json:"exclude"`
+	// RefreshInterval is a Go duration ("30s", "5m") or seconds.
+	RefreshInterval      string `json:"refresh_interval"`
+	AllowPrivateUpstream bool   `json:"allow_private_upstream"`
+	Disabled             bool   `json:"disabled"`
+
+	// kebab-case aliases (merged in Normalize).
+	BaseURLKebab      string `json:"base-url"`
+	RefreshKebab      string `json:"refresh-interval"`
+	AllowPrivateKebab *bool  `json:"allow-private-upstream"`
+}
+
+// Normalize folds kebab-case aliases into the canonical fields.
+func (s *InstanceSpec) Normalize() {
+	if s.BaseURL == "" {
+		s.BaseURL = s.BaseURLKebab
+	}
+	if s.RefreshInterval == "" {
+		s.RefreshInterval = s.RefreshKebab
+	}
+	if s.AllowPrivateKebab != nil && *s.AllowPrivateKebab {
+		s.AllowPrivateUpstream = true
+	}
+	s.BaseURLKebab, s.RefreshKebab, s.AllowPrivateKebab = "", "", nil
+}
+
+// InstancePatch is the JSON body of PUT /instances (id via ?id= or "id").
+// Nil fields keep their current value; non-nil replaces (empty slice
+// clears). Adapter is immutable — delete + re-add to change it.
+type InstancePatch struct {
+	ID                   string    `json:"id"`
+	BaseURL              *string   `json:"base_url"`
+	BaseURLKebab         *string   `json:"base-url"`
+	Keys                 *[]string `json:"keys"`
+	Models               *[]string `json:"models"`
+	Exclude              *[]string `json:"exclude"`
+	RefreshInterval      *string   `json:"refresh_interval"`
+	RefreshKebab         *string   `json:"refresh-interval"`
+	AllowPrivateUpstream *bool     `json:"allow_private_upstream"`
+	AllowPrivateKebab    *bool     `json:"allow-private-upstream"`
+}
+
+// Normalize folds kebab-case aliases.
+func (p *InstancePatch) Normalize() {
+	if p.BaseURL == nil {
+		p.BaseURL = p.BaseURLKebab
+	}
+	if p.RefreshInterval == nil {
+		p.RefreshInterval = p.RefreshKebab
+	}
+	if p.AllowPrivateUpstream == nil {
+		p.AllowPrivateUpstream = p.AllowPrivateKebab
+	}
+	p.BaseURLKebab, p.RefreshKebab, p.AllowPrivateKebab = nil, nil, nil
+}
+
+// Backend supplies the management operations. Implemented by core.Service;
+// all returned views must already be redacted (no raw keys).
+type Backend interface {
+	// StatusPayload renders GET /status.
+	StatusPayload() map[string]any
+	// ListInstances renders GET /instances.
+	ListInstances() map[string]any
+	// CreateInstance validates + persists + applies a new instance.
+	CreateInstance(spec InstanceSpec) (map[string]any, error)
+	// UpdateInstance patches mutable fields of an existing instance.
+	UpdateInstance(id string, patch InstancePatch) (map[string]any, error)
+	// DeleteInstance removes the instance and its auth files.
+	DeleteInstance(id string) error
+	// SetInstanceDisabled retracts (true) or restores (false) the
+	// instance's credentials and models.
+	SetInstanceDisabled(id string, disabled bool) (map[string]any, error)
+	// RefreshInstance forces an immediate discovery pass.
+	RefreshInstance(ctx context.Context, id string) error
+	// InstanceModels renders the published model set for one instance.
+	InstanceModels(id string) (map[string]any, error)
+}
+
+// Routes returns the management registration: authenticated JSON routes
 // plus one public resource route mounted at
 // /v0/resource/plugins/provider-hub/ui.
 func Routes() Registration {
 	return Registration{
 		Routes: []Route{
-			{Method: http.MethodGet, Path: StatusPath, Description: "provider-hub instance/status overview (keys redacted)"},
+			{Method: http.MethodGet, Path: StatusPath, Description: "provider-hub status overview (keys redacted)"},
+			{Method: http.MethodGet, Path: InstancesPath, Description: "list provider instances (redacted)"},
+			{Method: http.MethodPost, Path: InstancesPath, Description: "add a provider instance (mints credentials)"},
+			{Method: http.MethodPut, Path: InstancesPath, Description: "update mutable instance fields (?id=)"},
+			{Method: http.MethodDelete, Path: InstancesPath, Description: "remove a UI-managed instance (?id=)"},
+			{Method: http.MethodPost, Path: InstanceDisablePath, Description: "disable an instance (?id=)"},
+			{Method: http.MethodPost, Path: InstanceEnablePath, Description: "re-enable a disabled instance (?id=)"},
+			{Method: http.MethodPost, Path: InstanceRefreshPath, Description: "force model discovery refresh (?id=)"},
+			{Method: http.MethodGet, Path: InstanceModelsPath, Description: "published model set for one instance (?id=)"},
 		},
 		Resources: []ResourceRoute{
-			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub status UI"},
+			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
 		},
 	}
 }
 
-// StatusFunc renders the /status body. Keys must already be masked.
-type StatusFunc func() map[string]any
-
 // Handle implements `management.handle` for both route kinds. Resource
 // requests arrive with Path under /v0/resource/plugins/<id>/.
-func Handle(_ context.Context, method, path string, status StatusFunc) Response {
-	if strings.HasSuffix(path, UIResourcePath) || strings.HasSuffix(path, "/ui") {
-		return Response{
-			StatusCode: http.StatusOK,
-			Headers:    http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
-			Body:       []byte(uiHTML),
+func Handle(ctx context.Context, method, path string, query url.Values, body []byte, b Backend) Response {
+	if strings.HasSuffix(path, UIResourcePath) {
+		return uiResponse()
+	}
+	if len(body) > maxBodyBytes {
+		return errResp(Err(http.StatusRequestEntityTooLarge, "payload_too_large", "body exceeds 64KB"))
+	}
+	// The host sends the full mounted path (/v0/management/plugins/<id>/…);
+	// route kinds are distinguished by suffix.
+	var suffix string
+	for _, cand := range []string{
+		"/instances/disable", "/instances/enable", "/instances/refresh",
+		"/instances/models", "/instances", "/status",
+	} {
+		if strings.HasSuffix(path, cand) {
+			suffix = cand
+			break
 		}
 	}
-	if strings.HasSuffix(path, StatusPath) {
-		if method != "" && !strings.EqualFold(method, http.MethodGet) {
-			return JSON(http.StatusMethodNotAllowed, map[string]any{"error": "GET only"})
+	switch {
+	case suffix == "/status":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
 		}
-		return JSON(http.StatusOK, status())
+		return JSON(http.StatusOK, b.StatusPayload())
+
+	case suffix == "/instances":
+		switch {
+		case isMethod(method, http.MethodGet):
+			return JSON(http.StatusOK, b.ListInstances())
+		case isMethod(method, http.MethodPost):
+			var spec InstanceSpec
+			if err := decodeBody(body, &spec); err != nil {
+				return errResp(err)
+			}
+			spec.Normalize()
+			view, err := b.CreateInstance(spec)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusCreated, view)
+		case isMethod(method, http.MethodPut):
+			var patch InstancePatch
+			if err := decodeBody(body, &patch); err != nil {
+				return errResp(err)
+			}
+			patch.Normalize()
+			id := firstNonEmpty(query.Get("id"), patch.ID)
+			if id == "" {
+				return errResp(Err(http.StatusBadRequest, "missing_id", "instance id required (?id= or \"id\" in body)"))
+			}
+			view, err := b.UpdateInstance(id, patch)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, view)
+		case isMethod(method, http.MethodDelete):
+			id, err := instanceID(query, body)
+			if err != nil {
+				return errResp(err)
+			}
+			if err := b.DeleteInstance(id); err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, map[string]any{"status": "deleted", "id": id})
+		}
+		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET/POST/PUT/DELETE only"))
+
+	case suffix == "/instances/disable", suffix == "/instances/enable":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.SetInstanceDisabled(id, suffix == "/instances/disable")
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/refresh":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		if err := b.RefreshInstance(ctx, id); err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, map[string]any{"status": "refreshed", "id": id})
+
+	case suffix == "/instances/models":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.InstanceModels(id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
 	}
-	return JSON(http.StatusNotFound, map[string]any{"error": "unknown provider-hub route: " + path})
+	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
+}
+
+func isMethod(method, want string) bool {
+	return method == "" || strings.EqualFold(method, want)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// instanceID resolves the target instance id from ?id= or the body's "id".
+func instanceID(query url.Values, body []byte) (string, error) {
+	if id := strings.TrimSpace(query.Get("id")); id != "" {
+		return id, nil
+	}
+	if len(body) > 0 {
+		var doc struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &doc); err == nil && strings.TrimSpace(doc.ID) != "" {
+			return strings.TrimSpace(doc.ID), nil
+		}
+	}
+	return "", Err(http.StatusBadRequest, "missing_id", "instance id required (?id= or \"id\" in body)")
+}
+
+func decodeBody(body []byte, v any) error {
+	if len(body) == 0 {
+		return Err(http.StatusBadRequest, "empty_body", "JSON body required")
+	}
+	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return Err(http.StatusBadRequest, "invalid_body", "invalid JSON body: "+err.Error())
+	}
+	return nil
+}
+
+func errResp(err error) Response {
+	if e, ok := err.(*Error); ok {
+		return JSON(e.HTTPStatus, map[string]any{"error": map[string]any{"code": e.Code, "message": e.Message}})
+	}
+	return JSON(http.StatusInternalServerError, map[string]any{"error": map[string]any{"code": "internal", "message": err.Error()}})
+}
+
+func uiResponse() Response {
+	return Response{
+		StatusCode: http.StatusOK,
+		Headers: http.Header{
+			"Content-Type":            []string{"text/html; charset=utf-8"},
+			"Content-Security-Policy": []string{"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"},
+			"Cache-Control":           []string{"no-store"},
+		},
+		Body: []byte(uiHTML),
+	}
 }
 
 // JSON renders a JSON response.
@@ -130,7 +380,7 @@ func JSON(status int, v any) Response {
 	body, err := json.Marshal(v)
 	if err != nil {
 		status = http.StatusInternalServerError
-		body = []byte(`{"error":"encode failed"}`)
+		body = []byte(`{"error":{"code":"encode_failed","message":"encode failed"}}`)
 	}
 	return Response{
 		StatusCode: status,

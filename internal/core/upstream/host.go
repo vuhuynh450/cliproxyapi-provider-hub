@@ -182,8 +182,8 @@ func (h *HostHTTP) DoStream(ctx context.Context, req Request) (Stream, error) {
 
 // hostStream adapts the host http stream bridge to the Stream interface.
 type hostStream struct {
-	call Caller
-	id   string
+	call   Caller
+	id     string
 	status int
 }
 

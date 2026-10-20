@@ -12,11 +12,13 @@ instances:
   ollama-cloud:
     adapter: openai-chat
     base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
     keys: ["oc-key-1", "oc-key-2"]
     models: ["m1", "m2"]
   provider-b:
     adapter: openai-chat
     base-url: "http://127.0.0.1:9902"
+    allow-private-upstream: true
     keys: ["pb-key-1"]
     models: ["m1"]
 `
@@ -63,7 +65,8 @@ func TestParseEmpty(t *testing.T) {
 func TestParseSnakeCaseBaseURL(t *testing.T) {
 	doc := `instances:
   inst:
-    base_url: "example.com:1234/path/"
+    base_url: "https://example.com:1234/path/"
+    allow_private_upstream: true
     keys: ["k"]
     models: ["m"]
 `
@@ -71,7 +74,7 @@ func TestParseSnakeCaseBaseURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if got := cfg.Instances["inst"].BaseURL; got != "http://example.com:1234/path" {
+	if got := cfg.Instances["inst"].BaseURL; got != "https://example.com:1234/path" {
 		t.Fatalf("base_url normalized = %q", got)
 	}
 }
@@ -79,7 +82,7 @@ func TestParseSnakeCaseBaseURL(t *testing.T) {
 func TestParseDefaultAdapter(t *testing.T) {
 	doc := `instances:
   inst:
-    base-url: "http://x"
+    base-url: "https://x"
     keys: ["k"]
     models: ["m"]
 `
@@ -97,7 +100,7 @@ func TestParseHubAdapterOverride(t *testing.T) {
   a:
     adapter: openai-chat
     hub-adapter: ollamacloud
-    base-url: "http://x"
+    base-url: "https://x"
     keys: ["k"]
 `
 	cfg, _, err := Parse([]byte(doc))
@@ -149,9 +152,9 @@ func TestParseInvalid(t *testing.T) {
 		"bad scheme":       "instances:\n  a:\n    base-url: 'ftp://x'\n    keys: [k]\n    models: [m]\n",
 		"creds in url":     "instances:\n  a:\n    base-url: 'http://u:p@x'\n    keys: [k]\n    models: [m]\n",
 		"query in url":     "instances:\n  a:\n    base-url: 'http://x?y=1'\n    keys: [k]\n    models: [m]\n",
-		"model with slash": "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a/b']\n",
-		"model with space": "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a b']\n",
-		"key with newline": "instances:\n  a:\n    base-url: http://x\n    keys: [\"k\\nx\"]\n    models: [m]\n",
+		"model with slash": "instances:\n  a:\n    base-url: https://x\n    keys: [k]\n    models: ['a/b']\n",
+		"model with space": "instances:\n  a:\n    base-url: https://x\n    keys: [k]\n    models: ['a b']\n",
+		"key with newline": "instances:\n  a:\n    base-url: https://x\n    keys: [\"k\\nx\"]\n    models: [m]\n",
 	}
 	for name, doc := range cases {
 		if _, _, err := Parse([]byte(doc)); err == nil {
@@ -164,7 +167,7 @@ func TestParseIssues(t *testing.T) {
 	doc := `bogus: 1
 instances:
   a:
-    base-url: http://x
+    base-url: https://x
 `
 	_, issues, err := Parse([]byte(doc))
 	if err != nil {
@@ -184,7 +187,7 @@ instances:
 func TestParseDedupKeys(t *testing.T) {
 	doc := `instances:
   a:
-    base-url: http://x
+    base-url: https://x
     keys: ["k", "k", " k "]
     models: [m]
 `

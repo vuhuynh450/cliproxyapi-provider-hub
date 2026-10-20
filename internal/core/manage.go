@@ -2,7 +2,13 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -10,6 +16,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
 
 // ManagementRegistration implements `management.register`.
@@ -18,49 +25,478 @@ func (s *Service) ManagementRegistration() management.Registration {
 }
 
 // HandleManagement implements `management.handle` for both route kinds.
-func (s *Service) HandleManagement(ctx context.Context, method, path string, _ url.Values, _ []byte) management.Response {
-	return management.Handle(ctx, method, path, s.statusPayload)
+func (s *Service) HandleManagement(ctx context.Context, method, path string, query url.Values, body []byte) management.Response {
+	return management.Handle(ctx, method, path, query, body, s)
 }
 
-// statusPayload renders the /status body. Keys are always masked.
-func (s *Service) statusPayload() map[string]any {
+// ---------------------------------------------------------------------------
+// Overlay: persistence for UI-managed instances
+//
+// config_yaml (host-supplied) is the base document. Management mutations
+// are recorded in <auth-dir>/provider-hub.overlay (NOT *.json — the host
+// watcher only ingests .json auth files) and merged on top of the base on
+// every apply: restart re-Configure re-applies it, and a host reconfigure
+// gets base+overlay as well.
+//
+// An overlay entry is either:
+//   - managed (Spec != nil): an instance created/updated through the UI.
+//     It fully replaces any same-id base entry — the UI is authoritative
+//     for managed instances. Keys live here in cleartext: they are already
+//     cleartext inside the minted auth files, and the spec is needed to
+//     rebuild/refresh credentials and status after restart. The file is
+//     written 0600 like the auth dir itself.
+//   - disabled (Spec == nil): a tombstone flag on a config-owned instance.
+//     The base entry stays authoritative for keys/models; only the
+//     disabled bit is overridden.
+//
+// DELETE is refused on config-owned instances (the YAML author owns them);
+// disable/enable and PUT work on both.
+// ---------------------------------------------------------------------------
+
+const overlayFileName = "provider-hub.overlay"
+
+// overlay is the persisted management-side state.
+type overlay struct {
+	Instances map[string]*overlayEntry `json:"instances,omitempty"`
+}
+
+// overlayEntry is one overlay record. Spec != nil marks a UI-managed
+// instance (full replacement); Spec == nil is a disabled tombstone on a
+// config-owned instance.
+type overlayEntry struct {
+	Spec     *config.Spec `json:"spec,omitempty"`
+	Disabled bool         `json:"disabled,omitempty"`
+}
+
+// overlayPath returns the overlay file location, or "" when auth-dir is
+// undiscoverable.
+func (s *Service) overlayPath() string {
+	dir := s.authDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, overlayFileName)
+}
+
+// loadOverlay reads the overlay file. A missing file yields the in-memory
+// copy (s.ov) when loaded before, else an empty overlay; a corrupt file is
+// reported and treated as empty (the in-memory copy is kept as fallback).
+// Caller holds s.mgmtMu.
+func (s *Service) loadOverlay() overlay {
+	path := s.overlayPath()
+	if path != "" {
+		raw, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if s.ovLoaded {
+				return s.ov
+			}
+		case err != nil:
+			s.logf("warn", "provider-hub: overlay read %s: %v", path, err)
+		case len(raw) > 0:
+			var ov overlay
+			if err := json.Unmarshal(raw, &ov); err != nil {
+				s.logf("warn", "provider-hub: overlay %s corrupt (%v) — ignoring", path, err)
+			} else {
+				if ov.Instances == nil {
+					ov.Instances = map[string]*overlayEntry{}
+				}
+				s.ov = ov
+				s.ovLoaded = true
+				return ov
+			}
+		}
+	}
+	if s.ovLoaded {
+		return s.ov
+	}
+	ov := overlay{Instances: map[string]*overlayEntry{}}
+	s.ov = ov
+	s.ovLoaded = true
+	return ov
+}
+
+// persistOverlay writes the overlay atomically (tmp+rename, 0600). It also
+// updates the in-memory copy regardless, so a persistence failure degrades
+// to in-memory instead of losing the mutation. Returns the write error (or
+// nil); an undiscoverable auth-dir yields a descriptive error.
+// Caller holds s.mgmtMu.
+func (s *Service) persistOverlay(ov overlay) error {
+	s.ov = ov
+	s.ovLoaded = true
+	path := s.overlayPath()
+	if path == "" {
+		return fmt.Errorf("auth-dir undiscoverable — overlay kept in memory only")
+	}
+	raw, err := json.MarshalIndent(ov, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("write %s: %v", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("rename %s: %v", path, err)
+	}
+	return nil
+}
+
+// mergeOverlay applies the loaded overlay onto the parsed base config and
+// returns the effective config plus non-fatal merge issues.
+// Caller holds s.mgmtMu.
+func (s *Service) mergeOverlay(base config.Config) (config.Config, []config.Issue) {
+	ov := s.loadOverlay()
+	var issues []config.Issue
+	for id, entry := range ov.Instances {
+		if entry == nil {
+			continue
+		}
+		if entry.Spec != nil {
+			inst, iss, err := config.BuildInstance(*entry.Spec, true)
+			issues = append(issues, iss...)
+			if err != nil {
+				issues = append(issues, config.Issue{
+					Field:   "overlay.instances." + id,
+					Message: fmt.Sprintf("managed instance rejected (%v) — skipped", err),
+				})
+				continue
+			}
+			inst.Disabled = inst.Disabled || entry.Disabled
+			base.Instances[inst.ID] = inst
+			continue
+		}
+		if entry.Disabled {
+			if inst := base.Instances[id]; inst != nil {
+				clone := *inst
+				clone.Disabled = true
+				base.Instances[id] = &clone
+			}
+			// Tombstone for a nonexistent base instance is stale garbage;
+			// keep it (harmless) — cleanup happens on next enable/delete.
+		}
+	}
+	return base, issues
+}
+
+// baseYAML returns the last successfully applied base document.
+func (s *Service) baseYAML() []byte { return s.current().ConfigYAML }
+
+// reapplyFromOverlay recomputes the effective config (base YAML + current
+// in-memory overlay) and applies it. Caller holds s.mgmtMu.
+func (s *Service) reapplyFromOverlay() {
+	cfg, issues, err := config.Parse(s.baseYAML())
+	if err != nil {
+		// The base was previously valid — a nil/empty parse yields an
+		// empty base which is still a safe overlay target.
+		cfg = config.Config{Instances: map[string]*config.Instance{}}
+	}
+	eff, mergeIssues := s.mergeOverlay(cfg)
+	issues = append(issues, mergeIssues...)
+	s.applyEffective(eff, nil, issues)
+}
+
+// ---------------------------------------------------------------------------
+// management.Backend implementation
+// ---------------------------------------------------------------------------
+
+// StatusPayload renders GET /status (keys masked).
+func (s *Service) StatusPayload() map[string]any {
+	return s.statusPayload()
+}
+
+// ListInstances renders GET /instances.
+func (s *Service) ListInstances() map[string]any {
 	snap := s.current()
-	instances := make([]map[string]any, 0, len(snap.Config.Instances))
+	ov := s.loadOverlayList()
+	out := map[string]any{"instances": s.instanceViews(snap, ov)}
+	return out
+}
+
+// loadOverlayList returns the overlay map for view purposes (read-only;
+// tolerates being called outside mgmtMu since it only reads disk/memo).
+func (s *Service) loadOverlayList() map[string]*overlayEntry {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	return s.loadOverlay().Instances
+}
+
+// CreateInstance implements management.Backend: validate (strict SSRF),
+// persist into the overlay, apply, mint credentials.
+func (s *Service) CreateInstance(spec management.InstanceSpec) (map[string]any, error) {
+	cs := config.Spec{
+		ID:                   spec.ID,
+		Adapter:              spec.Adapter,
+		BaseURL:              spec.BaseURL,
+		Keys:                 spec.Keys,
+		Models:               spec.Models,
+		Exclude:              spec.Exclude,
+		RefreshInterval:      spec.RefreshInterval,
+		AllowPrivateUpstream: spec.AllowPrivateUpstream,
+		Disabled:             spec.Disabled,
+	}
+	inst, _, err := config.BuildInstance(cs, true)
+	if err != nil {
+		return nil, management.Err(400, "invalid_instance", err.Error())
+	}
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	if _, exists := s.current().Config.Instances[inst.ID]; exists {
+		return nil, management.Err(409, "instance_exists", "instance "+inst.ID+" already exists")
+	}
+	ov := s.loadOverlay()
+	ov.Instances[inst.ID] = &overlayEntry{Spec: instanceSpecOf(inst)}
+	persistErr := s.persistOverlay(ov)
+	s.reapplyFromOverlay()
+	view := s.instanceViewWith(s.current(), ov.Instances, inst.ID)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "instance applied but not visible")
+	}
+	if persistErr != nil {
+		view["persisted"] = false
+		view["persist_error"] = persistErr.Error()
+	}
+	return view, nil
+}
+
+// UpdateInstance implements management.Backend. Updating a config-owned
+// instance converts it to a UI-managed entry seeded from its current
+// effective spec (the overlay becomes authoritative for it afterwards).
+// Adapter is immutable.
+func (s *Service) UpdateInstance(id string, patch management.InstancePatch) (map[string]any, error) {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config.Instances[id]
+	if cur == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	spec := instanceSpecOf(cur)
+	if v := patch.BaseURL; v != nil {
+		spec.BaseURL = *v
+	}
+	if v := patch.Keys; v != nil {
+		spec.Keys = *v
+	}
+	if v := patch.Models; v != nil {
+		spec.Models = *v
+	}
+	if v := patch.Exclude; v != nil {
+		spec.Exclude = *v
+	}
+	if v := patch.RefreshInterval; v != nil {
+		spec.RefreshInterval = *v
+	}
+	if v := patch.AllowPrivateUpstream; v != nil {
+		spec.AllowPrivateUpstream = *v
+	}
+	inst, _, err := config.BuildInstance(*spec, true)
+	if err != nil {
+		return nil, management.Err(400, "invalid_instance", err.Error())
+	}
+	inst.Disabled = cur.Disabled // disable state is managed by disable/enable
+	spec.Disabled = inst.Disabled
+
+	ov := s.loadOverlay()
+	entry := ov.Instances[id]
+	if entry == nil {
+		entry = &overlayEntry{}
+		ov.Instances[id] = entry
+	}
+	entry.Spec = spec
+	entry.Disabled = inst.Disabled
+	persistErr := s.persistOverlay(ov)
+	s.reapplyFromOverlay()
+	view := s.instanceViewWith(s.current(), ov.Instances, id)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "instance applied but not visible")
+	}
+	if persistErr != nil {
+		view["persisted"] = false
+		view["persist_error"] = persistErr.Error()
+	}
+	return view, nil
+}
+
+// DeleteInstance implements management.Backend. Only UI-managed instances
+// can be deleted through the API — config-owned ones belong to the YAML
+// author (use disable, or edit the YAML).
+func (s *Service) DeleteInstance(id string) error {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	ov := s.loadOverlay()
+	entry, managed := ov.Instances[id]
+	_, inConfig := s.current().Config.Instances[id]
+	if inConfig && (entry == nil || entry.Spec == nil) {
+		return management.Err(409, "config_owned", "instance "+id+" is config-owned; use disable or edit config_yaml")
+	}
+	if !managed && !inConfig {
+		return management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	delete(ov.Instances, id)
+	persistErr := s.persistOverlay(ov)
+	s.removeAuthsForInstance(id) // files go first: models retract via watcher
+	s.reapplyFromOverlay()
+	if persistErr != nil {
+		return management.Err(500, "persist_failed", "removed but overlay persistence failed: "+persistErr.Error())
+	}
+	return nil
+}
+
+// SetInstanceDisabled implements management.Backend.
+func (s *Service) SetInstanceDisabled(id string, disabled bool) (map[string]any, error) {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	if s.current().Config.Instances[id] == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	ov := s.loadOverlay()
+	entry := ov.Instances[id]
+	if entry == nil {
+		entry = &overlayEntry{}
+		ov.Instances[id] = entry
+	}
+	entry.Disabled = disabled
+	if entry.Spec != nil {
+		entry.Spec.Disabled = disabled
+	}
+	if !disabled && entry.Spec == nil {
+		// A bare enable tombstone carries no information — drop it.
+		delete(ov.Instances, id)
+	}
+	persistErr := s.persistOverlay(ov)
+	s.reapplyFromOverlay()
+	if !disabled {
+		s.enableInstanceFiles(id) // clear disabled flags (apply already ran)
+	}
+	view := s.instanceViewWith(s.current(), ov.Instances, id)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "instance applied but not visible")
+	}
+	if persistErr != nil {
+		view["persisted"] = false
+		view["persist_error"] = persistErr.Error()
+	}
+	return view, nil
+}
+
+// RefreshInstance implements management.Backend.
+func (s *Service) RefreshInstance(ctx context.Context, id string) error {
+	inst := s.current().Config.Instances[id]
+	if inst == nil {
+		return management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	if inst.Disabled {
+		return management.Err(409, "instance_disabled", "instance "+id+" is disabled")
+	}
+	if dyn, ok := s.catalog.(interface {
+		Refresh(ctx context.Context, instID string)
+	}); ok {
+		dyn.Refresh(ctx, id)
+		return nil
+	}
+	return management.Err(501, "not_supported", "catalog source does not support refresh")
+}
+
+// InstanceModels implements management.Backend.
+func (s *Service) InstanceModels(id string) (map[string]any, error) {
+	snap := s.current()
+	inst := snap.Config.Instances[id]
+	if inst == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	published := s.catalog.Models(inst)
+	models := make([]string, 0, len(published))
+	for _, m := range published {
+		models = append(models, inst.ID+"/"+m)
+	}
+	sort.Strings(models)
+	out := map[string]any{
+		"id":       inst.ID,
+		"models":   models,
+		"disabled": inst.Disabled,
+		"include":  inst.Models,
+		"exclude":  inst.Exclude,
+	}
+	if dyn, ok := s.catalog.(interface {
+		Status(instID string) catalog.Status
+	}); ok {
+		out["catalog"] = dyn.Status(inst.ID)
+	}
+	return out, nil
+}
+
+// instanceSpecOf converts an Instance back to its declarative spec (for
+// overlay persistence and patch seeding).
+func instanceSpecOf(inst *config.Instance) *config.Spec {
+	return &config.Spec{
+		ID:                   inst.ID,
+		Adapter:              inst.Adapter,
+		BaseURL:              inst.BaseURL,
+		Keys:                 append([]string{}, inst.Keys...),
+		Models:               append([]string{}, inst.Models...),
+		Exclude:              append([]string{}, inst.Exclude...),
+		RefreshInterval:      inst.RefreshInterval.String(),
+		AllowPrivateUpstream: inst.AllowPrivateUpstream,
+		Disabled:             inst.Disabled,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// views
+// ---------------------------------------------------------------------------
+
+// instanceViews renders the redacted per-instance list shared by /status
+// and /instances.
+func (s *Service) instanceViews(snap *snapshot, ov map[string]*overlayEntry) []map[string]any {
 	ids := make([]string, 0, len(snap.Config.Instances))
 	for id := range snap.Config.Instances {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	out := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
-		inst := snap.Config.Instances[id]
-		keys := make([]map[string]any, 0, len(inst.Keys))
-		for i, k := range inst.Keys {
-			keys = append(keys, map[string]any{
-				"index":     i,
-				"label":     auth.MaskKey(k),
-				"auth_file": auth.FileName(inst.ID, k),
-			})
+		out = append(out, s.instanceViewWith(snap, ov, id))
+	}
+	return out
+}
+
+// instanceViewWith renders one instance; the view NEVER contains raw keys.
+func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, id string) map[string]any {
+	inst := snap.Config.Instances[id]
+	if inst == nil {
+		return nil
+	}
+	keys := make([]map[string]any, 0, len(inst.Keys))
+	for i, k := range inst.Keys {
+		keys = append(keys, map[string]any{
+			"index":     i,
+			"label":     auth.MaskKey(k),
+			"auth_file": auth.FileName(inst.ID, k),
+		})
+	}
+	entry := map[string]any{
+		"id":       inst.ID,
+		"adapter":  inst.Adapter,
+		"base_url": inst.BaseURL,
+		"disabled": inst.Disabled,
+		"keys":     keys,
+		"models":   s.publishedIDs(inst),
+	}
+	if inst.AllowPrivateUpstream {
+		entry["allow_private_upstream"] = true
+	}
+	if ov != nil {
+		if e, managed := ov[id]; managed && e != nil && e.Spec != nil {
+			entry["managed"] = true
 		}
-		// Published set = the source's model list (dynamic discovery or
-		// static config); config models is the include-list/fallback.
-		published := s.catalog.Models(inst)
-		models := make([]string, 0, len(published))
-		for _, m := range published {
-			models = append(models, inst.ID+"/"+m)
-		}
-		entry := map[string]any{
-			"id":       inst.ID,
-			"adapter":  inst.Adapter,
-			"base_url": inst.BaseURL,
-			"keys":     keys,
-			"models":   models,
-		}
-		if len(inst.Models) > 0 {
-			entry["include_models"] = inst.Models
-		}
-		if len(inst.Exclude) > 0 {
-			entry["exclude_models"] = inst.Exclude
-		}
+	}
+	if len(inst.Models) > 0 {
+		entry["include_models"] = inst.Models
+	}
+	if len(inst.Exclude) > 0 {
+		entry["exclude_models"] = inst.Exclude
+	}
+	if !inst.Disabled {
 		if dyn, ok := s.catalog.(interface {
 			Status(instID string) catalog.Status
 		}); ok {
@@ -85,16 +521,36 @@ func (s *Service) statusPayload() map[string]any {
 				entry["quota"] = masked
 			}
 		}
-		instances = append(instances, entry)
 	}
+	return entry
+}
+
+// publishedIDs renders the public model IDs an instance publishes (empty
+// for disabled instances — they publish nothing).
+func (s *Service) publishedIDs(inst *config.Instance) []string {
+	if inst.Disabled {
+		return []string{}
+	}
+	published := s.catalog.Models(inst)
+	out := make([]string, 0, len(published))
+	for _, m := range published {
+		out = append(out, inst.ID+"/"+m)
+	}
+	return out
+}
+
+// statusPayload renders the /status body. Keys are always masked.
+func (s *Service) statusPayload() map[string]any {
+	snap := s.current()
 	out := map[string]any{
 		"plugin":        auth.ProviderID,
 		"version":       s.version,
 		"enabled":       snap.Config.Enabled,
 		"priority":      snap.Config.Priority,
 		"configured_at": snap.ConfiguredAt,
-		"instances":     instances,
+		"instances":     s.instanceViews(snap, s.loadOverlayList()),
 		"issues":        snap.Issues,
+		"adapters":      providers.Adapters(),
 	}
 	if snap.ConfigError != "" {
 		out["config_error"] = snap.ConfigError

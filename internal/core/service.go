@@ -21,6 +21,10 @@ import (
 // register/reconfigure; in-flight requests keep reading their snapshot.
 type snapshot struct {
 	Config config.Config
+	// ConfigYAML is the last successfully parsed base document. Overlay
+	// mutations (management routes) re-apply on top of it; a rejected
+	// document leaves the previous value in place.
+	ConfigYAML []byte
 	// StartedAt records when the service was constructed (process/image load).
 	StartedAt time.Time
 	// ConfiguredAt is when the last successful Configure happened.
@@ -77,6 +81,20 @@ type Service struct {
 	skipMint bool
 	noPush   bool
 
+	// authDirMemo caches the auth-dir location once observed (from
+	// host.auth.save paths or host.auth.list entries) — the overlay file
+	// lives beside it.
+	authDirMemo atomic.Value // string
+
+	// mgmtMu serializes management-driven mutations (overlay edits +
+	// applyEffective) against each other and Configure.
+	mgmtMu sync.Mutex
+	// ov is the in-memory copy of the overlay last loaded/persisted; it is
+	// a fallback when the overlay file disappears mid-run.
+	ov overlay
+	// ovLoaded reports whether ov was read from disk at least once.
+	ovLoaded bool
+
 	// catalogRev stamps the harmless `catalog_rev` field written into
 	// re-saved auth files so the watcher observes a content change.
 	catalogRev atomic.Uint64
@@ -122,11 +140,28 @@ func (s *Service) discoverAuthDir() (string, error) {
 	return "", nil
 }
 
+// authDir returns the discovered auth directory, trying the memo, then
+// host.auth.list. "" means undiscoverable (no auth files yet).
+func (s *Service) authDir() string {
+	if v, ok := s.authDirMemo.Load().(string); ok && v != "" {
+		return v
+	}
+	if dir, err := s.discoverAuthDir(); err == nil && dir != "" {
+		s.authDirMemo.Store(dir)
+		return dir
+	}
+	return ""
+}
+
 // Configure parses config_yaml and swaps the snapshot. When strict is true
 // (plugin.reconfigure), invalid config is rejected and the previous
 // snapshot is retained. When false (plugin.register) invalid input is
 // recorded in the snapshot (ConfigError) but not returned, so the plugin
 // stays registered and can recover on the next reconfigure.
+//
+// The management overlay (provider-hub.overlay in auth-dir) is re-applied
+// on top of the fresh base document, so UI-managed instances and disabled
+// flags survive host reconfigures and restarts.
 func (s *Service) Configure(configYAML []byte, strict bool) error {
 	cfg, issues, err := config.Parse(configYAML)
 	if err != nil {
@@ -137,6 +172,7 @@ func (s *Service) Configure(configYAML []byte, strict bool) error {
 		emptyCfg := config.Config{Instances: map[string]*config.Instance{}}
 		next := &snapshot{
 			Config:       emptyCfg,
+			ConfigYAML:   old.ConfigYAML,
 			StartedAt:    s.started,
 			ConfiguredAt: old.ConfiguredAt,
 			Issues:       issues,
@@ -148,25 +184,60 @@ func (s *Service) Configure(configYAML []byte, strict bool) error {
 		return nil
 	}
 
-	s.mu.Lock()
-	s.snap.Store(&snapshot{
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	var overlayIssues []config.Issue
+	cfg, overlayIssues = s.mergeOverlay(cfg)
+	issues = append(issues, overlayIssues...)
+	s.applyEffective(cfg, configYAML, issues)
+	return nil
+}
+
+// applyEffective swaps the snapshot to cfg, syncs discovery loops and
+// reconciles auth files. baseYAML is the pre-overlay document kept for
+// later overlay mutations; nil keeps the snapshot's previous value.
+// Caller must hold s.mgmtMu.
+func (s *Service) applyEffective(cfg config.Config, baseYAML []byte, issues []Issue) {
+	snap := &snapshot{
 		Config:       cfg,
+		ConfigYAML:   baseYAML,
 		StartedAt:    s.started,
 		ConfiguredAt: time.Now().UTC(),
 		Issues:       issues,
-	})
+	}
+	if baseYAML == nil {
+		snap.ConfigYAML = s.snap.Load().ConfigYAML
+	}
+	s.mu.Lock()
+	s.snap.Store(snap)
 	s.mu.Unlock()
 
-	// Start/restart/cancel discovery loops before minting so a fresh
-	// snapshot is already warming while credentials register; the diff
-	// push re-runs model.for_auth once discovery lands.
-	s.catalog.Sync(cfg)
+	// Discovery loops skip disabled instances: their credentials are
+	// retracted so discovery results would publish nothing.
+	s.catalog.Sync(activeConfig(cfg))
+	s.syncDisabledFiles(cfg)
 
 	s.logf("info", "provider-hub: configured %d instance(s): %s", len(cfg.Instances), instanceIDs(cfg))
 	if !s.skipMint {
 		s.reconcileAuths(cfg)
 	}
-	return nil
+}
+
+// activeConfig drops disabled instances: they keep no discovery loop and
+// publish no models (their auth files are rejected/disabled on the host).
+func activeConfig(cfg config.Config) config.Config {
+	out := config.Config{
+		Enabled:   cfg.Enabled,
+		Priority:  cfg.Priority,
+		Instances: map[string]*config.Instance{},
+	}
+	for id, inst := range cfg.Instances {
+		if inst == nil || inst.Disabled {
+			continue
+		}
+		out.Instances[id] = inst
+	}
+	return out
 }
 
 func instanceIDs(cfg config.Config) string {
@@ -182,9 +253,15 @@ func (s *Service) current() *snapshot {
 	return s.snap.Load()
 }
 
-// Instance implements executor.Deps.
+// Instance implements executor.Deps. Disabled instances report as
+// unknown: their credentials must not execute (the host retracts them via
+// the disabled auth-file flag; this is the defense-in-depth gate).
 func (s *Service) Instance(id string) *config.Instance {
-	return s.current().Config.Instances[id]
+	inst := s.current().Config.Instances[id]
+	if inst == nil || inst.Disabled {
+		return nil
+	}
+	return inst
 }
 
 // ConfigError implements executor.Deps.
@@ -199,7 +276,7 @@ func (s *Service) ConfigError() string {
 func (s *Service) Classify(instance, key, sig string) auth.Trust {
 	snap := s.current()
 	inst := snap.Config.Instances[instance]
-	if inst == nil {
+	if inst == nil || inst.Disabled {
 		return auth.TrustUnknownInstance
 	}
 	if sig != "" {

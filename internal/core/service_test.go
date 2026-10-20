@@ -95,11 +95,13 @@ instances:
   ollama-cloud:
     adapter: openai-chat
     base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
     keys: ["oc-key-1", "oc-key-2"]
     models: ["m1", "m2"]
   provider-b:
     adapter: openai-chat
     base-url: "http://127.0.0.1:9902"
+    allow-private-upstream: true
     keys: ["pb-key-1"]
     models: ["m1"]
 `
