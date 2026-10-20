@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
@@ -105,7 +106,9 @@ instances:
 
 func newService(t *testing.T, host Host, up upstream.Upstream, skipMint bool) *Service {
 	t.Helper()
-	s := New(host, "test", Options{Upstream: up, SkipMint: skipMint})
+	// Static catalog: these tests exercise config/auth/executor wiring, not
+	// discovery; dynamic-catalog tests build their own service.
+	s := New(host, "test", Options{Upstream: up, SkipMint: skipMint, Catalog: catalog.Static{}})
 	return s
 }
 

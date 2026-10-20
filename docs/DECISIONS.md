@@ -56,7 +56,11 @@ Requirement #1 ("chỉ cần cài một file `.so`") + #3/#11 (runtime add provi
 | D8 | Management: `resources[]` public (HTML), `routes[]` authed (API) | CPAMC iframe tự mount; `Menu` rỗng giữ GET authenticated | RESEARCH-MGMT-UI |
 | D9 | `schema_version: 6` | Raw JSON management response | `pluginabi/types.go` |
 | D10 | `recover` mọi RPC + pump goroutine | Panic = fuse toàn plugin | `adapters_usage_translation.go` pattern |
-| D11 | POC dùng `net/http` trực tiếp → **v0.1.0 chuyển `host.http.*`** | Transport policy host (proxy, WireProfile, logging) | debt POC |
+| D11 | POC dùng `net/http` trực tiếp → **v0.1.0 chuyển `host.http.*`** | Transport policy host (proxy, WireProfile, logging) | Task 1 ✓ |
+| D12 | `Upstream` interface + `HostHTTP` default; `Direct` chỉ cho `cmd/hub-smoke` (env `PROVIDER_HUB_TRANSPORT=direct`) | Testability ngoài host; production luôn đi qua host callbacks | `internal/core/upstream/` |
+| D13 | Secret ring multi-line: dòng 1 = active sign, các dòng sau = legacy verify; `Rotate()` prepend + truncate 8; file `<auth-dir>/.provider-hub-secret` 0600 | Rotation/recovery cho HMAC binding mà không phá credential cũ | `internal/core/auth/secrets.go` |
+| D14 | `withOperation` wrapper: `host.http.operation_open` → `host.http.cancel` khi ctx done; degrade gracefully nếu host không trả operation_id | Cancellation propagation cho upstream qua host bridge | `upstream/host.go` |
+| D15 | Upstream 400 → `invalid_request` (non-retryable) | Hoàn thiện error taxonomy | `executor/errors.go` |
 
 ## Quyết định mở — cần giải quyết trong v0.1.0
 

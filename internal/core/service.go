@@ -44,11 +44,16 @@ type Options struct {
 	// Secrets overrides the signing-secret ring; nil constructs an
 	// ephemeral ring bound to auth-dir discovered via host.auth.list.
 	Secrets *auth.Secrets
-	// Catalog selects the per-instance model source; nil = static config.
+	// Catalog selects the per-instance model source; nil = dynamic
+	// discovery (catalog.Dynamic over Options.Upstream, with credential
+	// re-save pushes on diff). Tests inject catalog.Static{}.
 	Catalog catalog.Source
 	// SkipMint disables the reconcile pass (no host.auth.list/save calls);
 	// used by tests that only exercise request paths.
 	SkipMint bool
+	// SkipCatalogPush disables the auth re-save that pushes catalog
+	// diffs to the host (tests with fake hosts may enable it).
+	SkipCatalogPush bool
 }
 
 // Service is the plugin singleton driven from the ABI dispatcher.
@@ -70,24 +75,32 @@ type Service struct {
 	mu       sync.Mutex // serializes Configure + snapshot mint bookkeeping
 	started  time.Time
 	skipMint bool
+	noPush   bool
+
+	// catalogRev stamps the harmless `catalog_rev` field written into
+	// re-saved auth files so the watcher observes a content change.
+	catalogRev atomic.Uint64
 }
 
 // New constructs the service singleton.
 func New(host Host, version string, opts Options) *Service {
-	if opts.Catalog == nil {
-		opts.Catalog = catalog.Static{}
-	}
 	s := &Service{
 		host:     host,
 		version:  version,
 		catalog:  opts.Catalog,
 		started:  time.Now().UTC(),
 		skipMint: opts.SkipMint,
+		noPush:   opts.SkipCatalogPush,
 	}
 	if opts.Secrets != nil {
 		s.sec = opts.Secrets
 	} else {
 		s.sec = auth.NewSecrets(s.discoverAuthDir)
+	}
+	if s.catalog == nil {
+		// The dynamic catalog needs the on-change hook bound to the
+		// service, so it is built after s exists.
+		s.catalog = catalog.NewDynamic(opts.Upstream, s.pushCatalogModels, s.logf)
 	}
 	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream}
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
@@ -121,14 +134,16 @@ func (s *Service) Configure(configYAML []byte, strict bool) error {
 			return Statusf(400, "invalid_config", "provider-hub: %v", err)
 		}
 		old := s.snap.Load()
+		emptyCfg := config.Config{Instances: map[string]*config.Instance{}}
 		next := &snapshot{
-			Config:       config.Config{Instances: map[string]*config.Instance{}},
+			Config:       emptyCfg,
 			StartedAt:    s.started,
 			ConfiguredAt: old.ConfiguredAt,
 			Issues:       issues,
 			ConfigError:  err.Error(),
 		}
 		s.snap.Store(next)
+		s.catalog.Sync(emptyCfg) // retract discovery loops for the wiped config
 		s.logf("warn", "provider-hub: ignoring invalid config: %v", err)
 		return nil
 	}
@@ -141,6 +156,11 @@ func (s *Service) Configure(configYAML []byte, strict bool) error {
 		Issues:       issues,
 	})
 	s.mu.Unlock()
+
+	// Start/restart/cancel discovery loops before minting so a fresh
+	// snapshot is already warming while credentials register; the diff
+	// push re-runs model.for_auth once discovery lands.
+	s.catalog.Sync(cfg)
 
 	s.logf("info", "provider-hub: configured %d instance(s): %s", len(cfg.Instances), instanceIDs(cfg))
 	if !s.skipMint {
@@ -210,9 +230,11 @@ func (s *Service) logf(level, format string, args ...any) {
 	s.host.Log(level, fmt.Sprintf(format, args...))
 }
 
-// Stop releases background work. There is no discovery loop yet (Task 2),
-// so this is a marker for symmetry with the host lifecycle.
-func (s *Service) Stop(_ time.Duration) {}
+// Stop releases background work: every per-instance discovery loop is
+// cancelled and briefly awaited.
+func (s *Service) Stop(_ time.Duration) {
+	s.catalog.Stop()
+}
 
 // ExecRequest aliases executor.ExecRequest for the dispatcher.
 type ExecRequest = executor.ExecRequest

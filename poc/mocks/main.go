@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,13 +45,34 @@ type debugEntry struct {
 }
 
 type server struct {
-	name    string
-	keys    map[string]string // raw key -> masked label
-	models  map[string]bool   // allowed models
+	name   string
+	keys   map[string]string // raw key -> masked label
+	models map[string]bool   // allowed models (chat accepts these)
+	// hidden lists models that are servable but NOT advertised by
+	// /v1/models and /api/tags — used to give runtime-dropped credentials
+	// a model the catalog does not publish (POC T7).
+	hidden map[string]bool
+	// caps holds per-model capability lists for /api/tags (defaults to
+	// ["completion","tools"]); set via /__debug/add_model.
+	caps    map[string][]string
 	mu      sync.Mutex
 	fired   map[string]bool // key -> 429 already consumed
 	reqs    []debugEntry
 	started time.Time
+}
+
+// listed returns the advertised model names (sorted for determinism).
+func (s *server) listed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.models))
+	for m := range s.models {
+		if !s.hidden[m] {
+			out = append(out, m)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // maskKey renders a credential as "<first 4 chars>***<last char>", e.g.
@@ -93,8 +115,9 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
-	data := make([]map[string]any, 0, len(s.models))
-	for m := range s.models {
+	listed := s.listed()
+	data := make([]map[string]any, 0, len(listed))
+	for _, m := range listed {
 		data = append(data, map[string]any{
 			"id":       m,
 			"object":   "model",
@@ -107,8 +130,14 @@ func (s *server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // handleTags serves the Ollama-flavoured model list (contract §5).
 func (s *server) handleTags(w http.ResponseWriter, r *http.Request) {
-	models := make([]map[string]any, 0, len(s.models))
-	for m := range s.models {
+	listed := s.listed()
+	s.mu.Lock()
+	models := make([]map[string]any, 0, len(listed))
+	for _, m := range listed {
+		caps := s.caps[m]
+		if caps == nil {
+			caps = []string{"completion", "tools"}
+		}
 		models = append(models, map[string]any{
 			"name":         m,
 			"model":        m,
@@ -116,10 +145,71 @@ func (s *server) handleTags(w http.ResponseWriter, r *http.Request) {
 			"size":         0,
 			"digest":       "abc",
 			"details":      map[string]any{},
-			"capabilities": []string{"completion", "tools"},
+			"capabilities": caps,
 		})
 	}
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
+// debugModelRequest is the /__debug/{add,remove}_model payload. add_model
+// accepts optional upstream capabilities (defaults to completion+tools so
+// discovery keeps the model chat-capable); hidden models are servable but
+// not advertised.
+type debugModelRequest struct {
+	Name         string   `json:"name"`
+	Capabilities []string `json:"capabilities"`
+	Hidden       bool     `json:"hidden"`
+}
+
+func (s *server) handleDebugAddModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req debugModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
+		return
+	}
+	s.mu.Lock()
+	s.models[name] = true
+	s.hidden[name] = req.Hidden
+	if len(req.Capabilities) > 0 {
+		s.caps[name] = req.Capabilities
+	} else {
+		delete(s.caps, name)
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"added": name, "hidden": req.Hidden})
+}
+
+func (s *server) handleDebugRemoveModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req debugModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
+		return
+	}
+	s.mu.Lock()
+	delete(s.models, name)
+	delete(s.hidden, name)
+	delete(s.caps, name)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"removed": name})
 }
 
 func (s *server) handleDebugRequests(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +418,7 @@ func main() {
 		port      = flag.Int("port", 9901, "listen port when -addr is empty")
 		keysCSV   = flag.String("keys", "oc-key-1", "comma-separated valid API keys")
 		modelsCSV = flag.String("models", "m1", "comma-separated model IDs")
+		hiddenCSV = flag.String("hidden-models", "", "comma-separated servable models NOT advertised by /v1/models + /api/tags")
 	)
 	flag.Parse()
 
@@ -340,6 +431,8 @@ func main() {
 		name:    *name,
 		keys:    map[string]string{},
 		models:  map[string]bool{},
+		hidden:  map[string]bool{},
+		caps:    map[string][]string{},
 		fired:   map[string]bool{},
 		started: time.Now(),
 	}
@@ -349,6 +442,10 @@ func main() {
 	for _, m := range splitCSV(*modelsCSV) {
 		s.models[m] = true
 	}
+	for _, m := range splitCSV(*hiddenCSV) {
+		s.models[m] = true
+		s.hidden[m] = true
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
@@ -357,6 +454,8 @@ func main() {
 	mux.HandleFunc("/api/tags", s.handleTags)
 	mux.HandleFunc("/__debug/requests", s.handleDebugRequests)
 	mux.HandleFunc("/__debug/reset", s.handleDebugReset)
+	mux.HandleFunc("/__debug/add_model", s.handleDebugAddModel)
+	mux.HandleFunc("/__debug/remove_model", s.handleDebugRemoveModel)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

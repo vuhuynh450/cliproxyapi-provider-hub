@@ -143,6 +143,7 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T7 runtime auth add" "plugin absent"
 	skip "T8 management routes" "plugin absent"
 	skip "T9 wrong-instance key" "plugin absent"
+	skip "T10 dynamic discovery" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -323,6 +324,88 @@ EOF
 EOF
 		sleep 2
 		reset_all_cooldowns  # T9's 401 leaves a 30m cooldown on the pb auth
+	fi
+
+	# ---------- T10 dynamic discovery (Task 2) ---------------------------------
+	# ollama-cloud publishes the discovered catalog (no config models list);
+	# refresh-interval=3s is clamped to the 30s minimum, so we poll with
+	# margin. The push channel is a credential re-save carrying catalog_rev.
+	# Skipped on plugins without dynamic discovery (POC plugin): detected
+	# via the catalog field in /status.
+	OC_FILE=$(grep -l '"instance"[[:space:]]*:[[:space:]]*"ollama-cloud"' "$AUTH_DIR"/*.json 2>/dev/null | head -1)
+	DISC_OK=0
+	STATUS_JSON=$(curl -sS --max-time 10 "$HOST/v0/management/plugins/provider-hub/status" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	echo "$STATUS_JSON" | jq -e '.. | objects | .catalog? // empty | has("discovered_count")' >/dev/null 2>&1 && DISC_OK=1
+
+	if [ "$DISC_OK" = 0 ]; then
+		skip "T10 dynamic discovery" "plugin has no discovery (catalog absent in /status)"
+	else
+		# T10a0: m4 is in the include-list but absent upstream — the first
+		# discovery must intersect it away (fallback may publish it until
+		# the first fetch lands).
+		GONE_PRE=0
+		for i in $(seq 1 80); do
+			MODELS_JSON=$(models_list)
+			if ! json_has_model "$MODELS_JSON" "ollama-cloud/m4"; then GONE_PRE=1; break; fi
+			sleep 1
+		done
+		if [ "$GONE_PRE" = 1 ]; then
+			ok "T10a0 include-list: undiscovered m4 filtered after first fetch"
+		else
+			bad "T10a0 include-list" "m4 visible while absent upstream (intersect/fallback broken)"
+		fi
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m4"}' >/dev/null 2>&1
+		M4OK=0; ELAPSED=0
+		for i in $(seq 1 100); do
+			sleep 1; ELAPSED=$i
+			MODELS_JSON=$(models_list)
+			if json_has_model "$MODELS_JSON" "ollama-cloud/m4"; then M4OK=1; break; fi
+		done
+		if [ "$M4OK" = 1 ]; then
+			ok "T10a discovery add: ollama-cloud/m4 appeared in ${ELAPSED}s"
+			if [ -n "$OC_FILE" ] && grep -q '"catalog_rev"' "$OC_FILE" 2>/dev/null; then
+				ok "T10a2 push evidence: $(basename "$OC_FILE") carries catalog_rev"
+			else
+				bad "T10a2 push evidence" "no catalog_rev in $OC_FILE — how did models update?"
+			fi
+		else
+			bad "T10a discovery add" "ollama-cloud/m4 absent after ${ELAPSED}s"
+		fi
+
+		B=$(chat "ollama-cloud/m4")
+		if echo "$B" | grep -q 'MARKER_OK'; then
+			ok "T10b discovered model callable (chat -> 200)"
+		else
+			bad "T10b discovered model call" "$(echo "$B" | head -c 160)"
+		fi
+
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m4"}' >/dev/null 2>&1
+		GONE=0; ELAPSED=0
+		for i in $(seq 1 100); do
+			sleep 1; ELAPSED=$i
+			MODELS_JSON=$(models_list)
+			if ! json_has_model "$MODELS_JSON" "ollama-cloud/m4"; then GONE=1; break; fi
+		done
+		if [ "$GONE" = 1 ]; then
+			ok "T10c discovery remove: ollama-cloud/m4 retracted in ${ELAPSED}s"
+		else
+			bad "T10c discovery remove" "ollama-cloud/m4 still listed after ${ELAPSED}s"
+		fi
+		# Behaviour probe: a call to the removed model must not succeed;
+		# record the actual status/body (404 model_not_found expected).
+		CODE=$(curl -sS -o /tmp/opencode/poc-t10c2.json -w '%{http_code}' --max-time 30 \
+			-X POST "$HOST/v1/chat/completions" \
+			-H "Authorization: Bearer $CLIENT_KEY" -H 'Content-Type: application/json' \
+			-d '{"model":"ollama-cloud/m4","messages":[{"role":"user","content":"hi"}]}' 2>/dev/null)
+		BC=$(cat /tmp/opencode/poc-t10c2.json 2>/dev/null)
+		if [ "$CODE" != "200" ]; then
+			ok "T10c2 removed model request rejected (http=$CODE: $(echo "$BC" | head -c 100))"
+		else
+			bad "T10c2 removed model call" "unexpected success: http=$CODE $(echo "$BC" | head -c 120)"
+		fi
 	fi
 fi
 

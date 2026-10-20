@@ -87,24 +87,24 @@ func TestParseDefaultAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if cfg.Instances["inst"].Adapter != AdapterOpenAIChat {
+	if cfg.Instances["inst"].Adapter != AdapterOpenAICompat {
 		t.Fatalf("adapter = %q", cfg.Instances["inst"].Adapter)
 	}
 }
 
 func TestParseInvalid(t *testing.T) {
 	cases := map[string]string{
-		"bad yaml":            "instances: [unclosed",
-		"explicit empty":      "instances: {}\n",
-		"bad instance id":     "instances:\n  'bad/id':\n    base-url: http://x\n    keys: [k]\n    models: [m]\n",
-		"unknown adapter":     "instances:\n  a:\n    adapter: grpc\n    base-url: http://x\n    keys: [k]\n    models: [m]\n",
-		"missing base-url":    "instances:\n  a:\n    keys: [k]\n    models: [m]\n",
-		"bad scheme":          "instances:\n  a:\n    base-url: 'ftp://x'\n    keys: [k]\n    models: [m]\n",
-		"creds in url":        "instances:\n  a:\n    base-url: 'http://u:p@x'\n    keys: [k]\n    models: [m]\n",
-		"query in url":        "instances:\n  a:\n    base-url: 'http://x?y=1'\n    keys: [k]\n    models: [m]\n",
-		"model with slash":    "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a/b']\n",
-		"model with space":    "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a b']\n",
-		"key with newline":    "instances:\n  a:\n    base-url: http://x\n    keys: [\"k\\nx\"]\n    models: [m]\n",
+		"bad yaml":         "instances: [unclosed",
+		"explicit empty":   "instances: {}\n",
+		"bad instance id":  "instances:\n  'bad/id':\n    base-url: http://x\n    keys: [k]\n    models: [m]\n",
+		"unknown adapter":  "instances:\n  a:\n    adapter: grpc\n    base-url: http://x\n    keys: [k]\n    models: [m]\n",
+		"missing base-url": "instances:\n  a:\n    keys: [k]\n    models: [m]\n",
+		"bad scheme":       "instances:\n  a:\n    base-url: 'ftp://x'\n    keys: [k]\n    models: [m]\n",
+		"creds in url":     "instances:\n  a:\n    base-url: 'http://u:p@x'\n    keys: [k]\n    models: [m]\n",
+		"query in url":     "instances:\n  a:\n    base-url: 'http://x?y=1'\n    keys: [k]\n    models: [m]\n",
+		"model with slash": "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a/b']\n",
+		"model with space": "instances:\n  a:\n    base-url: http://x\n    keys: [k]\n    models: ['a b']\n",
+		"key with newline": "instances:\n  a:\n    base-url: http://x\n    keys: [\"k\\nx\"]\n    models: [m]\n",
 	}
 	for name, doc := range cases {
 		if _, _, err := Parse([]byte(doc)); err == nil {
@@ -152,9 +152,9 @@ func TestParseDedupKeys(t *testing.T) {
 
 func TestNormalizeBaseURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"http://x/":       "http://x",
-		"x:8080/v1/":      "http://x:8080/v1",
-		"https://x/api/":  "https://x/api",
+		"http://x/":      "http://x",
+		"x:8080/v1/":     "http://x:8080/v1",
+		"https://x/api/": "https://x/api",
 	} {
 		got, err := NormalizeBaseURL(in)
 		if err != nil || got != want {

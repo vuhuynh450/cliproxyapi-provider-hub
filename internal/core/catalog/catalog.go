@@ -1,7 +1,8 @@
-// Package catalog publishes per-auth model lists. v0.1.0 serves the static
-// models declared per instance in config plus any models embedded in a
-// runtime-dropped credential file; dynamic upstream discovery (Task 2)
-// implements the same Source interface.
+// Package catalog publishes per-auth model lists. Two Sources exist:
+// Static (config-declared models only) and Dynamic (per-instance upstream
+// discovery via providers.Adapter with atomic snapshots, a bounded refresh
+// loop, last-known-good on errors and an on-change hook used to re-run
+// model.for_auth through a credential re-save).
 package catalog
 
 import (
@@ -25,18 +26,37 @@ type ModelInfo struct {
 	OwnedBy     string `json:"OwnedBy,omitempty"`
 	DisplayName string `json:"DisplayName,omitempty"`
 	Name        string `json:"Name,omitempty"`
+	// Capability surface mapped from discovery (tools/thinking/vision).
+	SupportedParameters      []string         `json:"SupportedParameters,omitempty"`
+	SupportedInputModalities []string         `json:"SupportedInputModalities,omitempty"`
+	Thinking                 *ThinkingSupport `json:"Thinking,omitempty"`
 }
 
-// Source resolves the upstream model list for one instance. Implementations
-// must be safe for concurrent use and return copies (never shared slices).
-// Task 2 adds a dynamic discovery Source behind this interface.
+// ThinkingSupport mirrors pluginapi.ThinkingSupport (subset).
+type ThinkingSupport struct {
+	Min            int      `json:"Min,omitempty"`
+	Max            int      `json:"Max,omitempty"`
+	ZeroAllowed    bool     `json:"ZeroAllowed,omitempty"`
+	DynamicAllowed bool     `json:"DynamicAllowed,omitempty"`
+	Levels         []string `json:"Levels,omitempty"`
+}
+
+// Source resolves the published upstream model names for one instance.
+// Implementations must be safe for concurrent use and return copies
+// (never shared slices).
 type Source interface {
 	// Models returns the upstream model names published for inst.
 	Models(inst *config.Instance) []string
+	// Sync starts/stops/restarts whatever the Source needs to track the
+	// given config (no-op for Static).
+	Sync(cfg config.Config)
+	// Stop releases background work (no-op for Static).
+	Stop()
 }
 
 // Static is the config-driven Source: models come straight from the
-// instance declaration.
+// instance declaration (used when discovery is unavailable, e.g. tests
+// that inject a custom Source).
 type Static struct{}
 
 // Models implements Source.
@@ -45,6 +65,12 @@ func (Static) Models(inst *config.Instance) []string {
 	copy(out, inst.Models)
 	return out
 }
+
+// Sync implements Source (no-op).
+func (Static) Sync(config.Config) {}
+
+// Stop implements Source (no-op).
+func (Static) Stop() {}
 
 // Info renders the public ModelInfo for one upstream model.
 func Info(inst *config.Instance, upstream string) ModelInfo {
@@ -57,11 +83,11 @@ func Info(inst *config.Instance, upstream string) ModelInfo {
 	}
 }
 
-// ForAuth implements `model.for_auth`: the auth's instance is resolved from
-// its attributes/metadata/storage (the same fields the executor sees), then
-// only that instance's models are published — this is what keeps
-// per-credential model scoping from laundering models across instances.
-// Runtime-added keys may widen the list via the credential's models field.
+// ForAuth implements `model.for_auth`: the auth's instance is resolved
+// upstream of this call; only that instance's models are published — this
+// is what keeps per-credential model scoping from laundering models
+// across instances. Runtime-added keys may widen the list via the
+// credential's models field (applied after the source list).
 func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byte) []ModelInfo {
 	inst := cfg.Instances[instanceID]
 	if inst == nil {
@@ -73,12 +99,28 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 	}
 	out := make([]ModelInfo, 0, len(models))
 	for _, m := range models {
-		out = append(out, Info(inst, m))
+		out = append(out, infoFor(src, inst, m))
 	}
 	return out
 }
 
-// All returns the full static catalog across instances (model.static is
+// infoFor renders ModelInfo; Sources that know model capabilities may
+// override via the Metadater interface (Dynamic does).
+type Metadater interface {
+	// ModelMeta returns the capability metadata discovered for (inst, upstream).
+	ModelMeta(instID, upstream string) ModelInfo
+}
+
+func infoFor(src Source, inst *config.Instance, upstream string) ModelInfo {
+	if meta, ok := src.(Metadater); ok {
+		if info := meta.ModelMeta(inst.ID, upstream); info.ID != "" {
+			return info
+		}
+	}
+	return Info(inst, upstream)
+}
+
+// All returns the full published catalog across instances (model.static is
 // skipped by the host under executor_model_scope=oauth, but kept for
 // debugging and manual probes).
 func All(src Source, cfg config.Config) []ModelInfo {
@@ -91,7 +133,7 @@ func All(src Source, cfg config.Config) []ModelInfo {
 	for _, id := range ids {
 		inst := cfg.Instances[id]
 		for _, m := range src.Models(inst) {
-			out = append(out, Info(inst, m))
+			out = append(out, infoFor(src, inst, m))
 		}
 	}
 	return out
@@ -112,4 +154,22 @@ func mergeStrings(base, extra []string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+// setEqual compares two string slices ignoring order.
+func setEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, v := range a {
+		seen[v]++
+	}
+	for _, v := range b {
+		if seen[v] == 0 {
+			return false
+		}
+		seen[v]--
+	}
+	return true
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"strconv"
+	"time"
 )
 
 // Instance is one configured upstream provider.
@@ -16,8 +18,20 @@ type Instance struct {
 	Adapter string
 	BaseURL string
 	Keys    []string
-	Models  []string
-	KeySet  map[string]struct{} // normalized keys, for status/dedup only
+	// Models is the include-list: when non-empty it intersects the
+	// discovered catalog (an empty discovery result then publishes
+	// nothing). When empty the full discovered catalog is published.
+	// It also serves as the bootstrap model list until the first
+	// discovery completes.
+	Models []string
+	// Exclude removes upstream model names from the published list after
+	// discovery (and after the config fallback). It does not affect the
+	// credential-embedded models[] widening of runtime-dropped files.
+	Exclude []string
+	// RefreshInterval is the model-discovery poll period (clamped to
+	// [RefreshIntervalMin, RefreshIntervalMax]).
+	RefreshInterval time.Duration
+	KeySet          map[string]struct{} // normalized keys, for status/dedup only
 }
 
 // Config is the validated plugin configuration.
@@ -42,19 +56,80 @@ type rawConfig struct {
 }
 
 type rawInstance struct {
-	Adapter      string   `yaml:"adapter"`
-	BaseURL      string   `yaml:"base-url"`
-	BaseURLSnake string   `yaml:"base_url"`
-	Keys         []string `yaml:"keys"`
-	Models       []string `yaml:"models"`
+	Adapter         string   `yaml:"adapter"`
+	BaseURL         string   `yaml:"base-url"`
+	BaseURLSnake    string   `yaml:"base_url"`
+	Keys            []string `yaml:"keys"`
+	Models          []string `yaml:"models"`
+	Exclude         []string `yaml:"exclude"`
+	RefreshInterval string   `yaml:"refresh-interval"`
+	RefreshSnake    string   `yaml:"refresh_interval"`
 }
 
 var knownTopLevelKeys = map[string]struct{}{
 	"enabled": {}, "priority": {}, "instances": {}, "store": {},
 }
 
-// AdapterOpenAIChat is the only upstream adapter implemented so far.
-const AdapterOpenAIChat = "openai-chat"
+// Adapter identifiers. AdapterOpenAICompat is the canonical generic
+// OpenAI-compatible adapter; AdapterOpenAIChat is the legacy name kept as
+// an alias so existing configs keep working.
+const (
+	AdapterOpenAICompat = "openai-compat"
+	AdapterOpenAIChat   = "openai-chat"
+	AdapterOllamaCloud  = "ollamacloud"
+)
+
+// Model-discovery poll bounds.
+const (
+	RefreshIntervalDefault = 5 * time.Minute
+	RefreshIntervalMin     = 30 * time.Second
+	RefreshIntervalMax     = time.Hour
+)
+
+// NormalizeAdapter maps a configured adapter name to its canonical form
+// and reports whether it is supported.
+func NormalizeAdapter(name string) (string, bool) {
+	switch name {
+	case "", AdapterOpenAIChat, AdapterOpenAICompat:
+		return AdapterOpenAICompat, true
+	case AdapterOllamaCloud:
+		return AdapterOllamaCloud, true
+	}
+	return "", false
+}
+
+// ClampRefreshInterval brings v into [RefreshIntervalMin, RefreshIntervalMax].
+// Non-positive input yields the default. The second return value reports
+// whether clamping actually changed the value.
+func ClampRefreshInterval(v time.Duration) (time.Duration, bool) {
+	if v <= 0 {
+		return RefreshIntervalDefault, false
+	}
+	switch {
+	case v < RefreshIntervalMin:
+		return RefreshIntervalMin, true
+	case v > RefreshIntervalMax:
+		return RefreshIntervalMax, true
+	}
+	return v, false
+}
+
+// ParseRefreshInterval decodes a refresh-interval value: a Go duration
+// ("30s", "5m") or a bare number of seconds. Empty input yields the
+// default.
+func ParseRefreshInterval(v string) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return RefreshIntervalDefault, nil
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d, nil
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		return time.Duration(secs) * time.Second, nil
+	}
+	return 0, fmt.Errorf("invalid duration %q (use e.g. \"30s\", \"5m\" or seconds)", v)
+}
 
 // Parse decodes and validates the config_yaml document. A nil/empty or
 // empty-mapping document yields an empty (but valid) config.
@@ -96,12 +171,9 @@ func Parse(data []byte) (Config, []Issue, error) {
 		if err := validateInstanceID(instID); err != nil {
 			return Config{}, nil, fmt.Errorf("instances.%s: invalid id: %v", id, err)
 		}
-		adapter := strings.TrimSpace(ri.Adapter)
-		if adapter == "" {
-			adapter = AdapterOpenAIChat
-		}
-		if adapter != AdapterOpenAIChat {
-			return Config{}, nil, fmt.Errorf("instances.%s.adapter: unsupported adapter %q (only %q is implemented)", instID, adapter, AdapterOpenAIChat)
+		adapter, ok := NormalizeAdapter(strings.TrimSpace(ri.Adapter))
+		if !ok {
+			return Config{}, nil, fmt.Errorf("instances.%s.adapter: unsupported adapter %q", instID, strings.TrimSpace(ri.Adapter))
 		}
 		base := ri.BaseURL
 		if base == "" {
@@ -111,11 +183,27 @@ func Parse(data []byte) (Config, []Issue, error) {
 		if err != nil {
 			return Config{}, nil, fmt.Errorf("instances.%s.base-url: %v", instID, err)
 		}
+		refresh := ri.RefreshInterval
+		if refresh == "" {
+			refresh = ri.RefreshSnake
+		}
+		interval, err := ParseRefreshInterval(refresh)
+		if err != nil {
+			return Config{}, nil, fmt.Errorf("instances.%s.refresh-interval: %v", instID, err)
+		}
+		if clamped, clampedOK := ClampRefreshInterval(interval); clampedOK {
+			issues = append(issues, Issue{
+				Field:   "instances." + instID + ".refresh-interval",
+				Message: fmt.Sprintf("value %s outside [%s, %s]; clamped to %s", interval, RefreshIntervalMin, RefreshIntervalMax, clamped),
+			})
+			interval = clamped
+		}
 		inst := &Instance{
-			ID:      instID,
-			Adapter: adapter,
-			BaseURL: baseURL,
-			KeySet:  map[string]struct{}{},
+			ID:              instID,
+			Adapter:         adapter,
+			BaseURL:         baseURL,
+			KeySet:          map[string]struct{}{},
+			RefreshInterval: interval,
 		}
 		for _, k := range ri.Keys {
 			k = strings.TrimSpace(k)
@@ -138,11 +226,18 @@ func Parse(data []byte) (Config, []Issue, error) {
 			}
 			inst.Models = append(inst.Models, m)
 		}
+		for _, m := range ri.Exclude {
+			m = strings.TrimSpace(m)
+			if m == "" || strings.ContainsAny(m, "\r\n\t ") || strings.Contains(m, "/") {
+				return Config{}, nil, fmt.Errorf("instances.%s.exclude: invalid upstream model name %q", instID, m)
+			}
+			inst.Exclude = append(inst.Exclude, m)
+		}
 		if len(inst.Keys) == 0 {
 			issues = append(issues, Issue{Field: "instances." + instID + ".keys", Message: "no keys configured; instance cannot serve requests"})
 		}
 		if len(inst.Models) == 0 {
-			issues = append(issues, Issue{Field: "instances." + instID + ".models", Message: "no models configured; instance publishes nothing"})
+			issues = append(issues, Issue{Field: "instances." + instID + ".models", Message: "no models configured; instance publishes the adapter's discovered catalog"})
 		}
 		cfg.Instances[instID] = inst
 	}

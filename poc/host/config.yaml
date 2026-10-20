@@ -43,12 +43,24 @@ plugins:
       # passed to the plugin as config_yaml on plugin.register / reconfigure.
       instances:
         ollama-cloud:
+          # openai-chat keeps the POC plugin (poc/plugin) loadable; the
+          # production build maps it to openai-compat and discovers via
+          # the mock's /v1/models.
           adapter: openai-chat
           base-url: "http://127.0.0.1:9901"
           keys: ["oc-key-1", "oc-key-2"]
-          models: ["m1", "m2"]
+          # Include-list: models[] intersects the discovered catalog —
+          # m4 is pre-declared but only publishes once upstream discovery
+          # actually reports it (T10 adds/removes it at runtime). m3 is
+          # intentionally absent: it stays credential-file-only (T7).
+          models: ["m1", "m2", "m4"]
+          # 3s is below the 30s clamp minimum — the plugin clamps it to
+          # 30s; T10 polls with margin.
+          refresh-interval: 3s
         provider-b:
+          # openai-chat is the legacy alias of openai-compat.
           adapter: openai-chat
           base-url: "http://127.0.0.1:9902"
           keys: ["pb-key-1"]
+          # include-list: only models intersecting discovery are published.
           models: ["m1"]

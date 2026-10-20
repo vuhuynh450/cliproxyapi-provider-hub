@@ -11,7 +11,9 @@ Một `provider-hub.so` duy nhất: capabilities `auth_provider` + `model_provid
 
 ## Task plan (thứ tự)
 
-### Task 1 — Promotion POC → core
+### Task 1 — Promotion POC → core ✅ DONE (commit 4f7d4b4, 2026-10-20)
+
+Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC incl. 1.5K test). `host.http.*` transport hoạt động trên host thật; secret ring multi-line + rotation; `go test -race` sạch; integration `-so` root build 22/22 cả files lẫn save mode.
 
 Đưa `poc/plugin` thành `cmd/provider-hub` + `internal/{abi,core/*}` ở root module `github.com/vuhuynh450/cliproxyapi-provider-hub`. Giữ nguyên ABI glue (đã verify host thật). Tách `internal/hub` → `core/{config,registry,auth,catalog,executor,streaming}`. Chuyển upstream call sang `host.http.*` callbacks (`host.http.do`, `host.http.do_stream`, `host.http.cancel`). Unit test cho config parse, classifyCredential, sig, error mapping, chunk formatting.
 

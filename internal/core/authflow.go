@@ -210,3 +210,88 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	s.snap.Store(&snap)
 	s.mu.Unlock()
 }
+
+// pushCatalogModels re-saves every accepted provider-hub auth file bound
+// to instanceID with a bumped `catalog_rev` field. This is the model-push
+// channel (verified against host v8.0.35):
+//
+//   - `model.register`/`model.static` are skipped under
+//     executor_model_scope:"oauth" — only `model.for_auth` exists.
+//   - Re-saving IDENTICAL content is dropped by the file watcher
+//     (authFileUnchanged hash-match, internal/watcher/events.go), so the
+//     write must differ — `catalog_rev` is ignored by our parser and the
+//     host's auth parser but changes the file hash.
+//   - Changed file -> Write event -> synthesize -> authEqual=false ->
+//     AuthUpdateActionModify -> completeModelRegistrationForAuth ->
+//     ModelsForAuth re-runs per auth -> the new published set lands in
+//     the registry/scheduler.
+//
+// Re-saving also preserves the credential's models[] widening (runtime
+// drops like the T7 flow keep their extra models). Files that fail the
+// structural parse or the binding check are skipped — except when the
+// instance no longer exists in config, where every structurally-parseable
+// file claiming it is re-saved so the host retracts its auths/models.
+func (s *Service) pushCatalogModels(instanceID string) {
+	if s.noPush || s.skipMint {
+		return
+	}
+	if s.host == nil {
+		return
+	}
+	entries, err := s.host.AuthList()
+	if err != nil {
+		s.logf("warn", "provider-hub: catalog push for %s: auth list: %v", instanceID, err)
+		return
+	}
+	snap := s.current()
+	inst := snap.Config.Instances[instanceID]
+	rev := s.catalogRev.Add(1)
+	// A file can be skipped transiently while reconcileAuths re-signs it
+	// (minted with an ephemeral secret, persisted secret adopted mid-mint).
+	// Sweep twice with a short delay so that window cannot drop the push.
+	s.pushSweep(entries, instanceID, inst, rev)
+	time.Sleep(150 * time.Millisecond)
+	entries, err = s.host.AuthList()
+	if err != nil {
+		return
+	}
+	s.pushSweep(entries, instanceID, inst, rev)
+}
+
+// pushSweep re-saves every accepted auth file claiming instanceID with the
+// given catalog_rev. Files that fail the structural parse or the binding
+// check are skipped — except when inst is nil (instance removed from
+// config): every parseable file claiming it is re-saved so the host
+// retracts its auths and their published models.
+func (s *Service) pushSweep(entries []auth.FileEntry, instanceID string, inst *config.Instance, rev uint64) {
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
+			continue
+		}
+		raw, err := readFile(e.Path)
+		if err != nil {
+			continue
+		}
+		doc, err := auth.ParseFile(raw)
+		if err != nil || doc == nil || doc.Instance != instanceID {
+			continue
+		}
+		if inst != nil {
+			if trust := s.Classify(doc.Instance, doc.UpstreamKey, doc.Sig); !trust.Accepted() {
+				continue
+			}
+		}
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		fields["catalog_rev"] = rev
+		out, err := json.Marshal(fields)
+		if err != nil {
+			continue
+		}
+		if _, err := s.host.AuthSave(e.Name, out); err != nil {
+			s.logf("warn", "provider-hub: catalog push %s -> %s: %v", instanceID, e.Name, err)
+		}
+	}
+}

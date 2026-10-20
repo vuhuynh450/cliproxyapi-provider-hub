@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
 
@@ -38,17 +39,32 @@ func (s *Service) statusPayload() map[string]any {
 				"auth_file": auth.FileName(inst.ID, k),
 			})
 		}
-		models := make([]string, 0, len(inst.Models))
-		for _, m := range inst.Models {
+		// Published set = the source's model list (dynamic discovery or
+		// static config); config models is the include-list/fallback.
+		published := s.catalog.Models(inst)
+		models := make([]string, 0, len(published))
+		for _, m := range published {
 			models = append(models, inst.ID+"/"+m)
 		}
-		instances = append(instances, map[string]any{
+		entry := map[string]any{
 			"id":       inst.ID,
 			"adapter":  inst.Adapter,
 			"base_url": inst.BaseURL,
 			"keys":     keys,
 			"models":   models,
-		})
+		}
+		if len(inst.Models) > 0 {
+			entry["include_models"] = inst.Models
+		}
+		if len(inst.Exclude) > 0 {
+			entry["exclude_models"] = inst.Exclude
+		}
+		if dyn, ok := s.catalog.(interface {
+			Status(instID string) catalog.Status
+		}); ok {
+			entry["catalog"] = dyn.Status(inst.ID)
+		}
+		instances = append(instances, entry)
 	}
 	out := map[string]any{
 		"plugin":        auth.ProviderID,

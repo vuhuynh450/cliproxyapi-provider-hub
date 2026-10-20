@@ -1,0 +1,428 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
+)
+
+// Snapshot is the immutable per-instance discovery state, swapped
+// atomically. A nil/zero FetchedAt means discovery has never completed —
+// readers must apply the bootstrap fallback (config models).
+type Snapshot struct {
+	// Models is the full discovered upstream model list (before
+	// include/exclude filtering).
+	Models []providers.Model
+	// FetchedAt is the last successful discovery time (zero = never).
+	FetchedAt time.Time
+	// Stale marks that the last refresh failed and Models may be
+	// last-known-good.
+	Stale bool
+	// Err records the last refresh error for status/log surfaces.
+	Err string
+}
+
+// instanceState is everything one refresh loop needs.
+type instanceState struct {
+	inst   atomic.Pointer[config.Instance]
+	snap   atomic.Pointer[Snapshot]
+	cancel context.CancelFunc
+	done   chan struct{}
+	// wake nudges this loop to re-read its interval early (reconfigure).
+	wake chan struct{}
+}
+
+// Status is the read-only per-instance catalog status surfaced via /status.
+type Status struct {
+	FetchedAt       time.Time `json:"fetched_at,omitempty"`
+	Stale           bool      `json:"stale"`
+	Err             string    `json:"error,omitempty"`
+	DiscoveredCount int       `json:"discovered_count"`
+	PublishedCount  int       `json:"published_count"`
+	RefreshInterval string    `json:"refresh_interval"`
+}
+
+// Dynamic is the discovery-backed Source. For each configured instance it
+// runs a bounded refresh loop (per-instance interval, clamped by config)
+// that polls the adapter's discovery endpoint through upstream.Upstream.
+// Snapshots are lock-free for readers: Models() returns the last
+// published set — config models until the first fetch completes, the
+// filtered discovery result afterwards.
+type Dynamic struct {
+	// Upstream is the transport for discovery calls (HostHTTP in
+	// production). A nil transport fails refreshes without blocking
+	// Models().
+	Upstream upstream.Upstream
+	// OnChange, when set, fires with the instance ID each time the
+	// PUBLISHED model set changes (after include/exclude filtering). It
+	// is called synchronously from refresh/Sync goroutines, so it must
+	// not block for long; the service uses it to re-save credentials so
+	// the host re-runs model.for_auth.
+	OnChange func(instanceID string)
+	// Logf receives diagnostic lines (discovery failures, clamps). May
+	// be nil.
+	Logf func(level, format string, args ...any)
+
+	mu    sync.Mutex
+	procs map[string]*instanceState
+}
+
+// NewDynamic constructs a dynamic Source. Sync must be called with the
+// active config before instances publish discovery results.
+func NewDynamic(up upstream.Upstream, onChange func(string), logf func(string, string, ...any)) *Dynamic {
+	return &Dynamic{
+		Upstream: up,
+		OnChange: onChange,
+		Logf:     logf,
+		procs:    map[string]*instanceState{},
+	}
+}
+
+func (d *Dynamic) logf(level, format string, args ...any) {
+	if d.Logf != nil {
+		d.Logf(level, format, args...)
+	}
+}
+
+// publishSet computes the upstream model list an instance publishes from
+// a snapshot: config fallback while discovery has never completed, else
+// the discovered list intersected with config models (include-list) and
+// minus config exclude.
+func publishSet(inst *config.Instance, snap *Snapshot) []string {
+	if snap == nil || snap.FetchedAt.IsZero() {
+		out := make([]string, len(inst.Models))
+		copy(out, inst.Models)
+		return out
+	}
+	var include map[string]struct{}
+	if len(inst.Models) > 0 {
+		include = make(map[string]struct{}, len(inst.Models))
+		for _, m := range inst.Models {
+			include[m] = struct{}{}
+		}
+	}
+	var exclude map[string]struct{}
+	if len(inst.Exclude) > 0 {
+		exclude = make(map[string]struct{}, len(inst.Exclude))
+		for _, m := range inst.Exclude {
+			exclude[m] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(snap.Models))
+	for _, m := range snap.Models {
+		if include != nil {
+			if _, ok := include[m.ID]; !ok {
+				continue
+			}
+		}
+		if exclude != nil {
+			if _, banned := exclude[m.ID]; banned {
+				continue
+			}
+		}
+		out = append(out, m.ID)
+	}
+	return out
+}
+
+// Models implements Source: it never blocks — the snapshot is read
+// atomically and the bootstrap fallback keeps the startup list non-empty
+// while the first discovery is still in flight.
+func (d *Dynamic) Models(inst *config.Instance) []string {
+	if d == nil || inst == nil {
+		return nil
+	}
+	d.mu.Lock()
+	st := d.procs[inst.ID]
+	d.mu.Unlock()
+	if st == nil {
+		out := make([]string, len(inst.Models))
+		copy(out, inst.Models)
+		return out
+	}
+	return publishSet(inst, st.snap.Load())
+}
+
+// ModelMeta implements Metadater: capability metadata for a discovered
+// model; returns zero ModelInfo for names not in the snapshot (config
+// fallback and extra credential models fall back to the plain Info).
+func (d *Dynamic) ModelMeta(instID, upstream string) ModelInfo {
+	if d == nil {
+		return ModelInfo{}
+	}
+	d.mu.Lock()
+	st := d.procs[instID]
+	d.mu.Unlock()
+	if st == nil {
+		return ModelInfo{}
+	}
+	snap := st.snap.Load()
+	if snap == nil {
+		return ModelInfo{}
+	}
+	for _, m := range snap.Models {
+		if m.ID != upstream {
+			continue
+		}
+		inst := st.inst.Load()
+		info := Info(inst, upstream)
+		if m.DisplayName != "" {
+			info.DisplayName = m.DisplayName
+		}
+		if m.Capabilities.Tools {
+			info.SupportedParameters = []string{"tools"}
+		}
+		if m.Capabilities.Vision {
+			info.SupportedInputModalities = []string{"text", "image"}
+		}
+		if m.Capabilities.Thinking {
+			info.Thinking = &ThinkingSupport{ZeroAllowed: true, DynamicAllowed: true}
+		}
+		return info
+	}
+	return ModelInfo{}
+}
+
+// Status returns a snapshot of the catalog status for /status.
+func (d *Dynamic) Status(instID string) Status {
+	d.mu.Lock()
+	st := d.procs[instID]
+	d.mu.Unlock()
+	if st == nil {
+		return Status{}
+	}
+	inst := st.inst.Load()
+	snap := st.snap.Load()
+	out := Status{}
+	if inst != nil {
+		out.RefreshInterval = inst.RefreshInterval.String()
+		out.PublishedCount = len(publishSet(inst, snap))
+	}
+	if snap != nil {
+		out.FetchedAt = snap.FetchedAt
+		out.Stale = snap.Stale
+		out.Err = snap.Err
+		out.DiscoveredCount = len(snap.Models)
+	}
+	return out
+}
+
+// Sync implements Source: starts loops for new instances, restarts loops
+// whose adapter/base-url changed, updates the instance pointer for
+// interval/model-list changes, and cancels loops for removed instances
+// (firing OnChange so their published lists are retracted).
+func (d *Dynamic) Sync(cfg config.Config) {
+	if d == nil {
+		return
+	}
+	var changed []string
+
+	d.mu.Lock()
+	// Removed instances: cancel the loop, drop the snapshot.
+	for id, st := range d.procs {
+		if _, ok := cfg.Instances[id]; ok {
+			continue
+		}
+		st.cancel()
+		delete(d.procs, id)
+		changed = append(changed, id)
+	}
+	for id, inst := range cfg.Instances {
+		st, ok := d.procs[id]
+		if !ok {
+			ctx, cancel := context.WithCancel(context.Background())
+			st = &instanceState{cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+			st.inst.Store(inst)
+			st.snap.Store(&Snapshot{})
+			d.procs[id] = st
+			go d.run(ctx, id, st)
+			continue
+		}
+		old := st.inst.Load()
+		if old.Adapter != inst.Adapter || old.BaseURL != inst.BaseURL {
+			// Discovery endpoint/family changed: restart the loop with a
+			// fresh snapshot so stale models of the old endpoint are not
+			// treated as last-known-good.
+			st.cancel()
+			ctx, cancel := context.WithCancel(context.Background())
+			st = &instanceState{cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+			st.inst.Store(inst)
+			st.snap.Store(&Snapshot{})
+			d.procs[id] = st
+			go d.run(ctx, id, st)
+			continue
+		}
+		if publishChanged(st, inst) {
+			changed = append(changed, id)
+		}
+		intervalChanged := old.RefreshInterval != inst.RefreshInterval
+		st.inst.Store(inst)
+		if intervalChanged {
+			// Nudge this loop so the new interval takes effect without
+			// waiting out the previous period.
+			select {
+			case st.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	d.mu.Unlock()
+
+	for _, id := range changed {
+		if d.OnChange != nil {
+			d.OnChange(id)
+		}
+	}
+}
+
+// publishChanged reports whether swapping the loop's instance pointer to
+// next changes the published set right now (models/exclude edits apply
+// instantly, without waiting for the next fetch).
+func publishChanged(st *instanceState, next *config.Instance) bool {
+	old := st.inst.Load()
+	if old == nil {
+		return true
+	}
+	return !setEqual(publishSet(old, st.snap.Load()), publishSet(next, st.snap.Load()))
+}
+
+// Refresh forces an immediate discovery pass for one instance; tests and
+// future management routes use it instead of waiting for the ticker.
+func (d *Dynamic) Refresh(ctx context.Context, instID string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	st := d.procs[instID]
+	d.mu.Unlock()
+	if st == nil {
+		return
+	}
+	d.refreshOnce(ctx, instID, st)
+}
+
+// run is the per-instance refresh loop: an immediate fetch, then every
+// inst.RefreshInterval until ctx is cancelled or the loop is replaced.
+func (d *Dynamic) run(ctx context.Context, id string, st *instanceState) {
+	defer close(st.done)
+	d.refreshOnce(ctx, id, st)
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	reset := func() {
+		inst := st.inst.Load()
+		interval := config.RefreshIntervalDefault
+		if inst != nil && inst.RefreshInterval > 0 {
+			interval = inst.RefreshInterval
+		}
+		if timer == nil {
+			timer = time.NewTimer(interval)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(interval)
+		}
+		timerCh = timer.C
+	}
+	reset()
+	for {
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-st.wake:
+			reset()
+		case <-timerCh:
+			d.refreshOnce(ctx, id, st)
+			reset()
+		}
+	}
+}
+
+// refreshOnce runs one discovery call and swaps the snapshot. On success
+// the published set is recomputed; a diff fires OnChange (the service
+// turns that into credential re-saves so the host re-runs for_auth). On
+// failure the previous Models are kept with stale+err marked.
+func (d *Dynamic) refreshOnce(ctx context.Context, id string, st *instanceState) {
+	inst := st.inst.Load()
+	if inst == nil {
+		return
+	}
+	adapter := providers.Lookup(inst.Adapter)
+	if adapter == nil {
+		d.fail(id, st, fmt.Sprintf("no adapter registered for %q", inst.Adapter))
+		return
+	}
+	models, err := adapter.DiscoverModels(ctx, d.Upstream, inst)
+	if err != nil {
+		d.fail(id, st, err.Error())
+		return
+	}
+	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	oldSnap := st.snap.Load()
+	next := &Snapshot{Models: models, FetchedAt: time.Now().UTC()}
+	before := publishSet(inst, oldSnap)
+	after := publishSet(inst, next)
+	st.snap.Store(next)
+	if !setEqual(before, after) && d.OnChange != nil {
+		d.OnChange(id)
+	}
+	if oldSnap != nil && oldSnap.Err != "" {
+		d.logf("info", "provider-hub: catalog %s recovered (%d models)", id, len(models))
+	}
+}
+
+// fail marks the snapshot stale while preserving last-known-good models.
+func (d *Dynamic) fail(id string, st *instanceState, msg string) {
+	inst := st.inst.Load()
+	old := st.snap.Load()
+	next := &Snapshot{Stale: true, Err: msg}
+	if old != nil {
+		next.Models = old.Models
+		next.FetchedAt = old.FetchedAt
+	}
+	before := publishSet(inst, old)
+	after := publishSet(inst, next)
+	st.snap.Store(next)
+	if !setEqual(before, after) && d.OnChange != nil {
+		d.OnChange(id)
+	}
+	d.logf("warn", "provider-hub: model discovery for instance %s failed: %s", id, msg)
+}
+
+// Stop cancels every refresh loop and waits briefly for them to exit.
+func (d *Dynamic) Stop() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	procs := d.procs
+	d.procs = map[string]*instanceState{}
+	for _, st := range procs {
+		st.cancel()
+	}
+	d.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for _, st := range procs {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		select {
+		case <-st.done:
+		case <-time.After(remaining):
+		}
+	}
+}
