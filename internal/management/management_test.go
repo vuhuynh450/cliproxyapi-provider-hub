@@ -115,9 +115,31 @@ func TestHandleUI(t *testing.T) {
 	}
 }
 
-// TestUIAutoConnectDiscipline: the embedded UI auto-connects by reusing the
-// persisted CPAMC session (Option C, same-origin). The security invariants
-// that still MUST hold:
+// TestUIComposedAssets: uiHTML is composed at init from the embedded
+// assets — the <link>/<script src> marker lines in index.html must be
+// fully replaced by the inlined app.css/app.js, with nothing external
+// left behind.
+func TestUIComposedAssets(t *testing.T) {
+	for _, gone := range []string{cssMarker, jsMarker, `rel="stylesheet"`, `src="app.js"`} {
+		if strings.Contains(uiHTML, gone) {
+			t.Fatalf("uiHTML still contains unresolved marker %q", gone)
+		}
+	}
+	if !strings.Contains(uiHTML, "</style>") || !strings.Contains(uiHTML, "</script>") {
+		t.Fatal("uiHTML missing inlined <style>/<script> blocks")
+	}
+	if !strings.Contains(uiHTML, cssAsset) {
+		t.Fatal("uiHTML missing embedded app.css content")
+	}
+	if !strings.Contains(uiHTML, jsAsset) {
+		t.Fatal("uiHTML missing embedded app.js content")
+	}
+}
+
+// TestUIAutoConnectDiscipline: the composed UI auto-connects by reusing the
+// persisted CPAMC session (Option C, same-origin). Assertions run on the
+// COMPOSED uiHTML (embedded index.html + app.css + app.js), so they guard
+// the real served document. The security invariants that still MUST hold:
 //   - only the two named keys ("cli-proxy-auth", "isLoggedIn") are read —
 //     no storage enumeration (.length/.key(/for-in over localStorage);
 //   - the key stays scoped to this tab's sessionStorage;
@@ -137,6 +159,7 @@ func TestUIAutoConnectDiscipline(t *testing.T) {
 		"localStorage.key(",
 		"localStorage.setItem(", // UI must never write host storage
 		"location.search",       // no key via URL params
+		"eval(",
 	} {
 		if strings.Contains(uiHTML, banned) {
 			t.Fatalf("UI contains banned pattern %q", banned)

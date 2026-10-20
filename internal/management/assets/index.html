@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provider Hub</title>
+<script>
+// Theme resolution BEFORE css — prevents flash. Order:
+//   manual override (sessionStorage "provider-hub-theme") >
+//   parent <html data-theme> when framed same-origin >
+//   prefers-color-scheme (also when parent says "auto"/nothing).
+// A MutationObserver keeps us in live sync with the parent's data-theme
+// until the user picks an explicit override.
+(function () {
+  var manual = false, mq = null;
+  try {
+    var ov = sessionStorage.getItem("provider-hub-theme");
+    manual = (ov === "dark" || ov === "light");
+  } catch (e) {}
+  function parentTheme() {
+    try {
+      var el = window.parent && window.parent.document &&
+        window.parent.document.documentElement;
+      if (el && el.getAttribute) return el.getAttribute("data-theme");
+    } catch (e) {}
+    return null;
+  }
+  function applyTheme(v) {
+    document.documentElement.setAttribute("data-theme", v ? "dark" : "light");
+  }
+  function resolve() {
+    if (manual) return;
+    var v = parentTheme();
+    if (v === "dark") applyTheme(true);
+    else if (v === "light" || v === "white") applyTheme(false);
+    else applyTheme(mq && mq.matches);
+  }
+  try {
+    mq = window.matchMedia("(prefers-color-scheme: dark)");
+    var onCh = function () { resolve(); };
+    if (mq.addEventListener) mq.addEventListener("change", onCh);
+    else if (mq.addListener) mq.addListener(onCh);
+  } catch (e) {}
+  resolve();
+  try {
+    var pel = window.parent.document.documentElement;
+    if (pel && window.parent !== window && window.MutationObserver) {
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          if (muts[i].attributeName === "data-theme") { resolve(); break; }
+        }
+      }).observe(pel, { attributes: true });
+    }
+  } catch (e) {}
+})();
+</script>
+    <link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="common.skip"></a>
+<div id="live" class="sr" aria-live="polite"></div>
+<div id="toasts" aria-live="polite" aria-label="Notifications" data-i18n-aria="app.notifications"></div>
+
+<div class="shell">
+  <header class="top" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" id="brandMark" aria-hidden="true"></span>
+      <h1 class="brand-name">Provider Hub</h1>
+      <p class="brand-sub" data-i18n="app.subtitle"></p>
+    </div>
+    <div class="top-actions" id="topActions">
+      <button id="btnLang" class="btn ghost sm" type="button" aria-label="Language" title="Language"></button>
+      <button id="btnTheme" class="btn icon" type="button" aria-label="Theme" title="Theme"></button>
+      <span id="cpamcBadge" class="badge soft hidden" data-i18n="header.cpamcSession"></span>
+      <button id="btnDisconnect" class="btn ghost sm no-auth hidden" type="button" data-i18n="header.disconnect"></button>
+      <button id="btnRefresh" class="btn icon no-auth" type="button" aria-label="Refresh" data-i18n-aria="header.refresh" data-i18n-title="header.refresh" title=""></button>
+      <button id="btnAdd" class="btn primary no-auth" type="button" data-i18n="header.add"></button>
+    </div>
+  </header>
+
+  <main class="page" id="main">
+    <section id="screenBoot" class="screen hidden" aria-live="polite">
+      <div class="boot-card">
+        <span class="spinner lg" aria-hidden="true"></span>
+        <p id="connText" class="boot-text"></p>
+      </div>
+    </section>
+
+    <section id="screenKey" class="screen hidden">
+      <div class="key-card">
+        <span class="key-mark" id="keyMark" aria-hidden="true"></span>
+        <h2 class="key-title" data-i18n="auth.title"></h2>
+        <p class="key-help" data-i18n="auth.help"></p>
+        <p id="keyMsg" class="form-alert hidden" role="alert"></p>
+        <label class="lbl" for="keyInput" data-i18n="auth.label"></label>
+        <input id="keyInput" class="input" type="password" autocomplete="off" spellcheck="false">
+        <div class="key-actions">
+          <button id="keyConnect" class="btn primary" type="button" data-i18n="auth.connect"></button>
+          <button id="cpamcImport" class="btn ghost" type="button" data-i18n="auth.importCpamc"></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenApp" class="screen hidden">
+      <div id="bannerSlot"></div>
+      <div class="summary" id="summary"></div>
+      <div class="toolbar">
+        <label class="search" for="searchInput">
+          <span class="search-ic" id="searchIc" aria-hidden="true"></span>
+          <input id="searchInput" class="input search-input" type="search" autocomplete="off">
+        </label>
+        <div class="chips" id="statusChips" role="group"></div>
+      </div>
+      <div class="grid" id="grid" role="list"></div>
+      <div class="after-grid" id="afterGrid">
+        <button id="addGhost" class="btn ghost" type="button" data-i18n="app.addAnother"></button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="drawer" class="drawer" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div id="drawerPanel" class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <span id="drawerIcon" class="drawer-icon" aria-hidden="true"></span>
+        <div class="drawer-titles">
+          <h2 id="drawerTitle" class="drawer-title" data-i18n="detail.title"></h2>
+          <div id="drawerSub" class="drawer-sub"></div>
+        </div>
+      </div>
+      <button id="drawerClose" class="btn icon" type="button" data-i18n-aria="common.close" data-i18n-title="common.close"></button>
+    </div>
+    <div id="tablist" class="tablist" role="tablist"></div>
+    <div class="drawer-body">
+      <div id="panelOverview" class="panel" role="tabpanel"></div>
+      <div id="panelModels" class="panel hidden" role="tabpanel"></div>
+      <div id="panelKeys" class="panel hidden" role="tabpanel"></div>
+      <div id="panelQuota" class="panel hidden" role="tabpanel"></div>
+      <div id="panelSettings" class="panel hidden" role="tabpanel"></div>
+    </div>
+  </div>
+</div>
+
+<div id="addDrawer" class="drawer add-drawer" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div id="addPanel" class="drawer-panel add-panel" role="dialog" aria-modal="true" aria-labelledby="addTitle">
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <span id="addIcon" class="drawer-icon" aria-hidden="true"></span>
+        <div class="drawer-titles">
+          <h2 id="addTitle" class="drawer-title" data-i18n="add.title"></h2>
+        </div>
+      </div>
+      <button id="addClose" class="btn icon" type="button" data-i18n-aria="common.close" data-i18n-title="common.close"></button>
+    </div>
+    <div id="addAlert" class="form-alert hidden" role="alert"></div>
+    <div class="drawer-body" id="addBody">
+      <h3 class="sec-label" data-i18n="add.chooseType"></h3>
+      <div id="adCards" class="sel-cards"></div>
+      <div id="addFields">
+        <div class="field">
+          <label class="lbl" for="fId"><span data-i18n="add.providerId"></span> <span class="req" aria-hidden="true">*</span></label>
+          <input id="fId" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64">
+          <p id="fIdErr" class="err hidden" role="alert"></p>
+          <p class="hint" data-i18n="add.idHint"></p>
+        </div>
+        <p id="fHintAuto" class="hint callout hidden"></p>
+        <div class="field" id="fBaseWrap">
+          <label class="lbl" for="fBase"><span data-i18n="add.baseUrl"></span> <span class="req" aria-hidden="true">*</span></label>
+          <input id="fBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com">
+          <p id="fBaseErr" class="err hidden" role="alert"></p>
+        </div>
+        <div class="field">
+          <span class="lbl" id="keysLbl" data-i18n="add.apiKeys"></span>
+          <div id="keyRows" role="group" aria-labelledby="keysLbl"></div>
+          <button id="addKeyRow" class="btn link" type="button"></button>
+        </div>
+        <details id="advDetails" class="adv">
+          <summary class="adv-sum">
+            <span class="adv-chev" id="advChev" aria-hidden="true"></span>
+            <span data-i18n="add.advanced"></span>
+          </summary>
+          <div class="adv-body">
+            <div class="field">
+              <label class="lbl" for="fRefresh" data-i18n="add.refreshInterval"></label>
+              <input id="fRefresh" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="5m">
+            </div>
+            <div class="field">
+              <label class="lbl" for="fInclude" data-i18n="add.includeModels"></label>
+              <input id="fInclude" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="llama3.1, qwen3">
+              <p class="hint" data-i18n="add.includeHint"></p>
+            </div>
+            <div class="field">
+              <label class="lbl" for="fExclude" data-i18n="add.excludeModels"></label>
+              <input id="fExclude" class="input" type="text" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field" id="fCustomBaseWrap">
+              <label class="lbl" for="fCustomBase" data-i18n="add.customBase"></label>
+              <input id="fCustomBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false">
+              <p id="fCustomBaseErr" class="err hidden" role="alert"></p>
+            </div>
+            <div class="field">
+              <label class="check"><input id="fPrivate" type="checkbox"><span data-i18n="add.private"></span></label>
+              <p class="warn" data-i18n="add.privateWarn"></p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <button id="addCancel" class="btn ghost" type="button" data-i18n="add.cancel"></button>
+      <button id="addSubmit" class="btn primary" type="button" data-i18n="add.submit"></button>
+    </div>
+  </div>
+</div>
+
+<div id="modal" class="modal" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div id="modalPanel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div>
+</div>
+
+    <script src="app.js"></script>
+</body>
+</html>
