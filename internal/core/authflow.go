@@ -1,0 +1,212 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+)
+
+// ParseAuth handles `auth.parse`. It returns (nil, false, nil) when the
+// file is not a provider-hub credential, so the host can try other plugins
+// — and also when a provider-hub file fails credential binding (unsigned
+// key bound to another instance, or an invalid sig), so the file is never
+// registered. StorageJSON carries the raw file (upstream_key + sig
+// included) — the host echoes it into ExecutorRequest.StorageJSON via
+// pluginTokenStorage.RawJSON.
+func (s *Service) ParseAuth(provider, fileName string, raw []byte) (*auth.ParsedAuth, bool, error) {
+	if strings.TrimSpace(provider) != "" && provider != auth.ProviderID {
+		return nil, false, nil
+	}
+	doc, err := auth.ParseFile(raw)
+	if err != nil {
+		return nil, true, Statusf(400, "invalid_auth", "provider-hub auth file %s: %v", fileName, err)
+	}
+	if doc == nil {
+		return nil, false, nil
+	}
+	if trust := s.Classify(doc.Instance, doc.UpstreamKey, doc.Sig); !trust.Accepted() {
+		s.logf("warn", "provider-hub: rejected auth file %s (instance=%s, trust=%s)", fileName, doc.Instance, trust)
+		return nil, false, nil
+	}
+	label := strings.TrimSpace(doc.Name)
+	if label == "" {
+		label = doc.Instance + "/" + auth.MaskKey(doc.UpstreamKey)
+	}
+	return &auth.ParsedAuth{
+		Provider:    auth.ProviderID,
+		FileName:    fileName,
+		Label:       label,
+		Disabled:    doc.Disabled,
+		StorageJSON: raw,
+		Metadata: map[string]any{
+			"instance":  doc.Instance,
+			"key_label": auth.MaskKey(doc.UpstreamKey),
+		},
+		Attributes: map[string]string{
+			"instance":  doc.Instance,
+			"key_label": auth.MaskKey(doc.UpstreamKey),
+		},
+	}, true, nil
+}
+
+// mintedAuthDoc renders the credential document for a configured key,
+// signed with the CURRENT active secret.
+func (s *Service) mintedAuthDoc(inst *config.Instance, key string) json.RawMessage {
+	doc, err := json.Marshal(auth.Credential{
+		Type:        auth.ProviderID,
+		Kind:        auth.ProviderID,
+		Instance:    inst.ID,
+		UpstreamKey: key,
+		Name:        inst.ID + "/" + auth.MaskKey(key),
+		Sig:         s.sec.SignActive(inst.ID, key),
+	})
+	if err != nil {
+		return nil // unreachable: marshalling a flat struct cannot fail
+	}
+	return doc
+}
+
+// reconcileAuths keeps exactly one auth file per configured key:
+//   - files are discovered by CONTENT (not name): any provider-hub-*.json
+//     already carrying an accepted credential for a config key becomes the
+//     keeper for that key, and no new file is minted on top of it;
+//   - every other provider-hub-*.json carrying a configured key
+//     (duplicates, legacy minted names) or a foreign/rejected credential is
+//     removed;
+//   - keys with no keeper are minted via host.auth.save (signed, hashed
+//     name).
+//
+// Foreign files for keys NOT in config (runtime drops like T7's oc-key-3)
+// are left alone. All failures are recorded — reconcile never fails
+// registration.
+func (s *Service) reconcileAuths(cfg config.Config) {
+	var problems []string
+	s.sec.Ensure() // persisted ring -> sigs from a previous boot stay valid
+
+	// credFile is an on-disk provider-hub credential seen in auth-dir.
+	type credFile struct {
+		name, path, instance, key, sig string
+		trust                          auth.Trust
+	}
+	var files []credFile
+	if entries, err := s.host.AuthList(); err != nil {
+		problems = append(problems, fmt.Sprintf("auth list: %v", err))
+	} else {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
+				continue
+			}
+			raw, err := readFile(e.Path)
+			if err != nil {
+				continue
+			}
+			var doc auth.Credential
+			if json.Unmarshal(raw, &doc) != nil {
+				continue
+			}
+			kind := doc.Type
+			if kind == "" {
+				kind = doc.Kind
+			}
+			if kind != auth.ProviderID {
+				continue
+			}
+			files = append(files, credFile{
+				name: e.Name, path: e.Path,
+				instance: strings.TrimSpace(doc.Instance),
+				key:      strings.TrimSpace(doc.UpstreamKey),
+				sig:      strings.TrimSpace(doc.Sig),
+			})
+		}
+	}
+
+	// Classify first, then decide: anything not passing the binding check
+	// (bad sig, foreign-bound key, unknown instance) is removed outright —
+	// a stale file signed by a previous boot can never win over a valid one.
+	keeper := map[string]credFile{} // keeper[key] carries that configured key
+	var prune []credFile
+	for _, f := range files {
+		f.trust = s.Classify(f.instance, f.key, f.sig)
+		if !f.trust.Accepted() {
+			if f.trust == auth.TrustUnknownInstance {
+				continue // instance vanished from config — leave foreign files alone
+			}
+			prune = append(prune, f)
+			continue
+		}
+		inst := cfg.Instances[f.instance]
+		if inst == nil {
+			continue
+		}
+		if _, ok := inst.KeySet[f.key]; !ok {
+			continue // ad-hoc runtime key (T7 flow) — leave the file alone
+		}
+		if existing, ok := keeper[f.key]; ok {
+			if f.trust.Rank() > existing.trust.Rank() ||
+				f.trust.Rank() == existing.trust.Rank() && f.name < existing.name {
+				prune = append(prune, existing)
+				keeper[f.key] = f
+			} else {
+				prune = append(prune, f)
+			}
+			continue
+		}
+		keeper[f.key] = f
+	}
+
+	for _, f := range prune {
+		if err := removeFile(f.path); err != nil {
+			problems = append(problems, fmt.Sprintf("prune %s: %v", f.name, err))
+		}
+	}
+
+	ids := make([]string, 0, len(cfg.Instances))
+	for id := range cfg.Instances {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	type mintedRef struct{ inst, key, name string }
+	var minted []mintedRef
+	secretBefore := s.sec.Sentinel() // detects any secret change during minting
+	for _, id := range ids {
+		inst := cfg.Instances[id]
+		for _, key := range inst.Keys {
+			if _, covered := keeper[key]; covered {
+				continue
+			}
+			name := auth.FileName(inst.ID, key)
+			savedPath, err := s.host.AuthSave(name, s.mintedAuthDoc(inst, key))
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("save %s: %v", name, err))
+				continue
+			}
+			minted = append(minted, mintedRef{inst.ID, key, name})
+			s.sec.NoteAuthDir(savedPath) // first save reveals auth-dir
+		}
+	}
+	// If Ensure adopted a persisted secret mid-mint, files signed with the
+	// abandoned ephemeral secret are bad-sig — re-save them all once.
+	if s.sec.Sentinel() != secretBefore {
+		for _, m := range minted {
+			inst := cfg.Instances[m.inst]
+			if inst == nil {
+				continue
+			}
+			if _, err := s.host.AuthSave(m.name, s.mintedAuthDoc(inst, m.key)); err != nil {
+				problems = append(problems, fmt.Sprintf("re-sign %s: %v", m.name, err))
+			}
+		}
+	}
+
+	s.mu.Lock()
+	snap := *s.snap.Load()
+	snap.MintIssues = problems
+	snap.MintedAt = time.Now().UTC()
+	s.snap.Store(&snap)
+	s.mu.Unlock()
+}

@@ -2,8 +2,11 @@
 # start_host.sh — start the CLIProxyAPI host for the provider-hub POC.
 #
 # Usage:
-#   start_host.sh [-mode files|save] [-config <path>] [-plugin-so <path>]
+#   start_host.sh [-mode files|save] [-config <path>] [-so|-plugin-so <path>]
 #   start_host.sh stop
+#
+# -so / -plugin-so picks the .so to stage; default is the POC artifact at
+# poc/plugin/provider-hub.so (the production build passes the repo-root .so).
 #
 # Modes:
 #   files (default) — seed auth JSON files into runtime/auth before start;
@@ -33,7 +36,7 @@ while [ $# -gt 0 ]; do
 		-mode)      MODE="$2"; shift 2 ;;
 		-mode=*)    MODE="${1#*=}"; shift ;;
 		-config)    CONFIG_TPL="$2"; shift 2 ;;
-		-plugin-so) PLUGIN_SO="$2"; shift 2 ;;
+		-plugin-so|-so) PLUGIN_SO="$2"; shift 2 ;;
 		stop)       MODE="stop"; shift ;;
 		-h|--help)  usage 0 ;;
 		*) echo "unknown arg: $1" >&2; usage 1 ;;

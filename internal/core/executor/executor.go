@@ -1,0 +1,267 @@
+// Package executor proxies executor.execute / executor.execute_stream to
+// the configured upstream instance over an upstream.Upstream transport.
+// It resolves the credential's instance (from the auth fields the host
+// echoes back), strips the instance prefix from the public model ID, and
+// rewrites the JSON payload's model field to the upstream name.
+package executor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+)
+
+// requestPathMetadataKey is set by the host to the inbound API path so the
+// plugin can tell which client protocol a stream feeds.
+const RequestPathMetadataKey = "request_path"
+
+const (
+	chatCompletionsPath = "/v1/chat/completions"
+	// upstreamTimeout bounds non-streaming upstream calls; streams have no
+	// overall timeout (cancellation propagates via ctx / stream close).
+	upstreamTimeout   = 120 * time.Second
+	maxErrorBodyBytes = 4096
+)
+
+// StatusError maps to the RPC envelope error {code, message, http_status,
+// retryable}. It lives here (not in the service package) so executor errors
+// keep a concrete type the dispatcher can unwrap with errors.As — the
+// dispatcher unwraps any error exposing {Code, HTTPStatus, Retryable}
+// fields via the StatusError in this package.
+type StatusError struct {
+	Code       string
+	Message    string
+	HTTPStatus int
+	Retryable  bool
+}
+
+func (e *StatusError) Error() string { return e.Message }
+
+func statusf(status int, code, format string, args ...any) *StatusError {
+	return &StatusError{Code: code, Message: fmt.Sprintf(format, args...), HTTPStatus: status}
+}
+
+// ExecRequest is the decoded executor request (host ExecutorRequest fields).
+type ExecRequest struct {
+	AuthID          string
+	AuthProvider    string
+	Model           string
+	Stream          bool
+	OriginalRequest []byte
+	Payload         []byte
+	Metadata        map[string]any
+	StorageJSON     []byte
+	AuthMetadata    map[string]any
+	AuthAttributes  map[string]string
+	// HostCallbackID carries the host_callback_id from the inbound request;
+	// the upstream call is bound to it so host-side cancellation works.
+	HostCallbackID string
+}
+
+// ExecResponse is a non-streaming executor result.
+type ExecResponse struct {
+	Payload []byte
+	Headers http.Header
+}
+
+// Deps supplies the instance config and credential binding check the
+// executor needs from the service snapshot. Implemented by core.Service.
+type Deps interface {
+	// Instance returns the configured instance or nil.
+	Instance(id string) *config.Instance
+	// ConfigError is non-empty when the last applied config was rejected.
+	ConfigError() string
+	// Classify evaluates (instance, key, sig) against the current snapshot.
+	Classify(instance, key, sig string) auth.Trust
+}
+
+// Executor routes one request through one credential to one upstream.
+type Executor struct {
+	Deps     Deps
+	Upstream upstream.Upstream
+}
+
+// Prepared is a resolved execution context for one request.
+type Prepared struct {
+	Inst          *config.Instance
+	UpstreamKey   string
+	UpstreamModel string
+	Payload       []byte
+}
+
+// Prepare resolves the credential's instance, re-verifies the binding, and
+// rewrites the payload's model field to the upstream name.
+func (e *Executor) Prepare(req ExecRequest, stream bool) (Prepared, error) {
+	if cfgErr := e.Deps.ConfigError(); cfgErr != "" {
+		return Prepared{}, statusf(http.StatusServiceUnavailable, "upstream_unavailable", "provider-hub: config rejected: %s", cfgErr)
+	}
+
+	instanceID := ResolveInstanceID(req.AuthAttributes, req.AuthMetadata, req.StorageJSON)
+	if instanceID == "" {
+		return Prepared{}, statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s has no instance binding", req.AuthID)
+	}
+	inst := e.Deps.Instance(instanceID)
+	if inst == nil {
+		return Prepared{}, statusf(http.StatusNotFound, "unknown_instance", "provider-hub: credential %s references unknown instance %q", req.AuthID, instanceID)
+	}
+	key := ResolveUpstreamKey(req.AuthAttributes, req.AuthMetadata, req.StorageJSON)
+	if key == "" {
+		return Prepared{}, statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s carries no upstream_key", req.AuthID)
+	}
+	// Defense in depth (contract §7.9): re-verify the credential binding at
+	// execution time — a valid sig or a config-trusted key for THIS
+	// instance. A credential that slipped past auth.parse (e.g. unsigned,
+	// hand-edited) still cannot execute against the wrong upstream.
+	if trust := e.Deps.Classify(instanceID, key, auth.SigOf(req.StorageJSON)); !trust.Accepted() {
+		return Prepared{}, statusf(http.StatusForbidden, "invalid_credential",
+			"provider-hub: credential %s failed binding check (%s) for instance %q", req.AuthID, trust, instanceID)
+	}
+
+	// Defense in depth: the model prefix must match the credential's
+	// instance.
+	model := strings.TrimSpace(req.Model)
+	if slash := strings.IndexByte(model, '/'); slash >= 0 {
+		prefix := model[:slash]
+		if prefix != inst.ID {
+			if other := e.Deps.Instance(prefix); other != nil {
+				return Prepared{}, statusf(http.StatusBadRequest, "model_instance_mismatch",
+					"provider-hub: model %s belongs to instance %q but credential is bound to %q", model, prefix, inst.ID)
+			}
+		}
+		model = model[slash+1:]
+	}
+	if model == "" {
+		return Prepared{}, statusf(http.StatusBadRequest, "invalid_model", "provider-hub: empty upstream model in %q", req.Model)
+	}
+
+	payload := req.Payload
+	if len(bytes.TrimSpace(payload)) == 0 {
+		payload = req.OriginalRequest
+	}
+	body, err := RewriteModel(payload, model, stream)
+	if err != nil {
+		return Prepared{}, statusf(http.StatusBadRequest, "invalid_request", "provider-hub: cannot rewrite model field: %v", err)
+	}
+	return Prepared{Inst: inst, UpstreamKey: key, UpstreamModel: model, Payload: body}, nil
+}
+
+// RewriteModel sets payload["model"]=upstream and forces "stream" to the
+// requested mode. Non-JSON payloads are passed through untouched.
+func RewriteModel(payload []byte, upstreamModel string, stream bool) ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		return payload, nil
+	}
+	doc["model"] = upstreamModel
+	doc["stream"] = stream
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func rewriteModelFieldOnly(body []byte, publicModel string) ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return body, nil // non-JSON passthrough
+	}
+	if strings.TrimSpace(publicModel) != "" {
+		doc["model"] = publicModel
+	}
+	return json.Marshal(doc)
+}
+
+// upstreamRequest builds the transport-neutral upstream POST.
+func (p Prepared) upstreamRequest(callbackID string) upstream.Request {
+	return upstream.Request{
+		Method: http.MethodPost,
+		URL:    p.Inst.BaseURL + chatCompletionsPath,
+		Headers: map[string][]string{
+			"Content-Type":  {"application/json"},
+			"Authorization": {"Bearer " + p.UpstreamKey},
+		},
+		Body:           p.Payload,
+		HostCallbackID: callbackID,
+	}
+}
+
+// Execute proxies POST <base-url>/v1/chat/completions (non-streaming).
+func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, error) {
+	p, err := e.Prepare(req, false)
+	if err != nil {
+		return ExecResponse{}, err
+	}
+	callCtx := ctx
+	if callCtx == nil {
+		callCtx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(callCtx, upstreamTimeout)
+	defer cancel()
+	resp, err := e.Upstream.Do(callCtx, p.upstreamRequest(req.HostCallbackID))
+	if err != nil {
+		return ExecResponse{}, classifyTransportError(p, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return ExecResponse{}, upstreamStatusError(p, resp.StatusCode, resp.Body)
+	}
+	// Echo the public model ID back to the client (upstream bodies carry
+	// the bare upstream name).
+	body := resp.Body
+	if out, err := rewriteModelFieldOnly(body, req.Model); err == nil {
+		body = out
+	}
+	return ExecResponse{
+		Payload: body,
+		Headers: http.Header{"Content-Type": []string{"application/json"}},
+	}, nil
+}
+
+// NeedsSSEPrefix reports whether the client is NOT an OpenAI
+// chat/completions one (those get bare JSON frames; the host adds "data: "
+// itself). Other client protocols go through a translator that expects
+// framed SSE, so the prefix is kept.
+func NeedsSSEPrefix(req ExecRequest) bool {
+	if path, ok := req.Metadata[RequestPathMetadataKey].(string); ok && strings.TrimSpace(path) != "" {
+		path = strings.TrimRight(strings.TrimSpace(path), "/")
+		return !(strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, "/completions"))
+	}
+	return false
+}
+
+// ResolveInstanceID prefers Attributes (immutable, set by auth.parse),
+// then Metadata, then the credential storage document.
+func ResolveInstanceID(attributes map[string]string, metadata map[string]any, storageJSON []byte) string {
+	if v := strings.TrimSpace(attributes["instance"]); v != "" {
+		return v
+	}
+	if v, ok := metadata["instance"].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return auth.InstanceOf(storageJSON)
+}
+
+// ResolveUpstreamKey extracts the credential the same way: the storage
+// document first (it is the authoritative copy), then attributes/metadata.
+func ResolveUpstreamKey(attributes map[string]string, metadata map[string]any, storageJSON []byte) string {
+	if v := auth.KeyOf(storageJSON); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(attributes["upstream_key"]); v != "" {
+		return v
+	}
+	if v, ok := metadata["upstream_key"].(string); ok {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
+}

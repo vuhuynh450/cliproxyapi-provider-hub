@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # run_poc.sh — orchestrate the provider-hub POC end to end.
 #
-#   bash poc/run_poc.sh [-mode files|save] [--no-tests] [--keep-up]
+#   bash poc/run_poc.sh [-mode files|save] [-so <path>] [--no-tests] [--keep-up]
+#
+#   -so <path> / PLUGIN_SO env: .so to stage for the host — the production
+#   skeleton passes the repo-root build; default is the POC artifact
+#   (poc/plugin/provider-hub.so).
 #
 # Steps: build mocks -> build plugin (best effort) -> start mocks -> start host
 # -> integration tests -> RESULTS.md. Runtime artifacts live in poc/runtime/
@@ -16,15 +20,18 @@ MOCK_BIN_DIR="$POC_ROOT/mocks/bin"
 MODE="files"
 RUN_TESTS=1
 KEEP_UP=0
+PLUGIN_SO="${PLUGIN_SO:-}"
 STARTED_PIDS=()
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-mode)      MODE="$2"; shift 2 ;;
 		-mode=*)    MODE="${1#*=}"; shift ;;
+		-so)        PLUGIN_SO="$2"; shift 2 ;;
+		-so=*)      PLUGIN_SO="${1#*=}"; shift ;;
 		--no-tests) RUN_TESTS=0; shift ;;
 		--keep-up)  KEEP_UP=1; shift ;;
-		-h|--help)  sed -n '2,9p' "$0"; exit 0 ;;
+		-h|--help)  sed -n '2,12p' "$0"; exit 0 ;;
 		*) echo "unknown arg: $1" >&2; exit 2 ;;
 	esac
 done
@@ -50,6 +57,7 @@ HOST_VER="$(/tmp/opencode/cliproxy-8.0.35/cli-proxy-api -h 2>&1 | head -1)"
 	echo "go: $(go version 2>/dev/null || echo 'go missing')"
 	echo "host binary: ${HOST_VER:-unknown} (expected v8.0.35 @ ae3ee3be)"
 	echo "mode: $MODE"
+	echo "plugin .so: ${PLUGIN_SO:-<poc default>}"
 	echo
 } > "$RESULTS"
 
@@ -67,7 +75,14 @@ fi
 note "build plugin"
 PLUGIN_STATUS="missing"
 PLUGIN_ERR=""
-if [ -f "$POC_ROOT/plugin/Makefile" ] && make -C "$POC_ROOT/plugin" >/dev/null 2>&1 && [ -f "$POC_ROOT/plugin/provider-hub.so" ]; then
+if [ -n "$PLUGIN_SO" ]; then
+	if [ -f "$PLUGIN_SO" ]; then
+		PLUGIN_STATUS="external $(cd "$(dirname "$PLUGIN_SO")" && pwd)/$(basename "$PLUGIN_SO")"
+	else
+		PLUGIN_STATUS="external missing: $PLUGIN_SO"
+		PLUGIN_ERR="-so file not found"
+	fi
+elif [ -f "$POC_ROOT/plugin/Makefile" ] && make -C "$POC_ROOT/plugin" >/dev/null 2>&1 && [ -f "$POC_ROOT/plugin/provider-hub.so" ]; then
 	PLUGIN_STATUS="built via make"
 elif [ -d "$POC_ROOT/plugin/cmd" ]; then
 	if (cd "$POC_ROOT/plugin" && CGO_ENABLED=1 go build -buildmode=c-shared -o provider-hub.so ./cmd/provider-hub) 2>"$RUNTIME/plugin-build.err"; then
@@ -102,7 +117,9 @@ echo "- mocks start: OK (9901, 9902)" >> "$RESULTS"
 
 # ---- start host ----------------------------------------------------------------
 note "start host (mode=$MODE)"
-if "$POC_ROOT/host/start_host.sh" -mode "$MODE"; then
+HOST_ARGS=(-mode "$MODE")
+[ -n "$PLUGIN_SO" ] && HOST_ARGS+=(-so "$PLUGIN_SO")
+if "$POC_ROOT/host/start_host.sh" "${HOST_ARGS[@]}"; then
 	echo "- host start: OK" >> "$RESULTS"
 else
 	echo "- host start: FAILED (see $RUNTIME/host.log)" >> "$RESULTS"

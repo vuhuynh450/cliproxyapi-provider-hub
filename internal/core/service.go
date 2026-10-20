@@ -1,0 +1,242 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+)
+
+// snapshot is the immutable view of plugin state swapped atomically on
+// register/reconfigure; in-flight requests keep reading their snapshot.
+type snapshot struct {
+	Config config.Config
+	// StartedAt records when the service was constructed (process/image load).
+	StartedAt time.Time
+	// ConfiguredAt is when the last successful Configure happened.
+	ConfiguredAt time.Time
+	// Issues holds non-fatal validation notes from the last Configure.
+	Issues []Issue
+	// ConfigError is set when the applied YAML was rejected (register path
+	// tolerates it; the plugin stays alive but serves no instance).
+	ConfigError string
+	// MintIssues records host.auth.save problems from the last mint pass.
+	MintIssues []string
+	// MintedAt is when the last auth mint pass ran.
+	MintedAt time.Time
+}
+
+// Options tunes a Service; zero values keep the production defaults.
+type Options struct {
+	// Upstream overrides the upstream transport; nil means "the dispatcher
+	// must set it" (host callbacks). Tests inject fakes or Direct.
+	Upstream upstream.Upstream
+	// Secrets overrides the signing-secret ring; nil constructs an
+	// ephemeral ring bound to auth-dir discovered via host.auth.list.
+	Secrets *auth.Secrets
+	// Catalog selects the per-instance model source; nil = static config.
+	Catalog catalog.Source
+	// SkipMint disables the reconcile pass (no host.auth.list/save calls);
+	// used by tests that only exercise request paths.
+	SkipMint bool
+}
+
+// Service is the plugin singleton driven from the ABI dispatcher.
+type Service struct {
+	host    Host
+	version string
+
+	// sec signs minted credentials (HMAC over instance|upstream_key). It
+	// persists to <auth-dir>/.provider-hub-secret (0600, non-.json so the
+	// watcher ignores it) — minted sigs stay valid across restarts. The
+	// ring keeps up to 8 entries: the active secret signs, all verify.
+	sec *auth.Secrets
+
+	exec *executor.Executor
+
+	catalog catalog.Source
+	snap    atomic.Pointer[snapshot]
+
+	mu       sync.Mutex // serializes Configure + snapshot mint bookkeeping
+	started  time.Time
+	skipMint bool
+}
+
+// New constructs the service singleton.
+func New(host Host, version string, opts Options) *Service {
+	if opts.Catalog == nil {
+		opts.Catalog = catalog.Static{}
+	}
+	s := &Service{
+		host:     host,
+		version:  version,
+		catalog:  opts.Catalog,
+		started:  time.Now().UTC(),
+		skipMint: opts.SkipMint,
+	}
+	if opts.Secrets != nil {
+		s.sec = opts.Secrets
+	} else {
+		s.sec = auth.NewSecrets(s.discoverAuthDir)
+	}
+	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream}
+	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
+	return s
+}
+
+// discoverAuthDir locates auth-dir from host.auth.list entry paths; used
+// by the secret ring before it is bound.
+func (s *Service) discoverAuthDir() (string, error) {
+	entries, err := s.host.AuthList()
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.Path != "" {
+			return filepath.Dir(e.Path), nil
+		}
+	}
+	return "", nil
+}
+
+// Configure parses config_yaml and swaps the snapshot. When strict is true
+// (plugin.reconfigure), invalid config is rejected and the previous
+// snapshot is retained. When false (plugin.register) invalid input is
+// recorded in the snapshot (ConfigError) but not returned, so the plugin
+// stays registered and can recover on the next reconfigure.
+func (s *Service) Configure(configYAML []byte, strict bool) error {
+	cfg, issues, err := config.Parse(configYAML)
+	if err != nil {
+		if strict {
+			return Statusf(400, "invalid_config", "provider-hub: %v", err)
+		}
+		old := s.snap.Load()
+		next := &snapshot{
+			Config:       config.Config{Instances: map[string]*config.Instance{}},
+			StartedAt:    s.started,
+			ConfiguredAt: old.ConfiguredAt,
+			Issues:       issues,
+			ConfigError:  err.Error(),
+		}
+		s.snap.Store(next)
+		s.logf("warn", "provider-hub: ignoring invalid config: %v", err)
+		return nil
+	}
+
+	s.mu.Lock()
+	s.snap.Store(&snapshot{
+		Config:       cfg,
+		StartedAt:    s.started,
+		ConfiguredAt: time.Now().UTC(),
+		Issues:       issues,
+	})
+	s.mu.Unlock()
+
+	s.logf("info", "provider-hub: configured %d instance(s): %s", len(cfg.Instances), instanceIDs(cfg))
+	if !s.skipMint {
+		s.reconcileAuths(cfg)
+	}
+	return nil
+}
+
+func instanceIDs(cfg config.Config) string {
+	ids := make([]string, 0, len(cfg.Instances))
+	for id := range cfg.Instances {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return fmt.Sprintf("%v", ids)
+}
+
+func (s *Service) current() *snapshot {
+	return s.snap.Load()
+}
+
+// Instance implements executor.Deps.
+func (s *Service) Instance(id string) *config.Instance {
+	return s.current().Config.Instances[id]
+}
+
+// ConfigError implements executor.Deps.
+func (s *Service) ConfigError() string {
+	return s.current().ConfigError
+}
+
+// Classify implements executor.Deps — evaluates a credential's binding to
+// its claimed instance against the current snapshot and the secret ring.
+// The ordering matches the POC: sig beats config keys, unsigned keys are
+// trusted when configured or unbound, foreign-bound keys are rejected.
+func (s *Service) Classify(instance, key, sig string) auth.Trust {
+	snap := s.current()
+	inst := snap.Config.Instances[instance]
+	if inst == nil {
+		return auth.TrustUnknownInstance
+	}
+	if sig != "" {
+		s.sec.Ensure() // only needed when a signature is actually compared
+		if s.sec.Verify(instance, key, sig) {
+			return auth.TrustSigned
+		}
+		return auth.TrustBadSig
+	}
+	if _, ok := inst.KeySet[key]; ok {
+		return auth.TrustConfigured
+	}
+	// The key belongs to another configured instance -> the file is a
+	// tampered or cross-bound credential (contract §7.9 defense-in-depth).
+	for id, other := range snap.Config.Instances {
+		if id == instance {
+			continue
+		}
+		if _, ok := other.KeySet[key]; ok {
+			return auth.TrustForeignKey
+		}
+	}
+	return auth.TrustAdHoc
+}
+
+func (s *Service) logf(level, format string, args ...any) {
+	defer func() { _ = recover() }()
+	s.host.Log(level, fmt.Sprintf(format, args...))
+}
+
+// Stop releases background work. There is no discovery loop yet (Task 2),
+// so this is a marker for symmetry with the host lifecycle.
+func (s *Service) Stop(_ time.Duration) {}
+
+// ExecRequest aliases executor.ExecRequest for the dispatcher.
+type ExecRequest = executor.ExecRequest
+
+// ExecResponse aliases executor.ExecResponse.
+type ExecResponse = executor.ExecResponse
+
+// Execute proxies POST <base-url>/v1/chat/completions.
+func (s *Service) Execute(ctx context.Context, req ExecRequest) (ExecResponse, error) {
+	return s.exec.Execute(ctx, req)
+}
+
+// ExecuteStream opens the upstream stream and pumps chunks to the host.
+func (s *Service) ExecuteStream(ctx context.Context, req ExecRequest, streamID string) (http.Header, error) {
+	return s.exec.ExecuteStream(ctx, req, streamID, streamSink{host: s.host})
+}
+
+// streamSink adapts the Host interface to executor.StreamSink.
+type streamSink struct{ host Host }
+
+func (s streamSink) Emit(streamID string, payload []byte) error {
+	return s.host.EmitStream(streamID, payload)
+}
+
+func (s streamSink) Close(streamID, message string) {
+	s.host.CloseOutput(streamID, message)
+}

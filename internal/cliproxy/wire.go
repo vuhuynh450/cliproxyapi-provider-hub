@@ -1,0 +1,250 @@
+// Package cliproxy implements the non-cgo half of the CLIProxyAPI plugin
+// ABI: the JSON-RPC envelope codec, method dispatch and the host callback
+// bridge. The cgo exports themselves live in cmd/provider-hub.
+package cliproxy
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+)
+
+// SchemaVersion is the host plugin RPC schema level implemented here.
+// v6 keeps management response bodies raw (no HTML entity escaping).
+const SchemaVersion uint32 = 6
+
+// RPC method names (host -> plugin), from CLIProxyAPI sdk/pluginabi/types.go.
+const (
+	MethodPluginRegister    = "plugin.register"
+	MethodPluginQuiesce     = "plugin.quiesce"
+	MethodPluginReconfigure = "plugin.reconfigure"
+	MethodPluginShutdown    = "plugin.shutdown"
+
+	MethodModelStatic  = "model.static"
+	MethodModelForAuth = "model.for_auth"
+
+	MethodAuthIdentifier = "auth.identifier"
+	MethodAuthParse      = "auth.parse"
+	MethodAuthRefresh    = "auth.refresh"
+
+	MethodExecutorIdentifier    = "executor.identifier"
+	MethodExecutorExecute       = "executor.execute"
+	MethodExecutorExecuteStream = "executor.execute_stream"
+	MethodExecutorCountTokens   = "executor.count_tokens"
+	MethodExecutorHTTPRequest   = "executor.http_request"
+
+	MethodManagementRegister = "management.register"
+	MethodManagementHandle   = "management.handle"
+)
+
+// Host callback names (plugin -> host).
+const (
+	MethodHostStreamEmit  = "host.stream.emit"
+	MethodHostStreamClose = "host.stream.close"
+	MethodHostLog         = "host.log"
+	MethodHostAuthList    = "host.auth.list"
+	MethodHostAuthSave    = "host.auth.save"
+)
+
+// Envelope mirrors pluginabi.Envelope on the wire.
+type Envelope struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *EnvelopeError  `json:"error,omitempty"`
+}
+
+// EnvelopeError mirrors pluginabi.EnvelopeError.
+type EnvelopeError struct {
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	Retryable  bool   `json:"retryable,omitempty"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+}
+
+// OKEnvelope marshals a success envelope.
+func OKEnvelope(value any) ([]byte, error) {
+	result, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(Envelope{OK: true, Result: result})
+}
+
+// ErrorEnvelope marshals an error envelope.
+func ErrorEnvelope(code, message string, status int, retryable bool) []byte {
+	raw, _ := json.Marshal(Envelope{
+		OK: false,
+		Error: &EnvelopeError{
+			Code:       code,
+			Message:    message,
+			HTTPStatus: status,
+			Retryable:  retryable,
+		},
+	})
+	return raw
+}
+
+// LifecycleRequest is the host's rpcLifecycleRequest (rpc_schema.go:10).
+// config_yaml is a []byte -> base64 string on the wire, YAML document bytes.
+type LifecycleRequest struct {
+	ConfigYAML    []byte `json:"config_yaml"`
+	SchemaVersion uint32 `json:"schema_version"`
+}
+
+// Registration is the host's rpcRegistration (rpc_schema.go:15). Fields the
+// host decodes via untagged struct fields must use the exact Go field
+// names (case-insensitive matching only, no underscore folding).
+type Registration struct {
+	SchemaVersion uint32           `json:"schema_version"`
+	Metadata      WireMetadata     `json:"metadata"`
+	Capabilities  WireCapabilities `json:"capabilities"`
+}
+
+// WireMetadata mirrors pluginapi.Metadata.
+type WireMetadata struct {
+	Name             string            `json:"Name"`
+	Version          string            `json:"Version"`
+	Author           string            `json:"Author"`
+	GitHubRepository string            `json:"GitHubRepository"`
+	Logo             string            `json:"Logo,omitempty"`
+	ConfigFields     []WireConfigField `json:"ConfigFields,omitempty"`
+}
+
+// WireConfigField mirrors pluginapi.ConfigField.
+type WireConfigField struct {
+	Name        string   `json:"Name"`
+	Type        string   `json:"Type"`
+	Default     any      `json:"Default,omitempty"`
+	EnumValues  []string `json:"EnumValues,omitempty"`
+	Description string   `json:"Description,omitempty"`
+}
+
+// WireCapabilities mirrors rpcCapabilities (rpc_schema.go:21).
+type WireCapabilities struct {
+	ModelProvider         bool     `json:"model_provider"`
+	AuthProvider          bool     `json:"auth_provider"`
+	Executor              bool     `json:"executor"`
+	ExecutorModelScope    string   `json:"executor_model_scope"`
+	ExecutorInputFormats  []string `json:"executor_input_formats,omitempty"`
+	ExecutorOutputFormats []string `json:"executor_output_formats,omitempty"`
+	ManagementAPI         bool     `json:"management_api"`
+}
+
+type identifierResponse struct {
+	Identifier string `json:"identifier"`
+}
+
+// AuthParseRequest mirrors pluginapi.AuthParseRequest (PascalCase fields).
+type AuthParseRequest struct {
+	Provider string `json:"Provider"`
+	Path     string `json:"Path"`
+	FileName string `json:"FileName"`
+	RawJSON  []byte `json:"RawJSON"`
+}
+
+// authData mirrors pluginapi.AuthData.
+type authData struct {
+	Provider    string            `json:"Provider"`
+	ID          string            `json:"ID,omitempty"`
+	FileName    string            `json:"FileName,omitempty"`
+	Label       string            `json:"Label,omitempty"`
+	Prefix      string            `json:"Prefix,omitempty"`
+	Disabled    bool              `json:"Disabled,omitempty"`
+	StorageJSON []byte            `json:"StorageJSON,omitempty"`
+	Metadata    map[string]any    `json:"Metadata,omitempty"`
+	Attributes  map[string]string `json:"Attributes,omitempty"`
+}
+
+type authParseResponse struct {
+	Handled bool       `json:"Handled"`
+	Auth    authData   `json:"Auth,omitempty"`
+	Auths   []authData `json:"Auths,omitempty"`
+}
+
+// authModelRequest mirrors pluginapi.AuthModelRequest (+ host_callback_id).
+type authModelRequest struct {
+	Plugin         WireMetadata      `json:"Plugin"`
+	AuthID         string            `json:"AuthID"`
+	AuthProvider   string            `json:"AuthProvider"`
+	StorageJSON    []byte            `json:"StorageJSON"`
+	Metadata       map[string]any    `json:"Metadata"`
+	Attributes     map[string]string `json:"Attributes"`
+	HostCallbackID string            `json:"host_callback_id,omitempty"`
+}
+
+// executorRequest mirrors rpcExecutorRequest: pluginapi.ExecutorRequest
+// (PascalCase fields) plus stream_id/host_callback_id.
+type executorRequest struct {
+	AuthID          string            `json:"AuthID"`
+	AuthProvider    string            `json:"AuthProvider"`
+	Model           string            `json:"Model"`
+	Format          string            `json:"Format"`
+	Stream          bool              `json:"Stream"`
+	Alt             string            `json:"Alt"`
+	Headers         http.Header       `json:"Headers"`
+	Query           url.Values        `json:"Query"`
+	OriginalRequest []byte            `json:"OriginalRequest"`
+	SourceFormat    string            `json:"SourceFormat"`
+	Payload         []byte            `json:"Payload"`
+	Metadata        map[string]any    `json:"Metadata"`
+	StorageJSON     []byte            `json:"StorageJSON"`
+	AuthMetadata    map[string]any    `json:"AuthMetadata"`
+	AuthAttributes  map[string]string `json:"AuthAttributes"`
+	StreamID        string            `json:"stream_id,omitempty"`
+	HostCallbackID  string            `json:"host_callback_id,omitempty"`
+}
+
+// executorResponse mirrors pluginapi.ExecutorResponse.
+type executorResponse struct {
+	Payload  []byte         `json:"Payload"`
+	Headers  http.Header    `json:"Headers,omitempty"`
+	Metadata map[string]any `json:"Metadata,omitempty"`
+}
+
+// streamStartResponse is the async branch of rpcExecutorStreamResponse:
+// headers are returned synchronously, chunks flow via host.stream.emit.
+type streamStartResponse struct {
+	Headers http.Header `json:"headers,omitempty"`
+}
+
+// managementRegistration mirrors rpcManagementRegistrationResponse
+// (rpc_schema.go:131). There is no "menus" field: host builds the CPAMC
+// menu from resources[].Menu.
+type managementRegistration struct {
+	Routes    []wireManagementRoute `json:"routes,omitempty"`
+	Resources []wireResourceRoute   `json:"resources,omitempty"`
+}
+
+// wireManagementRoute mirrors pluginapi.ManagementRoute. Handler is never
+// serialized (host assigns the RPC adapter itself).
+type wireManagementRoute struct {
+	Method      string `json:"Method"`
+	Path        string `json:"Path"`
+	Menu        string `json:"Menu,omitempty"`
+	Description string `json:"Description,omitempty"`
+}
+
+// wireResourceRoute mirrors pluginapi.ResourceRoute.
+type wireResourceRoute struct {
+	Path        string `json:"Path"`
+	Menu        string `json:"Menu,omitempty"`
+	Description string `json:"Description,omitempty"`
+}
+
+// managementRequest mirrors rpcManagementRequest.
+type managementRequest struct {
+	Method         string      `json:"Method"`
+	Path           string      `json:"Path"`
+	Headers        http.Header `json:"Headers"`
+	Query          url.Values  `json:"Query"`
+	Body           []byte      `json:"Body"`
+	HostCallbackID string      `json:"host_callback_id,omitempty"`
+}
+
+// managementResponse mirrors pluginapi.ManagementResponse (Body is []byte
+// -> base64 on the wire).
+type managementResponse struct {
+	StatusCode int         `json:"StatusCode"`
+	Headers    http.Header `json:"Headers,omitempty"`
+	Body       []byte      `json:"Body,omitempty"`
+}

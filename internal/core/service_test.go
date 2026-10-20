@@ -1,0 +1,427 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+)
+
+// fakeHost implements Host over an in-memory auth dir.
+type fakeHost struct {
+	mu      sync.Mutex
+	authDir string
+	logs    []string
+	saves   int
+}
+
+func newFakeHost(t *testing.T) *fakeHost {
+	t.Helper()
+	return &fakeHost{authDir: t.TempDir()}
+}
+
+func (h *fakeHost) EmitStream(_ string, _ []byte) error { return nil }
+func (h *fakeHost) CloseOutput(_, _ string)             {}
+func (h *fakeHost) Log(level, msg string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.logs = append(h.logs, level+": "+msg)
+}
+func (h *fakeHost) AuthList() ([]auth.FileEntry, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entries, _ := os.ReadDir(h.authDir)
+	out := make([]auth.FileEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, auth.FileEntry{Name: e.Name(), Path: filepath.Join(h.authDir, e.Name())})
+	}
+	return out, nil
+}
+func (h *fakeHost) AuthSave(name string, doc json.RawMessage) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.saves++
+	path := filepath.Join(h.authDir, name)
+	if err := os.WriteFile(path, doc, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (h *fakeHost) fileNames() []string {
+	entries, _ := os.ReadDir(h.authDir)
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+// fakeUpstream records requests and returns a canned response.
+type fakeUpstream struct {
+	mu   sync.Mutex
+	hits int
+	resp upstream.Response
+	err  error
+}
+
+func (f *fakeUpstream) Do(_ context.Context, _ upstream.Request) (upstream.Response, error) {
+	f.mu.Lock()
+	f.hits++
+	f.mu.Unlock()
+	return f.resp, f.err
+}
+
+func (f *fakeUpstream) DoStream(_ context.Context, _ upstream.Request) (upstream.Stream, error) {
+	f.mu.Lock()
+	f.hits++
+	f.mu.Unlock()
+	return nil, fmt.Errorf("no stream in fake")
+}
+
+const testConfigYAML = `enabled: true
+priority: 10
+instances:
+  ollama-cloud:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9901"
+    keys: ["oc-key-1", "oc-key-2"]
+    models: ["m1", "m2"]
+  provider-b:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9902"
+    keys: ["pb-key-1"]
+    models: ["m1"]
+`
+
+func newService(t *testing.T, host Host, up upstream.Upstream, skipMint bool) *Service {
+	t.Helper()
+	s := New(host, "test", Options{Upstream: up, SkipMint: skipMint})
+	return s
+}
+
+// --- Configure / snapshot -------------------------------------------------
+
+func TestConfigureAndReconfigure(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, false)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if s.Instance("ollama-cloud") == nil {
+		t.Fatal("instance missing after configure")
+	}
+	// reconfigure with invalid config must be rejected and keep the old one.
+	if err := s.Configure([]byte("instances: [broken"), true); err == nil {
+		t.Fatal("invalid reconfigure accepted")
+	}
+	if s.Instance("ollama-cloud") == nil {
+		t.Fatal("snapshot lost after rejected reconfigure")
+	}
+	if s.ConfigError() != "" {
+		t.Fatalf("config error leaked into retained snapshot: %q", s.ConfigError())
+	}
+	// register (non-strict) tolerates invalid config but records it.
+	s2 := newService(t, newFakeHost(t), &fakeUpstream{}, false)
+	if err := s2.Configure([]byte("instances: [broken"), false); err != nil {
+		t.Fatalf("register should tolerate bad config: %v", err)
+	}
+	if s2.ConfigError() == "" {
+		t.Fatal("config error not recorded")
+	}
+}
+
+func TestConcurrentSnapshotReads(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, true)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_ = s.Instance("ollama-cloud")
+				_ = s.StaticModels()
+				_ = s.statusPayload()
+				if j%7 == 0 {
+					doc := testConfigYAML
+					if j%14 == 0 {
+						doc = strings.Replace(doc, "m1", "m9", 1)
+					}
+					_ = s.Configure([]byte(doc), false)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+// --- auth.parse / classify / mint ------------------------------------------
+
+func TestParseAuthClassify(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, true)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configured key, unsigned (file drop) -> configured trust, accepted.
+	parsed, handled, err := s.ParseAuth("provider-hub", "f.json",
+		[]byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-1"}`))
+	if err != nil || !handled || parsed == nil {
+		t.Fatalf("ParseAuth configured: %v handled=%v", err, handled)
+	}
+	if parsed.Provider != "provider-hub" || parsed.Attributes["instance"] != "ollama-cloud" {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+	if !strings.Contains(parsed.Label, "***") {
+		t.Fatalf("label not masked: %q", parsed.Label)
+	}
+
+	// Ad-hoc key not in any instance config -> accepted.
+	_, handled, err = s.ParseAuth("provider-hub", "f.json",
+		[]byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-3"}`))
+	if err != nil || !handled {
+		t.Fatalf("ad-hoc rejected: %v", err)
+	}
+
+	// Foreign key: pb-key-1 claims ollama-cloud -> rejected (handled=false).
+	parsed, handled, err = s.ParseAuth("provider-hub", "f.json",
+		[]byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"pb-key-1"}`))
+	if err != nil || handled || parsed != nil {
+		t.Fatalf("foreign key not rejected: %v parsed=%v", err, parsed)
+	}
+
+	// Bad sig -> rejected.
+	_, handled, _ = s.ParseAuth("provider-hub", "f.json",
+		[]byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-1","sig":"deadbeef"}`))
+	if handled {
+		t.Fatal("bad-sig accepted")
+	}
+
+	// Alien provider -> unhandled, no error.
+	_, handled, err = s.ParseAuth("other-plugin", "f.json", []byte(`{}`))
+	if err != nil || handled {
+		t.Fatalf("alien provider: handled=%v err=%v", handled, err)
+	}
+	// Missing fields -> handled + error.
+	if _, handled, err = s.ParseAuth("provider-hub", "f.json", []byte(`{"type":"provider-hub","upstream_key":"k"}`)); err == nil || !handled {
+		t.Fatalf("missing instance: handled=%v err=%v", handled, err)
+	}
+	// Classify matrix.
+	if got := s.Classify("ollama-cloud", "oc-key-1", ""); got != auth.TrustConfigured {
+		t.Fatalf("configured trust = %s", got)
+	}
+	if got := s.Classify("ollama-cloud", "pb-key-1", ""); got != auth.TrustForeignKey {
+		t.Fatalf("foreign trust = %s", got)
+	}
+	if got := s.Classify("ollama-cloud", "oc-key-9", ""); got != auth.TrustAdHoc {
+		t.Fatalf("adhoc trust = %s", got)
+	}
+	if got := s.Classify("ghost", "k", ""); got != auth.TrustUnknownInstance {
+		t.Fatalf("unknown trust = %s", got)
+	}
+	if got := s.Classify("ollama-cloud", "oc-key-1", "bad"); got != auth.TrustBadSig {
+		t.Fatalf("badsig trust = %s", got)
+	}
+}
+
+func TestSignedCredentialFlow(t *testing.T) {
+	s := newService(t, newFakeHost(t), &fakeUpstream{}, true)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.Instance("ollama-cloud")
+	doc := s.mintedAuthDoc(inst, "oc-key-1")
+	parsed, handled, err := s.ParseAuth("provider-hub", "minted.json", doc)
+	if err != nil || !handled || parsed == nil {
+		t.Fatalf("signed file rejected: %v", err)
+	}
+	if got := s.Classify("ollama-cloud", "oc-key-1", auth.SigOf(doc)); got != auth.TrustSigned {
+		t.Fatalf("signed trust = %s", got)
+	}
+}
+
+func TestReconcileMintsAndPrunes(t *testing.T) {
+	host := newFakeHost(t)
+	s := newService(t, host, &fakeUpstream{}, false)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	if host.saves != 3 {
+		t.Fatalf("expected 3 mints, got %d", host.saves)
+	}
+	names := host.fileNames()
+	var minted int
+	for _, n := range names {
+		if auth.IsMintedFileName(n) {
+			minted++
+			raw, err := os.ReadFile(filepath.Join(host.authDir, n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc auth.Credential
+			if json.Unmarshal(raw, &doc) != nil || doc.Sig == "" {
+				t.Fatalf("minted file %s lacks sig: %s", n, raw)
+			}
+			if strings.Contains(n, "oc-key") || strings.Contains(n, "pb-key") {
+				t.Fatalf("file name leaks key: %s", n)
+			}
+		}
+	}
+	if minted != 3 {
+		t.Fatalf("minted files = %d, want 3; dir=%v", minted, names)
+	}
+	// Secret file exists with 0600.
+	st, err := os.Stat(filepath.Join(host.authDir, auth.SecretFileName))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("secret file: %v mode=%v", err, st)
+	}
+	// Second configure over the same dir mints nothing (keepers found).
+	before := host.saves
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	if host.saves != before {
+		t.Fatalf("re-minted %d files over persisted secret", host.saves-before)
+	}
+}
+
+func TestSecretPersistAcrossBoot(t *testing.T) {
+	host := newFakeHost(t)
+	dir := host.authDir
+	s1 := newService(t, host, &fakeUpstream{}, false)
+	if err := s1.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	// Grab a minted doc.
+	var mintedDoc []byte
+	for _, n := range host.fileNames() {
+		if auth.IsMintedFileName(n) {
+			mintedDoc, _ = os.ReadFile(filepath.Join(dir, n))
+			break
+		}
+	}
+	if mintedDoc == nil {
+		t.Fatal("no minted file")
+	}
+	// New service, same auth dir: the persisted secret must validate the
+	// old signature (reconcile also leaves the file untouched).
+	s2 := newService(t, host, &fakeUpstream{}, false)
+	savesBefore := host.saves
+	if err := s2.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	if s2.Classify(auth.InstanceOf(mintedDoc), auth.KeyOf(mintedDoc), auth.SigOf(mintedDoc)) != auth.TrustSigned {
+		t.Fatal("minted file from previous boot not signed-trusted")
+	}
+	if host.saves != savesBefore {
+		t.Fatalf("second boot re-minted %d files", host.saves-savesBefore)
+	}
+}
+
+// --- status masking ---------------------------------------------------------
+
+func TestStatusDoesNotLeakKeys(t *testing.T) {
+	host := newFakeHost(t)
+	s := newService(t, host, &fakeUpstream{}, true)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(s.statusPayload())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"oc-key-1", "oc-key-2", "pb-key-1"} {
+		if strings.Contains(string(raw), key) {
+			t.Fatalf("/status leaks %s: %s", key, raw)
+		}
+		// No >4-char substring of the key appears.
+		for l := 5; l <= len(key); l++ {
+			for i := 0; i+l <= len(key); i++ {
+				if strings.Contains(string(raw), key[i:i+l]) {
+					t.Fatalf("/status leaks %d-char substring %q", l, key[i:i+l])
+				}
+			}
+		}
+	}
+}
+
+// --- concurrency -------------------------------------------------------------
+
+func TestConcurrentExecuteAndReconfigure(t *testing.T) {
+	up := &fakeUpstream{resp: upstream.Response{StatusCode: 200, Body: []byte(`{"ok":true}`)}}
+	s := newService(t, newFakeHost(t), up, true)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	storage := []byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-1"}`)
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				req := ExecRequest{
+					AuthID: fmt.Sprintf("a%d", i), Model: "ollama-cloud/m1",
+					Payload:        []byte(`{"model":"ollama-cloud/m1"}`),
+					StorageJSON:    storage,
+					AuthAttributes: map[string]string{"instance": "ollama-cloud"},
+				}
+				if _, err := s.Execute(context.Background(), req); err != nil {
+					t.Errorf("execute: %v", err)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 10; j++ {
+			_ = s.Configure([]byte(testConfigYAML), false)
+		}
+	}()
+	wg.Wait()
+	up.mu.Lock()
+	if up.hits != 12*20 {
+		t.Fatalf("hits = %d", up.hits)
+	}
+	up.mu.Unlock()
+}
+
+// --- Direct end-to-end via httptest ------------------------------------------
+
+func TestServiceExecuteEndToEnd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"model":"m1","choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	yaml := strings.Replace(testConfigYAML, "http://127.0.0.1:9901", srv.URL, 1)
+	s := newService(t, newFakeHost(t), upstream.NewDirect(nil), true)
+	if err := s.Configure([]byte(yaml), false); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.Execute(context.Background(), ExecRequest{
+		AuthID: "a", Model: "ollama-cloud/m1",
+		Payload:        []byte(`{"model":"ollama-cloud/m1"}`),
+		StorageJSON:    []byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-1"}`),
+		AuthAttributes: map[string]string{"instance": "ollama-cloud"},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(string(resp.Payload), "ollama-cloud/m1") {
+		t.Fatalf("payload = %s", resp.Payload)
+	}
+}
