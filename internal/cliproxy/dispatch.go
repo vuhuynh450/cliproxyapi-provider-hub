@@ -184,8 +184,13 @@ func pluginRegistration() Registration {
 			Version:          PluginVersion,
 			Author:           "cliproxyapi-provider-hub",
 			GitHubRepository: "https://github.com/vuhuynh450/cliproxyapi-provider-hub",
+			// ConfigFields is what CPAMC renders as the plugin config form
+			// (pluginapi.Metadata.ConfigFields). Types follow the wire schema:
+			// string/number/integer/boolean/enum/array/object.
 			ConfigFields: []WireConfigField{
-				{Name: "instances", Type: "object", Description: `Map of instance-id -> {adapter, "base-url", keys[], models[]}. Each key mints one auth record (provider-hub-<instance>-*.json) managed by the native conductor.`},
+				{Name: "enabled", Type: "boolean", Default: true, Description: "Master switch: when false the plugin registers no providers."},
+				{Name: "priority", Type: "integer", Default: 10, Description: "Executor priority relative to other providers."},
+				{Name: "instances", Type: "object", Description: `Map of instance-id -> {adapter, "base-url", keys[], models[], "refresh-interval", "allow-private-upstream"}. Each key mints one auth record (provider-hub-<instance>-*.json) managed by the native conductor.`},
 			},
 		},
 		Capabilities: WireCapabilities{

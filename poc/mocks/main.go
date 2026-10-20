@@ -368,11 +368,47 @@ func (req chatRequest) hasToolResult() bool {
 	return false
 }
 
-func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string) {
+// sendChunk writes one SSE data frame carrying a chat.completion.chunk.
+func sendChunk(w http.ResponseWriter, flusher http.Flusher, model string, delta map[string]any) {
+	chunk := map[string]any{
+		"id":      "chatcmpl-x",
+		"object":  "chat.completion.chunk",
+		"created": time.Now().Unix(),
+		"model":   model,
+		"choices": []map[string]any{{
+			"index": 0,
+			"delta": delta,
+		}},
+	}
+	b, _ := json.Marshal(chunk)
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest, keyLabel string) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
+
+	// Streaming failure fixtures (model-name triggers, like "m-429"):
+	//   m-stream-err  -> one normal chunk, then data: {"error": ...}, close
+	//   m-stream-hang -> headers + one chunk, then hold until disconnect
+	switch req.Model {
+	case "m-stream-err":
+		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		fmt.Fprint(w, `data: {"error":{"message":"upstream boom","type":"server_error"}}`+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	case "m-stream-hang":
+		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
+		<-r.Context().Done()
+		return
+	}
 
 	parts := []string{
 		"UPSTREAM=" + s.name + " ",
@@ -383,21 +419,7 @@ func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string)
 		parts = append(parts, " TOOL_RESULT_SEEN")
 	}
 	for i, p := range parts {
-		chunk := map[string]any{
-			"id":      "chatcmpl-x",
-			"object":  "chat.completion.chunk",
-			"created": time.Now().Unix(),
-			"model":   req.Model,
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": deltaFor(i, p),
-			}},
-		}
-		b, _ := json.Marshal(chunk)
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		sendChunk(w, flusher, req.Model, deltaFor(i, p))
 	}
 	// Tool-calling fixture: a request carrying tools gets a tool_calls
 	// delta chunk (OpenAI streaming shape).
@@ -491,9 +513,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	label := s.keys[key]
 
-	// Special 429 probe model: allowed implicitly even though it is not in
-	// the configured models list.
-	if !s.models[body.Model] && body.Model != "m-429" {
+	// Special probe models are allowed implicitly even though they are not
+	// in the configured models list: m-429 throttles the request, the
+	// m-stream-* models drive the streaming failure fixtures.
+	if !s.models[body.Model] && body.Model != "m-429" && !strings.HasPrefix(body.Model, "m-stream-") {
 		status = http.StatusNotFound
 		writeJSON(w, status, map[string]string{"error": "model not found: " + body.Model})
 		return
@@ -519,7 +542,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	s.logf("chat model=%s key=%s stream=%v", body.Model, label, body.Stream)
 	if body.Stream {
-		s.stream(w, body.chatRequest, label)
+		s.stream(w, r, body.chatRequest, label)
 		return
 	}
 

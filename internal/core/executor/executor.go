@@ -255,10 +255,21 @@ func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, 
 	}, nil
 }
 
-// NeedsSSEPrefix reports whether the client is NOT an OpenAI
-// chat/completions one (those get bare JSON frames; the host adds "data: "
-// itself). Other client protocols go through a translator that expects
-// framed SSE, so the prefix is kept.
+// NeedsSSEPrefix reports whether emitted chunks must keep their SSE
+// "data: " framing instead of going out as bare JSON. Decision table over
+// the inbound request_path metadata:
+//
+//	request_path                              emit
+//	----------------------------------------  ------------------------------
+//	*/chat/completions, */completions         bare JSON (host adds "data: ")
+//	*/responses  (OpenAI Responses API)       "data: " prefix (translator)
+//	*/messages   (Claude API)                 "data: " prefix (translator)
+//	any other non-empty path                  "data: " prefix (safe default)
+//	absent/empty                              bare JSON (POC/openai default)
+//
+// The OpenAI chat/completions path is the only one whose host handler
+// passes payloads through verbatim and frames them itself; every
+// translated protocol expects framed SSE from the executor.
 func NeedsSSEPrefix(req ExecRequest) bool {
 	if path, ok := req.Metadata[RequestPathMetadataKey].(string); ok && strings.TrimSpace(path) != "" {
 		path = strings.TrimRight(strings.TrimSpace(path), "/")

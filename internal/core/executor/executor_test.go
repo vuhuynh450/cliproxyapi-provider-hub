@@ -630,6 +630,133 @@ func TestStreamRequiresStreamID(t *testing.T) {
 	}
 }
 
+func TestStreamChunkModelRewrite(t *testing.T) {
+	// Upstream chunks carry the bare upstream model ("m1"); clients must
+	// see the public id ("ollama-cloud/m1") on every JSON frame.
+	st := &fakeStream{status: 200, chunks: [][]byte{sseBody(
+		`{"id":"c1","model":"m1","choices":[{"index":0,"delta":{"content":"a"}}]}`,
+		`{"id":"c1","model":"m1","choices":[{"index":0,"delta":{}}],"usage":{"total_tokens":3}}`,
+	)}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	req.Metadata = map[string]any{RequestPathMetadataKey: "/v1/chat/completions"}
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	if msg := sink.waitClose(t); msg != "" {
+		t.Fatalf("stream closed with error %q", msg)
+	}
+	if len(sink.emitted) != 3 {
+		t.Fatalf("emitted = %v", sink.emitted)
+	}
+	for i, want := range []string{`"model":"ollama-cloud/m1"`, `"model":"ollama-cloud/m1"`, `[DONE]`} {
+		if !strings.Contains(sink.emitted[i], want) {
+			t.Fatalf("chunk %d = %q, want %q", i, sink.emitted[i], want)
+		}
+	}
+	if strings.Contains(sink.emitted[0], `"model":"m1"`) {
+		t.Fatalf("upstream model id leaked: %q", sink.emitted[0])
+	}
+}
+
+func TestRewriteChunkModelTable(t *testing.T) {
+	var warns []string
+	warnf := func(f string, a ...any) { warns = append(warns, fmt.Sprintf(f, a...)) }
+	cases := []struct{ name, in, public, wantSub string }{
+		{"done passthrough", `[DONE]`, "inst/m", `[DONE]`},
+		{"choices rewritten", `{"model":"m","choices":[{}]}`, "inst/m", `"model":"inst/m"`},
+		{"usage-only rewritten", `{"choices":[],"usage":{"t":1}}`, "inst/m", `"model":"inst/m"`},
+		{"error verbatim", `{"error":{"message":"boom"}}`, "inst/m", `"error"`},
+		{"plain json passthrough", `{"foo":1}`, "inst/m", `"foo":1`},
+		{"invalid passthrough", `not json`, "inst/m", `not json`},
+	}
+	for _, c := range cases {
+		got := string(rewriteChunkModel(c.in, c.public, warnf))
+		if !strings.Contains(got, c.wantSub) {
+			t.Errorf("%s: got %q want substring %q", c.name, got, c.wantSub)
+		}
+	}
+	if len(warns) != 1 {
+		t.Errorf("warnf calls = %d, want 1 (invalid JSON only)", len(warns))
+	}
+	if got := string(rewriteChunkModel(`{"model":"m","choices":[{}]}`, "inst/m", warnf)); strings.Contains(got, `"model":"m"`) {
+		t.Errorf("upstream model leaked: %s", got)
+	}
+}
+
+func TestStreamUpstreamErrorDocument(t *testing.T) {
+	// Mid-stream upstream error: N good chunks then {"error":...} then EOF.
+	// The client must receive the error document verbatim and the stream
+	// must close with an error — never a silent success close.
+	body := []byte("data: {\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n" +
+		"data: {\"error\":{\"message\":\"upstream boom\",\"type\":\"server_error\"}}\n\n")
+	st := &fakeStream{status: 200, chunks: [][]byte{body}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	msg := sink.waitClose(t)
+	if msg == "" || !strings.Contains(msg, "upstream boom") {
+		t.Fatalf("close message = %q, want upstream error", msg)
+	}
+	if len(sink.emitted) != 2 {
+		t.Fatalf("emitted = %v", sink.emitted)
+	}
+	if !strings.Contains(sink.emitted[1], `"error"`) || !strings.Contains(sink.emitted[1], "upstream boom") {
+		t.Fatalf("error doc not forwarded verbatim: %q", sink.emitted[1])
+	}
+}
+
+func TestStreamTransportErrorEmitsChunk(t *testing.T) {
+	// The upstream stream dies mid-body (transport error, not an error
+	// document): the client gets a synthesized error chunk plus an error
+	// close, not a bare silent close.
+	st := &fakeStream{status: 200, chunks: [][]byte{
+		[]byte("data: {\"model\":\"m1\",\"choices\":[{}]}\n\n"),
+	}, err: errors.New("connection reset")}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	if _, err := ex.ExecuteStream(context.Background(), req, "s1", sink); err != nil {
+		t.Fatalf("ExecuteStream: %v", err)
+	}
+	msg := sink.waitClose(t)
+	if msg == "" {
+		t.Fatal("transport error closed silently")
+	}
+	last := sink.emitted[len(sink.emitted)-1]
+	if !strings.Contains(last, `"error"`) || !strings.Contains(last, "connection reset") {
+		t.Fatalf("no synthesized error chunk: %v", sink.emitted)
+	}
+}
+
+func TestNeedsSSEPrefixTable(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/v1/chat/completions", false},
+		{"/v1/chat/completions/", false},
+		{"/v1/completions", false},
+		{"/v1/responses", true},
+		{"/v1/responses/compact", true},
+		{"/v1/messages", true},
+		{"", false}, // absent metadata -> openai default (bare JSON)
+	}
+	for _, c := range cases {
+		req := ExecRequest{}
+		if c.path != "" {
+			req.Metadata = map[string]any{RequestPathMetadataKey: c.path}
+		}
+		if got := NeedsSSEPrefix(req); got != c.want {
+			t.Errorf("path %q: got %v want %v", c.path, got, c.want)
+		}
+	}
+}
+
 // --- Direct transport smoke (httptest) ------------------------------------
 
 func TestDirectUpstreamEndToEnd(t *testing.T) {

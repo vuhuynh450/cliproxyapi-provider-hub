@@ -136,7 +136,15 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 		f.trust = s.Classify(f.instance, f.key, f.sig)
 		if !f.trust.Accepted() {
 			if f.trust == auth.TrustUnknownInstance {
-				continue // instance vanished from config — leave foreign files alone
+				if cfg.Instances[f.instance] == nil && f.sig != "" && s.sec.Verify(f.instance, f.key, f.sig) {
+					// The instance vanished from the effective config and the
+					// credential was plugin-minted (our sig verifies): removing
+					// the instance must retract its credentials. Unsigned
+					// foreign files stay untouched, as do files of a DISABLED
+					// instance (still in cfg — they keep their disabled flag).
+					prune = append(prune, f)
+				}
+				continue
 			}
 			prune = append(prune, f)
 			continue

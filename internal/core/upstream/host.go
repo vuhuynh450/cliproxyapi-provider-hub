@@ -156,7 +156,9 @@ func (h *HostHTTP) Do(ctx context.Context, req Request) (Response, error) {
 // host.http.stream_read on the returned stream_id.
 func (h *HostHTTP) DoStream(ctx context.Context, req Request) (Stream, error) {
 	var resp hostHTTPStreamResponse
+	var opID string
 	err := h.withOperation(ctx, req.HostCallbackID, func(operationID string) error {
+		opID = operationID
 		raw, err := h.Call(methodHTTPDoStream, hostHTTPRequest{
 			HostCallbackID: req.HostCallbackID,
 			OperationID:    operationID,
@@ -177,14 +179,19 @@ func (h *HostHTTP) DoStream(ctx context.Context, req Request) (Stream, error) {
 	if streamID == "" {
 		return nil, fmt.Errorf("host HTTP stream response has no stream_id")
 	}
-	return &hostStream{call: h.Call, id: streamID, status: resp.StatusCode}, nil
+	return &hostStream{call: h.Call, id: streamID, status: resp.StatusCode, op: opID, callback: req.HostCallbackID}, nil
 }
 
 // hostStream adapts the host http stream bridge to the Stream interface.
+// op/callback identify the host HTTP operation the stream was opened
+// under (empty when no operation context existed); Close cancels it as
+// belt-and-suspenders alongside stream_close.
 type hostStream struct {
-	call   Caller
-	id     string
-	status int
+	call     Caller
+	id       string
+	status   int
+	op       string
+	callback string
 }
 
 func (s *hostStream) StatusCode() int { return s.status }
@@ -209,5 +216,14 @@ func (s *hostStream) Read() ([]byte, error) {
 
 func (s *hostStream) Close() error {
 	_, err := s.call(methodHTTPStreamClose, hostStreamIDRequest{StreamID: s.id})
+	if s.op != "" {
+		// The operation opened for do_stream stays bound until the stream
+		// ends; cancel it explicitly so an early pump exit (emit failure,
+		// upstream error document) releases host resources immediately.
+		_, _ = s.call(methodHTTPCancel, hostOperationCancelRequest{
+			HostCallbackID: s.callback,
+			OperationID:    s.op,
+		})
+	}
 	return err
 }

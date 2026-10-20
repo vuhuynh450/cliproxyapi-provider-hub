@@ -29,13 +29,14 @@ Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC 
 
 `internal/providers/ollamacloud`: `base-url=https://ollama.com`; discovery `/api/tags` + optional `/api/show` cho context length; chat `/v1/chat/completions`; `stream_options.include_usage`; tool calling pass-through; field restrictions (bỏ `tool_choice`,`n`,`logit_bias`,image URL→base64 warning); `quota` map `GET /api/balance` nếu khai `quota_provider`. Error mapping theo `{"error":msg}`.
 
-### Task 4 — Generic OpenAI-compat adapter (config-only provider)
+### Task 4+5 — Generic adapter + Provider Manager UI MVP ✅ DONE (2026-10-20, 49/49 integration)
 
-`internal/providers/openaicompat`: base-url tùy ý (HTTPS public mặc định + SSRF guard), discovery `/v1/models`, chat `/v1/chat/completions`. Dùng để UI "Add custom provider" không cần rebuild — và là provider-b thật trong tests.
-
-### Task 5 — Provider Manager UI MVP
-
-`internal/management`: routes authenticated: `GET /status`, `GET /instances`, `POST /instances` (add provider instance → mint auths → models xuất hiện), `PUT /instances/{id}`, `POST /instances/{id}/disable|enable`, `DELETE /instances/{id}` (remove auth files → models biến mất), `POST /instances/{id}/refresh`, `GET /instances/{id}/models`. Resources: single-page HTML+JS embed. Key handoff: localStorage CPAMC → fallback form nhập management key → sessionStorage. Validation + redact + SSRF guard.
+- Routes authed (exact path + `?id=` vì host match exact): `/status`, `/instances` (GET/POST), `/instances` PUT/DELETE?id=, `/instances/disable|enable|refresh?id=`, `/instances/models?id=`. Payload 64KB, `DisallowUnknownFields`.
+- Overlay `<auth-dir>/provider-hub.overlay` (0600): UI-managed specs + disable tombstones; merge base+overlay mọi Configure (restart & host reconfigure đều giữ UI instances).
+- SSRF `ValidateUpstreamURL`: https+public mặc định (literal IP + DNS all-answers), `allow-private-upstream` per-instance, reject file/gopher/userinfo; strict vs issue cho config-parse.
+- Disable: re-save auth files `disabled:true` → models retract (verified `unregisterModelsForAuthFenced`), credential giữ nguyên.
+- UI single-file `/ui` (CSP unsafe-inline ghi nhận), form-key→sessionStorage (CPAMC localStorage chỉ prefill), list/add/enable/disable/delete/refresh/models/quota.
+- T12: 14 checks PASS — add→publish 1s, disable/enable retract+restore (cả config-owned), SSRF rejects, 401 unauthed, no key leak.
 
 ### Task 6 — Streaming & cancel polish
 

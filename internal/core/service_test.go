@@ -301,6 +301,48 @@ func TestReconcileMintsAndPrunes(t *testing.T) {
 	}
 }
 
+func TestReconcilePrunesDroppedInstance(t *testing.T) {
+	// Reconfigure dropping provider-b: its plugin-signed auth file must be
+	// pruned (a removed instance loses access), while a hand-written
+	// unsigned file for the same instance is left alone (foreign file).
+	host := newFakeHost(t)
+	s := newService(t, host, &fakeUpstream{}, false)
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	// A foreign unsigned file claiming provider-b — must survive.
+	foreign := filepath.Join(host.authDir, "provider-hub-manual.json")
+	if err := os.WriteFile(foreign, []byte(
+		`{"kind":"provider-hub","type":"provider-hub","instance":"provider-b","upstream_key":"foreign-key","name":"manual"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trimmed := `enabled: true
+instances:
+  ollama-cloud:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
+    keys: ["oc-key-1", "oc-key-2"]
+    models: ["m1", "m2"]
+`
+	if err := s.Configure([]byte(trimmed), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range host.fileNames() {
+		if n == "provider-hub-manual.json" {
+			continue
+		}
+		raw, _ := os.ReadFile(filepath.Join(host.authDir, n))
+		var doc auth.Credential
+		if json.Unmarshal(raw, &doc) == nil && doc.Instance == "provider-b" {
+			t.Fatalf("signed file of dropped instance survived: %s", n)
+		}
+	}
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("foreign unsigned file pruned: %v", err)
+	}
+}
+
 func TestSecretPersistAcrossBoot(t *testing.T) {
 	host := newFakeHost(t)
 	dir := host.authDir

@@ -145,6 +145,8 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T9 wrong-instance key" "plugin absent"
 	skip "T10 dynamic discovery" "plugin absent"
 	skip "T11 ollamacloud adapter" "plugin absent"
+	skip "T12 provider manager" "plugin absent"
+	skip "T13 streaming polish" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -694,6 +696,78 @@ EOF
 			fi
 		fi
 	fi
+
+	# ---------- T13 streaming polish (Task 6) ---------------------------------
+	# T13a: every streamed chunk's model field carries the public
+	# "<instance>/<model>" id, never the bare upstream name. This is a
+	# production-plugin behaviour — the read-only POC plugin forwards the
+	# upstream name, so the check gates on the management API like T12.
+	CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+		"$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	if [ "$CODE" != "200" ]; then
+		skip "T13a stream model rewrite" "plugin without Task 6 (no management API)"
+	else
+		dreset "$MOCK_A"
+		RESP=$(chat_headers "ollama-cloud/m1" '{"stream":true}')
+		if echo "$RESP" | grep -qE '"model": ?"ollama-cloud/m1"' \
+			&& ! echo "$RESP" | grep -qE '"model": ?"m1"'; then
+			ok "T13a stream chunk model rewritten to public id"
+		else
+			bad "T13a stream model rewrite" "$(echo "$RESP" | grep -oE '"model": ?"[^"]*"' | sort -u | tr '\n' ' ')"
+		fi
+	fi
+
+	# T13b: a mid-stream upstream error document must reach the client as a
+	# data frame and the stream must terminate — not hang, not close clean.
+	# m-stream-err rides a credential-file model like T7's m3 (unsigned
+	# ad-hoc file), plus a hidden servable model on the mock.
+	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+		-H 'Content-Type: application/json' \
+		-d '{"name":"m-stream-err","hidden":true}' >/dev/null 2>&1
+	cat > "$AUTH_DIR/provider-hub-streamerr.json" <<'EOF'
+{"kind":"provider-hub","type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-3","name":"se-1","models":["m-stream-err"]}
+EOF
+	SEOK=0
+	for i in $(seq 1 "$RUNTIME_POLL"); do
+		MODELS_JSON=$(models_list)
+		if json_has_model "$MODELS_JSON" "ollama-cloud/m-stream-err"; then SEOK=1; break; fi
+		sleep 1
+	done
+	if [ "$SEOK" != 1 ]; then
+		bad "T13b mid-stream error" "ollama-cloud/m-stream-err never published"
+	else
+		RESP=$(chat_headers "ollama-cloud/m-stream-err" '{"stream":true}')
+		if echo "$RESP" | grep -q 'upstream boom' && echo "$RESP" | grep -q '"error"'; then
+			ok "T13b mid-stream error document reached the client"
+		else
+			bad "T13b mid-stream error" "no error frame: $(echo "$RESP" | head -c 200)"
+		fi
+		# The stream must NOT end with a clean [DONE] after the error.
+		if echo "$RESP" | grep -q 'upstream boom'; then
+			TAIL=$(echo "$RESP" | grep -o 'data: .*' | tail -1)
+			if echo "$TAIL" | grep -q '\[DONE\]'; then
+				bad "T13b2 stream termination" "stream ended with [DONE] after upstream error"
+			else
+				ok "T13b2 no clean [DONE] after mid-stream error"
+			fi
+		else
+			skip "T13b2 stream termination" "no error frame observed"
+		fi
+	fi
+	# Cleanup: drop the ad-hoc credential file and the hidden model.
+	rm -f "$AUTH_DIR/provider-hub-streamerr.json"
+	curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/remove_model" \
+		-H 'Content-Type: application/json' -d '{"name":"m-stream-err"}' >/dev/null 2>&1
+
+	# T13c: other client paths (OpenAI Responses / Claude messages) keep the
+	# "data: " framing — the POC client only exposes /v1/chat/completions;
+	# the path table is unit-tested (TestNeedsSSEPrefixTable).
+	skip "T13c alternate-path SSE framing" "host exposes no /v1/responses or /v1/messages client route; unit covered"
+
+	# T13d: UI-managed instances must survive a host-side plugin.reconfigure.
+	# The harness cannot trigger host config reload; covered by
+	# TestMgmtOverlaySurvivesReconfigure + TestReconcilePrunesDroppedInstance.
+	skip "T13d reconfigure keeps UI-managed instances" "host config reload not exercisable from harness; unit covered"
 fi
 
 # ---------- summary -----------------------------------------------------------

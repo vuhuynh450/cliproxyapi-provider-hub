@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,8 +57,62 @@ func (e *Executor) ExecuteStream(ctx context.Context, req ExecRequest, streamID 
 		return nil, upstreamStatusError(p, stream.StatusCode(), nil, body)
 	}
 
-	go pump(stream, streamID, sink, NeedsSSEPrefix(req))
+	go pump(stream, streamID, sink, NeedsSSEPrefix(req), req.Model, e.warnf)
 	return http.Header{"Content-Type": []string{"text/event-stream"}}, nil
+}
+
+// rewriteChunkModel stamps the public "<instance>/<model>" id onto one SSE
+// data payload so clients never see the upstream model name. Rules:
+//   - "[DONE]" and data that does not parse as a JSON object pass through
+//     untouched (a warning is logged for invalid JSON);
+//   - error documents (top-level "error") keep their payload verbatim;
+//   - objects carrying "model" or "choices" get model=<public>; other JSON
+//     payloads pass through unmodified.
+func rewriteChunkModel(data, public string, warnf func(string, ...any)) []byte {
+	if strings.TrimSpace(data) == "[DONE]" {
+		return []byte(data)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(data), &doc); err != nil {
+		if warnf != nil {
+			warnf("provider-hub: non-JSON stream chunk passed through: %v", err)
+		}
+		return []byte(data)
+	}
+	if _, isErr := doc["error"]; isErr {
+		return []byte(data) // keep upstream error documents verbatim
+	}
+	if _, hasModel := doc["model"]; !hasModel {
+		if _, hasChoices := doc["choices"]; !hasChoices {
+			return []byte(data)
+		}
+	}
+	doc["model"] = public
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return []byte(data)
+	}
+	return out
+}
+
+// upstreamErrorDoc extracts a human-readable message from an upstream
+// {"error": ...} chunk (OpenAI object form or plain string).
+func upstreamErrorDoc(data string) (msg string, isErr bool) {
+	var doc map[string]any
+	if json.Unmarshal([]byte(data), &doc) != nil {
+		return "", false
+	}
+	raw, ok := doc["error"]
+	if !ok {
+		return "", false
+	}
+	switch e := raw.(type) {
+	case string:
+		return e, true
+	default:
+		b, _ := json.Marshal(e)
+		return string(b), true
+	}
 }
 
 // drainBody reads a bounded error body out of a failed stream open.
@@ -107,7 +162,15 @@ func (r *reader) Read(p []byte) (int, error) {
 // chat/completions clients the host wraps chunks in "data: " itself (bare
 // JSON frames); other client protocols go through a translator that
 // expects framed SSE, so the prefix is kept.
-func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bool) {
+//
+// Every emitted JSON chunk gets its "model" field rewritten to the public
+// "<instance>/<model>" id (upstream chunks carry the bare upstream name).
+// An upstream error document ({"error": ...}) is forwarded verbatim as the
+// final chunk and the stream is then closed WITH an error — never
+// silently closed as a success. A mid-stream transport failure
+// synthesizes one {"error": ...} chunk for the same reason: SSE clients
+// only see what arrives as data frames.
+func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bool, publicModel string, warnf func(string, ...any)) {
 	closed := false
 	finish := func(msg string) {
 		if !closed {
@@ -134,6 +197,15 @@ func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bo
 		}
 		return true
 	}
+	// emitErrorDoc makes a terminal upstream failure visible to the client
+	// before the stream closes with an error.
+	emitErrorDoc := func(msg string) {
+		doc, _ := json.Marshal(map[string]any{"error": map[string]any{
+			"message": msg,
+			"type":    "upstream_error",
+		}})
+		emit(string(doc))
+	}
 
 	r := &reader{s: stream}
 	scanner := bufio.NewScanner(r)
@@ -145,7 +217,14 @@ func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bo
 		}
 		data := strings.Join(dataLines, "\n")
 		dataLines = dataLines[:0]
-		return emit(data)
+		// An upstream error document is terminal: forward it verbatim,
+		// then close the stream with the error.
+		if msg, isErr := upstreamErrorDoc(data); isErr {
+			emit(data)
+			finish(fmt.Sprintf("provider-hub: upstream stream error: %s", msg))
+			return false
+		}
+		return emit(string(rewriteChunkModel(data, publicModel, warnf)))
 	}
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
@@ -167,7 +246,9 @@ func pump(stream upstream.Stream, streamID string, sink StreamSink, ssePrefix bo
 		}
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {
-		finish(fmt.Sprintf("provider-hub: upstream stream error: %v", err))
+		msg := fmt.Sprintf("provider-hub: upstream stream error: %v", err)
+		emitErrorDoc(msg)
+		finish(msg)
 		return
 	}
 	finish("")
