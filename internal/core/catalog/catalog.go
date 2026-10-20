@@ -26,6 +26,9 @@ type ModelInfo struct {
 	OwnedBy     string `json:"OwnedBy,omitempty"`
 	DisplayName string `json:"DisplayName,omitempty"`
 	Name        string `json:"Name,omitempty"`
+	// ContextLength is the discovered combined context window
+	// (0 = unknown; filled by adapters that can enrich, e.g. /api/show).
+	ContextLength int64 `json:"ContextLength,omitempty"`
 	// Capability surface mapped from discovery (tools/thinking/vision).
 	SupportedParameters      []string         `json:"SupportedParameters,omitempty"`
 	SupportedInputModalities []string         `json:"SupportedInputModalities,omitempty"`

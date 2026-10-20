@@ -1,6 +1,7 @@
 // Package providers holds the upstream adapter registry. Each adapter
 // knows how to discover the model list of one instance through the
-// upstream.Upstream transport (production: host.http.* callbacks).
+// upstream.Upstream transport (production: host.http.* callbacks), plus
+// optional hooks (request preparation, quota reads).
 package providers
 
 import (
@@ -20,6 +21,18 @@ import (
 // signatures stay short).
 type Instance = config.Instance
 
+// BaseURL returns the instance's effective upstream base URL (config
+// value or the adapter default from config.DefaultBaseURLs).
+func BaseURL(inst *Instance) string {
+	if inst == nil {
+		return ""
+	}
+	if strings.TrimSpace(inst.BaseURL) != "" {
+		return inst.BaseURL
+	}
+	return config.DefaultBaseURLs[inst.Adapter]
+}
+
 // Capabilities describes what a discovered model can do, mapped from
 // upstream-specific capability names.
 type Capabilities struct {
@@ -34,6 +47,12 @@ type Model struct {
 	ID           string
 	DisplayName  string
 	Capabilities Capabilities
+	// ContextLength is the model's combined context window when the
+	// adapter could enrich it (0 = unknown).
+	ContextLength int64
+	// ThinkingLevels lists accepted reasoning effort values (e.g.
+	// ["low","medium","high"]) when the adapter could enrich them.
+	ThinkingLevels []string
 	// Raw carries the adapter-specific discovery record for callers that
 	// want extra metadata (digest, sizes, owner...). Optional.
 	Raw json.RawMessage
@@ -46,16 +65,39 @@ type Adapter interface {
 	DiscoverModels(ctx context.Context, up upstream.Upstream, inst *Instance) ([]Model, error)
 }
 
+// RequestPreparer is an optional adapter hook that rewrites the outbound
+// /v1/chat/completions payload after the model field has been rewritten.
+// body is the marshalled JSON request; stream mirrors the forced
+// "stream" flag. The returned warnings describe dropped or downgraded
+// fields (logged by the executor); preparation never fails the request —
+// unsupported fields are stripped instead.
+type RequestPreparer interface {
+	PrepareChatRequest(body []byte, stream bool) (out []byte, warnings []string)
+}
+
+// Balancer is an optional adapter hook that reads account balance/quota
+// for one credential. Results should be cached briefly by the adapter —
+// upstreams rate-limit balance endpoints (Ollama Cloud: 10 req/min/user).
+type Balancer interface {
+	// Balance returns the raw balance document (adapter-specific shape)
+	// for key; errors are surfaced, not fatal.
+	Balance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
+}
+
 // discoveryTimeout bounds one catalog fetch; discovery is a background
 // poll, never on the request path.
 const discoveryTimeout = 30 * time.Second
+
+// callTimeout bounds auxiliary adapter calls (/api/show enrich, balance)
+// so a slow endpoint cannot stall a discovery pass.
+const callTimeout = 8 * time.Second
 
 // registry maps canonical adapter IDs to implementations. Registration is
 // package-static (adapters ship inside the .so; config-only providers use
 // openai-compat).
 var registry = map[string]Adapter{
 	config.AdapterOpenAICompat: openAICompat{},
-	config.AdapterOllamaCloud:  ollamaCloud{},
+	config.AdapterOllamaCloud:  newOllamaCloud(),
 }
 
 // Lookup returns the adapter for a canonical adapter ID (see
@@ -75,10 +117,36 @@ func Adapters() []string {
 	return out
 }
 
-// get performs one discovery GET through the transport, with optional
-// Bearer auth taken from the instance's first configured key (upstream
-// discovery endpoints accept or require it).
-func get(ctx context.Context, up upstream.Upstream, inst *Instance, path string) (upstream.Response, error) {
+// get performs one GET through the transport, with optional Bearer auth
+// taken from the instance's first configured key.
+func get(ctx context.Context, up upstream.Upstream, inst *Instance, path string, timeout time.Duration) (upstream.Response, error) {
+	return roundTrip(ctx, up, inst, upstream.Request{Method: http.MethodGet, URL: BaseURL(inst) + path}, timeout, keyHeader(inst, ""))
+}
+
+// post performs one JSON POST through the transport (e.g. /api/show).
+func post(ctx context.Context, up upstream.Upstream, inst *Instance, path string, payload []byte, timeout time.Duration) (upstream.Response, error) {
+	req := upstream.Request{
+		Method:  http.MethodPost,
+		URL:     BaseURL(inst) + path,
+		Headers: map[string][]string{"Content-Type": {"application/json"}},
+		Body:    payload,
+	}
+	return roundTrip(ctx, up, inst, req, timeout, keyHeader(inst, ""))
+}
+
+// keyHeader returns an Authorization header for an explicit key, or for
+// the instance's first configured key when key is empty ("" = no header).
+func keyHeader(inst *Instance, key string) map[string][]string {
+	if key == "" && inst != nil && len(inst.Keys) > 0 {
+		key = inst.Keys[0]
+	}
+	if key == "" {
+		return nil
+	}
+	return map[string][]string{"Authorization": {"Bearer " + key}}
+}
+
+func roundTrip(ctx context.Context, up upstream.Upstream, inst *Instance, req upstream.Request, timeout time.Duration, auth map[string][]string) (upstream.Response, error) {
 	if up == nil {
 		return upstream.Response{}, fmt.Errorf("no upstream transport configured")
 	}
@@ -86,125 +154,45 @@ func get(ctx context.Context, up upstream.Upstream, inst *Instance, path string)
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
-	callCtx, cancel := context.WithTimeout(callCtx, discoveryTimeout)
+	if timeout <= 0 {
+		timeout = discoveryTimeout
+	}
+	callCtx, cancel := context.WithTimeout(callCtx, timeout)
 	defer cancel()
-	req := upstream.Request{Method: http.MethodGet, URL: inst.BaseURL + path}
-	if len(inst.Keys) > 0 && inst.Keys[0] != "" {
-		req.Headers = map[string][]string{"Authorization": {"Bearer " + inst.Keys[0]}}
+	if req.Headers == nil {
+		req.Headers = map[string][]string{}
+	}
+	for k, vs := range auth {
+		req.Headers[k] = vs
 	}
 	resp, err := up.Do(callCtx, req)
 	if err != nil {
 		return upstream.Response{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return upstream.Response{}, fmt.Errorf("discovery GET %s: status %d", path, resp.StatusCode)
+		return upstream.Response{}, fmt.Errorf("%s %s: status %d", req.Method, req.URL, resp.StatusCode)
 	}
 	return resp, nil
 }
 
 func trimName(s string) string { return strings.TrimSpace(s) }
 
-// --- openai-compat ---------------------------------------------------------
-
-// openAICompat discovers via GET <base>/v1/models (OpenAI list shape).
-type openAICompat struct{}
-
-type openAIModelList struct {
-	Data []struct {
-		ID      string `json:"id"`
-		Created int64  `json:"created"`
-	} `json:"data"`
-}
-
-// DiscoverModels implements Adapter.
-func (openAICompat) DiscoverModels(ctx context.Context, up upstream.Upstream, inst *Instance) ([]Model, error) {
-	resp, err := get(ctx, up, inst, "/v1/models")
-	if err != nil {
-		return nil, err
+// ensureStreamUsage injects stream_options.include_usage so streaming
+// clients still receive a usage chunk on upstreams that support it
+// (Ollama Cloud does — RESEARCH-OLLAMA §5). A client-supplied
+// stream_options object is left untouched.
+func ensureStreamUsage(doc map[string]any, stream bool) {
+	if !stream {
+		return
 	}
-	var list openAIModelList
-	if err := json.Unmarshal(resp.Body, &list); err != nil {
-		return nil, fmt.Errorf("decode /v1/models: %w", err)
+	raw, exists := doc["stream_options"]
+	if !exists || raw == nil {
+		doc["stream_options"] = map[string]any{"include_usage": true}
+		return
 	}
-	out := make([]Model, 0, len(list.Data))
-	seen := map[string]struct{}{}
-	for _, m := range list.Data {
-		id := trimName(m.ID)
-		if id == "" {
-			continue
+	if opts, ok := raw.(map[string]any); ok {
+		if _, has := opts["include_usage"]; !has {
+			opts["include_usage"] = true
 		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, Model{ID: id})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
-}
-
-// --- ollamacloud -----------------------------------------------------------
-
-// ollamaCloud discovers via GET <base>/api/tags and keeps models whose
-// capabilities include "completion" (cloud lists "decision"/"vision"-only
-// entries that cannot serve chat).
-type ollamaCloud struct{}
-
-type ollamaTagsResponse struct {
-	Models []ollamaTagEntry `json:"models"`
-}
-
-type ollamaTagEntry struct {
-	Name         string   `json:"name"`
-	Model        string   `json:"model"`
-	Digest       string   `json:"digest"`
-	Capabilities []string `json:"capabilities"`
-}
-
-// DiscoverModels implements Adapter.
-func (ollamaCloud) DiscoverModels(ctx context.Context, up upstream.Upstream, inst *Instance) ([]Model, error) {
-	resp, err := get(ctx, up, inst, "/api/tags")
-	if err != nil {
-		return nil, err
-	}
-	var tags ollamaTagsResponse
-	if err := json.Unmarshal(resp.Body, &tags); err != nil {
-		return nil, fmt.Errorf("decode /api/tags: %w", err)
-	}
-	out := make([]Model, 0, len(tags.Models))
-	seen := map[string]struct{}{}
-	for _, e := range tags.Models {
-		caps := map[string]bool{}
-		for _, c := range e.Capabilities {
-			caps[strings.ToLower(strings.TrimSpace(c))] = true
-		}
-		// Only chat-capable models are published; decision-only entries
-		// (e.g. clef) cannot serve /v1/chat/completions.
-		if !caps["completion"] {
-			continue
-		}
-		name := trimName(e.Name)
-		if name == "" {
-			name = trimName(e.Model)
-		}
-		if name == "" {
-			continue
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		raw, _ := json.Marshal(e)
-		out = append(out, Model{
-			ID: name,
-			Capabilities: Capabilities{
-				Tools:    caps["tools"],
-				Thinking: caps["thinking"],
-				Vision:   caps["vision"],
-			},
-			Raw: raw,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
 }

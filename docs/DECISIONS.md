@@ -62,6 +62,10 @@ Requirement #1 ("chỉ cần cài một file `.so`") + #3/#11 (runtime add provi
 | D14 | `withOperation` wrapper: `host.http.operation_open` → `host.http.cancel` khi ctx done; degrade gracefully nếu host không trả operation_id | Cancellation propagation cho upstream qua host bridge | `upstream/host.go` |
 | D15 | Upstream 400 → `invalid_request` (non-retryable) | Hoàn thiện error taxonomy | `executor/errors.go` |
 
+| D16 | Push model updates bằng `catalog_rev` re-save auth file — `model.register`/`model.static` bị skip hoàn toàn dưới scope `oauth` (`adapters.go:48,247`); save-identical bị `authFileUnchanged` skip → cần content diff | Chỉ có `model.for_auth` re-run mới refresh model per-auth | Task 2 + host source |
+| D17 | Published set = discovery ∩ `models` (include-list nếu non-empty) − `exclude`; fallback config `models` khi chưa fetch | Tránh catalog rỗng lúc startup; manual override không đổi discovery | `catalog/dynamic.go` |
+| D18 | `refresh-interval` clamp 30s–1h, default 5m | Bảo vệ upstream; issue hiện trong `/status` | Task 2 |
+
 ## Quyết định mở — cần giải quyết trong v0.1.0
 
 - **O1**: `count_tokens` capability — khai hay để host fallback? (kiểm tra `token_counter` capability).

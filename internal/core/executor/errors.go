@@ -4,15 +4,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // upstreamStatusError maps an upstream HTTP failure onto the envelope
 // error. The upstream key is never included in messages.
-func upstreamStatusError(p Prepared, status int, body []byte) *StatusError {
+//
+// NOTE (verified against pluginabi): the RPC error envelope has no
+// retry-after field, so an upstream Retry-After header cannot be
+// forwarded structurally — it is appended to the message instead, and
+// the host's native cooldown still applies on 429/5xx.
+func upstreamStatusError(p Prepared, status int, headers http.Header, body []byte) *StatusError {
 	snippet := sanitizeUpstreamError(body)
 	msg := fmt.Sprintf("provider-hub: upstream %s returned %d for model %s", p.Inst.BaseURL, status, p.Inst.ID+"/"+p.UpstreamModel)
 	if snippet != "" {
 		msg += ": " + snippet
+	}
+	if ra := retryAfterValue(headers); ra != "" {
+		msg += " (retry-after: " + ra + ")"
 	}
 	code := "upstream_error"
 	retryable := false
@@ -31,6 +42,27 @@ func upstreamStatusError(p Prepared, status int, body []byte) *StatusError {
 		code = "invalid_request"
 	}
 	return &StatusError{Code: code, Message: msg, HTTPStatus: status, Retryable: retryable}
+}
+
+// retryAfterValue extracts a Retry-After header (seconds or HTTP-date);
+// returns "" when absent/unparseable.
+func retryAfterValue(headers http.Header) string {
+	if headers == nil {
+		return ""
+	}
+	v := strings.TrimSpace(headers.Get("Retry-After"))
+	if v == "" {
+		return ""
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d.Round(time.Second).String()
+		}
+	}
+	return ""
 }
 
 func classifyTransportError(p Prepared, err error) *StatusError {

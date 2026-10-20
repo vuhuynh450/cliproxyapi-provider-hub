@@ -64,3 +64,17 @@ plugins:
           keys: ["pb-key-1"]
           # include-list: only models intersecting discovery are published.
           models: ["m1"]
+        ollama-native:
+          # Task 3: exercises the ollamacloud adapter (/api/tags discovery,
+          # /api/show enrich, /api/balance). The read-only POC plugin only
+          # accepts adapter: openai-chat, so `adapter` stays openai-chat and
+          # the production build overrides via `hub-adapter`. Baseline
+          # impact on the POC plugin: it mints an extra auth (on-key-1)
+          # publishing no models — safe because it never enters routing.
+          adapter: openai-chat
+          hub-adapter: ollamacloud
+          base-url: "http://127.0.0.1:9901"
+          keys: ["on-key-1"]
+          # Empty models -> publishes the whole discovered /api/tags set.
+          # Clamped to the 30s minimum (same as ollama-cloud).
+          refresh-interval: 3s

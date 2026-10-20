@@ -56,7 +56,13 @@ type rawConfig struct {
 }
 
 type rawInstance struct {
-	Adapter         string   `yaml:"adapter"`
+	Adapter string `yaml:"adapter"`
+	// HubAdapter overrides `adapter` for this build only. It exists so a
+	// shared POC config can keep `adapter: openai-chat` (the only value
+	// the read-only POC plugin accepts) while the production build runs
+	// the real adapter named by hub-adapter.
+	HubAdapter      string   `yaml:"hub-adapter"`
+	HubAdapterSnake string   `yaml:"hub_adapter"`
 	BaseURL         string   `yaml:"base-url"`
 	BaseURLSnake    string   `yaml:"base_url"`
 	Keys            []string `yaml:"keys"`
@@ -85,6 +91,14 @@ const (
 	RefreshIntervalMin     = 30 * time.Second
 	RefreshIntervalMax     = time.Hour
 )
+
+// DefaultBaseURLs supplies the upstream base URL when an instance omits
+// base-url. Only adapters with a canonical public endpoint are listed;
+// the rest still require an explicit base-url. Kept here (not in the
+// providers package) to avoid an import cycle.
+var DefaultBaseURLs = map[string]string{
+	AdapterOllamaCloud: "https://ollama.com",
+}
 
 // NormalizeAdapter maps a configured adapter name to its canonical form
 // and reports whether it is supported.
@@ -171,17 +185,35 @@ func Parse(data []byte) (Config, []Issue, error) {
 		if err := validateInstanceID(instID); err != nil {
 			return Config{}, nil, fmt.Errorf("instances.%s: invalid id: %v", id, err)
 		}
-		adapter, ok := NormalizeAdapter(strings.TrimSpace(ri.Adapter))
+		// hub-adapter (or hub_adapter) wins over adapter when present.
+		adapterName := strings.TrimSpace(ri.HubAdapter)
+		if adapterName == "" {
+			adapterName = strings.TrimSpace(ri.HubAdapterSnake)
+		}
+		if adapterName == "" {
+			adapterName = strings.TrimSpace(ri.Adapter)
+		}
+		adapter, ok := NormalizeAdapter(adapterName)
 		if !ok {
-			return Config{}, nil, fmt.Errorf("instances.%s.adapter: unsupported adapter %q", instID, strings.TrimSpace(ri.Adapter))
+			return Config{}, nil, fmt.Errorf("instances.%s.adapter: unsupported adapter %q", instID, adapterName)
 		}
 		base := ri.BaseURL
 		if base == "" {
 			base = ri.BaseURLSnake
 		}
-		baseURL, err := NormalizeBaseURL(base)
-		if err != nil {
-			return Config{}, nil, fmt.Errorf("instances.%s.base-url: %v", instID, err)
+		var baseURL string
+		if strings.TrimSpace(base) == "" {
+			// Adapters with a canonical public endpoint may omit base-url.
+			baseURL = DefaultBaseURLs[adapter]
+			if baseURL == "" {
+				return Config{}, nil, fmt.Errorf("instances.%s.base-url: must not be empty (adapter %q has no default)", instID, adapter)
+			}
+		} else {
+			var err error
+			baseURL, err = NormalizeBaseURL(base)
+			if err != nil {
+				return Config{}, nil, fmt.Errorf("instances.%s.base-url: %v", instID, err)
+			}
 		}
 		refresh := ri.RefreshInterval
 		if refresh == "" {

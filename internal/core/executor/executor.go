@@ -17,6 +17,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
 
 // requestPathMetadataKey is set by the host to the inbound API path so the
@@ -87,6 +88,9 @@ type Deps interface {
 type Executor struct {
 	Deps     Deps
 	Upstream upstream.Upstream
+	// Warnf receives adapter preparation warnings (dropped fields,
+	// downgraded features). Nil is fine — warnings are dropped.
+	Warnf func(level, format string, args ...any)
 }
 
 // Prepared is a resolved execution context for one request.
@@ -95,6 +99,14 @@ type Prepared struct {
 	UpstreamKey   string
 	UpstreamModel string
 	Payload       []byte
+	// Warnings are adapter preparation notes for this request.
+	Warnings []string
+}
+
+func (e *Executor) warnf(format string, args ...any) {
+	if e.Warnf != nil {
+		e.Warnf("warn", format, args...)
+	}
 }
 
 // Prepare resolves the credential's instance, re-verifies the binding, and
@@ -150,7 +162,25 @@ func (e *Executor) Prepare(req ExecRequest, stream bool) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, statusf(http.StatusBadRequest, "invalid_request", "provider-hub: cannot rewrite model field: %v", err)
 	}
-	return Prepared{Inst: inst, UpstreamKey: key, UpstreamModel: model, Payload: body}, nil
+	p := Prepared{Inst: inst, UpstreamKey: key, UpstreamModel: model, Payload: body}
+	// Adapter-specific request preparation (field restrictions,
+	// stream_options injection). Warnings are logged; the request
+	// itself is never failed by preparation. NormalizeAdapter covers
+	// legacy aliases in hand-built (non-parsed) instances.
+	if adapterID, _ := config.NormalizeAdapter(inst.Adapter); adapterID != "" {
+		if adapter := providers.Lookup(adapterID); adapter != nil {
+			if prep, ok := adapter.(providers.RequestPreparer); ok {
+				if out, warnings := prep.PrepareChatRequest(body, stream); len(out) > 0 {
+					p.Payload = out
+					p.Warnings = warnings
+					for _, w := range warnings {
+						e.warnf("provider-hub: %s/%s: %s", inst.ID, model, w)
+					}
+				}
+			}
+		}
+	}
+	return p, nil
 }
 
 // RewriteModel sets payload["model"]=upstream and forces "stream" to the
@@ -211,7 +241,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, 
 		return ExecResponse{}, classifyTransportError(p, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return ExecResponse{}, upstreamStatusError(p, resp.StatusCode, resp.Body)
+		return ExecResponse{}, upstreamStatusError(p, resp.StatusCode, http.Header(resp.Headers), resp.Body)
 	}
 	// Echo the public model ID back to the client (upstream bodies carry
 	// the bare upstream name).

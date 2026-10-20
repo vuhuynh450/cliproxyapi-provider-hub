@@ -49,7 +49,11 @@ func (e *Executor) ExecuteStream(ctx context.Context, req ExecRequest, streamID 
 	if stream.StatusCode() < 200 || stream.StatusCode() > 299 {
 		defer stream.Close()
 		body := drainBody(stream, maxErrorBodyBytes)
-		return nil, upstreamStatusError(p, stream.StatusCode(), body)
+		// upstream.Stream exposes no response headers (host stream
+		// bridge drops them), so Retry-After on a failed stream open is
+		// unavailable — documented gap, same as the non-stream path's
+		// envelope limitation.
+		return nil, upstreamStatusError(p, stream.StatusCode(), nil, body)
 	}
 
 	go pump(stream, streamID, sink, NeedsSSEPrefix(req))

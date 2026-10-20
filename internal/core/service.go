@@ -102,7 +102,7 @@ func New(host Host, version string, opts Options) *Service {
 		// service, so it is built after s exists.
 		s.catalog = catalog.NewDynamic(opts.Upstream, s.pushCatalogModels, s.logf)
 	}
-	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream}
+	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream, Warnf: s.logf}
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
 	return s
 }

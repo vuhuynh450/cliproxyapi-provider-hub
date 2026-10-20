@@ -30,7 +30,26 @@ type chatRequest struct {
 	// per-credential failover.
 	Force429Key string `json:"force429_key"`
 	KeyPrefix   string `json:"key_prefix"`
+	// Tools/ToolChoice/Messages support the tool-calling pass-through
+	// fixtures (Task 3 T11b/c).
+	Tools      json.RawMessage `json:"tools"`
+	ToolChoice json.RawMessage `json:"tool_choice"`
+	Messages   []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
 }
+
+// toolCallsFixture is the canned assistant tool-call the mock emits when a
+// request carries a non-empty "tools" array (OpenAI-compat shape).
+var toolCallsFixture = []map[string]any{{
+	"id":   "call_mock_1",
+	"type": "function",
+	"function": map[string]any{
+		"name":      "get_weather",
+		"arguments": `{"location":"mockville"}`,
+	},
+}}
 
 // debugEntry is one recorded upstream request. The masked credential is
 // emitted twice: "auth_header_masked" (task spec) and "auth" (contract §5
@@ -143,13 +162,99 @@ func (s *server) handleTags(w http.ResponseWriter, r *http.Request) {
 			"model":        m,
 			"modified_at":  s.started.UTC().Format(time.RFC3339),
 			"size":         0,
-			"digest":       "abc",
+			"digest":       "abc-" + m,
 			"details":      map[string]any{},
 			"capabilities": caps,
 		})
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
+// handleShow serves Ollama POST /api/show {"model":name}: model_info with
+// a deterministic context_length plus thinking values and capabilities.
+// Used by the ollamacloud adapter's enrich pass (T11e).
+func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Model string `json:"model"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	name := strings.TrimSpace(req.Model)
+	s.mu.Lock()
+	_, known := s.models[name]
+	s.mu.Unlock()
+	if name == "" || !known {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "model not found: " + name})
+		return
+	}
+	ctxLen := 32768
+	if name == "m5" {
+		ctxLen = 131072 // distinct value so T11e can tell enrich ran
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"modelfile":    "# mock",
+		"parameters":   "",
+		"template":     "",
+		"details":      map[string]any{},
+		"capabilities": []string{"completion", "tools", "thinking", "vision"},
+		"model_info": map[string]any{
+			"mock.context_length":   ctxLen,
+			"mock.embedding_length": 768,
+		},
+		"thinking": map[string]any{"values": []string{"low", "high"}, "default": "low"},
+	})
+}
+
+// handleBalance serves Ollama GET /api/balance: a static credit snapshot
+// for the T11f /status quota surface. The requesting key is required.
+func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
+	auth := r.Header.Get("Authorization")
+	key := strings.TrimPrefix(strings.TrimSpace(auth), "Bearer ")
+	if _, ok := s.keys[key]; !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid api key"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"included": map[string]any{
+			"balance_usd":   9.75,
+			"allowance_usd": 10.0,
+			"period":        map[string]any{"from": "2026-10-01T00:00:00Z", "until": "2026-11-01T00:00:00Z"},
+		},
+		"purchased": map[string]any{"balance_usd": 0.0},
+		"key":       maskKey(key),
+	})
+}
+
+// debugKeyRequest is the /__debug/add_key payload: keys added at runtime
+// so an instance can mint credentials the launcher did not pre-seed
+// (run_poc.sh is immutable; T11's on-key-1 rides this endpoint).
+type debugKeyRequest struct {
+	Key string `json:"key"`
+}
+
+func (s *server) handleDebugAddKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req debugKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	key := strings.TrimSpace(req.Key)
+	if key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key required"})
+		return
+	}
+	s.mu.Lock()
+	s.keys[key] = maskKey(key)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"added": maskKey(key)})
 }
 
 // debugModelRequest is the /__debug/{add,remove}_model payload. add_model
@@ -247,6 +352,22 @@ func (s *server) should429(key string, trigger bool) bool {
 	return true
 }
 
+// wantsTools reports whether the request advertises a non-empty tools array.
+func (req chatRequest) wantsTools() bool {
+	var tools []any
+	return json.Unmarshal(req.Tools, &tools) == nil && len(tools) > 0
+}
+
+// hasToolResult reports whether a role:"tool" message is present.
+func (req chatRequest) hasToolResult() bool {
+	for _, m := range req.Messages {
+		if m.Role == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -258,6 +379,9 @@ func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string)
 		"KEY=" + keyLabel + " ",
 		"MARKER_OK",
 	}
+	if req.hasToolResult() {
+		parts = append(parts, " TOOL_RESULT_SEEN")
+	}
 	for i, p := range parts {
 		chunk := map[string]any{
 			"id":      "chatcmpl-x",
@@ -267,6 +391,26 @@ func (s *server) stream(w http.ResponseWriter, req chatRequest, keyLabel string)
 			"choices": []map[string]any{{
 				"index": 0,
 				"delta": deltaFor(i, p),
+			}},
+		}
+		b, _ := json.Marshal(chunk)
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	// Tool-calling fixture: a request carrying tools gets a tool_calls
+	// delta chunk (OpenAI streaming shape).
+	if req.wantsTools() {
+		chunk := map[string]any{
+			"id":      "chatcmpl-x",
+			"object":  "chat.completion.chunk",
+			"created": time.Now().Unix(),
+			"model":   req.Model,
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"tool_calls": toolCallsFixture},
+				"finish_reason": "tool_calls",
 			}},
 		}
 		b, _ := json.Marshal(chunk)
@@ -380,18 +524,32 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	content := "UPSTREAM=" + s.name + " KEY=" + label + " MARKER_OK"
+	finish := "stop"
+	var messageToolCalls any
+	if body.hasToolResult() {
+		content += " TOOL_RESULT_SEEN"
+	}
+	if body.wantsTools() {
+		// Tool-calling fixture: assistant responds with tool_calls.
+		messageToolCalls = toolCallsFixture
+		finish = "tool_calls"
+	}
+	message := map[string]any{
+		"role":    "assistant",
+		"content": content,
+	}
+	if messageToolCalls != nil {
+		message["tool_calls"] = messageToolCalls
+	}
 	writeJSON(w, status, map[string]any{
 		"id":      "chatcmpl-x",
 		"object":  "chat.completion",
 		"created": time.Now().Unix(),
 		"model":   body.Model,
 		"choices": []map[string]any{{
-			"index": 0,
-			"message": map[string]any{
-				"role":    "assistant",
-				"content": content,
-			},
-			"finish_reason": "stop",
+			"index":         0,
+			"message":       message,
+			"finish_reason": finish,
 		}},
 		"usage": map[string]any{
 			"prompt_tokens":     3,
@@ -452,10 +610,13 @@ func main() {
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
 	mux.HandleFunc("/v1/models", s.handleModels)
 	mux.HandleFunc("/api/tags", s.handleTags)
+	mux.HandleFunc("/api/show", s.handleShow)
+	mux.HandleFunc("/api/balance", s.handleBalance)
 	mux.HandleFunc("/__debug/requests", s.handleDebugRequests)
 	mux.HandleFunc("/__debug/reset", s.handleDebugReset)
 	mux.HandleFunc("/__debug/add_model", s.handleDebugAddModel)
 	mux.HandleFunc("/__debug/remove_model", s.handleDebugRemoveModel)
+	mux.HandleFunc("/__debug/add_key", s.handleDebugAddKey)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

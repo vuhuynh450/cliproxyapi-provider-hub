@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -47,6 +48,9 @@ type Status struct {
 	DiscoveredCount int       `json:"discovered_count"`
 	PublishedCount  int       `json:"published_count"`
 	RefreshInterval string    `json:"refresh_interval"`
+	// ContextLengths maps upstream model name -> discovered context
+	// window for models the adapter could enrich (0/omitted = unknown).
+	ContextLengths map[string]int64 `json:"context_lengths,omitempty"`
 }
 
 // Dynamic is the discovery-backed Source. For each configured instance it
@@ -176,6 +180,9 @@ func (d *Dynamic) ModelMeta(instID, upstream string) ModelInfo {
 		if m.DisplayName != "" {
 			info.DisplayName = m.DisplayName
 		}
+		if m.ContextLength > 0 {
+			info.ContextLength = m.ContextLength
+		}
 		if m.Capabilities.Tools {
 			info.SupportedParameters = []string{"tools"}
 		}
@@ -183,7 +190,11 @@ func (d *Dynamic) ModelMeta(instID, upstream string) ModelInfo {
 			info.SupportedInputModalities = []string{"text", "image"}
 		}
 		if m.Capabilities.Thinking {
-			info.Thinking = &ThinkingSupport{ZeroAllowed: true, DynamicAllowed: true}
+			info.Thinking = &ThinkingSupport{
+				ZeroAllowed:    true,
+				DynamicAllowed: true,
+				Levels:         m.ThinkingLevels,
+			}
 		}
 		return info
 	}
@@ -210,8 +221,48 @@ func (d *Dynamic) Status(instID string) Status {
 		out.Stale = snap.Stale
 		out.Err = snap.Err
 		out.DiscoveredCount = len(snap.Models)
+		for _, m := range snap.Models {
+			if m.ContextLength > 0 {
+				if out.ContextLengths == nil {
+					out.ContextLengths = map[string]int64{}
+				}
+				out.ContextLengths[m.ID] = m.ContextLength
+			}
+		}
 	}
 	return out
+}
+
+// InstanceQuota returns per-key balance snapshots for instances whose
+// adapter implements providers.Balancer (e.g. ollamacloud /api/balance).
+// Unknown adapters and missing transports yield a nil map (the caller
+// simply omits the quota field). Individual key failures are reported
+// per entry; the call never fails wholesale.
+func (d *Dynamic) InstanceQuota(ctx context.Context, inst *config.Instance) map[string]QuotaEntry {
+	if d == nil || d.Upstream == nil || inst == nil {
+		return nil
+	}
+	adapter, ok := providers.Lookup(inst.Adapter).(providers.Balancer)
+	if !ok || adapter == nil {
+		return nil
+	}
+	out := make(map[string]QuotaEntry, len(inst.Keys))
+	for _, key := range inst.Keys {
+		raw, err := adapter.Balance(ctx, d.Upstream, inst, key)
+		entry := QuotaEntry{Balance: raw}
+		if err != nil {
+			entry.Error = err.Error()
+		}
+		out[key] = entry
+	}
+	return out
+}
+
+// QuotaEntry is one credential's balance snapshot for /status. Balance
+// carries the adapter's raw document (e.g. the /api/balance JSON).
+type QuotaEntry struct {
+	Balance json.RawMessage `json:"balance,omitempty"`
+	Error   string          `json:"error,omitempty"`
 }
 
 // Sync implements Source: starts loops for new instances, restarts loops

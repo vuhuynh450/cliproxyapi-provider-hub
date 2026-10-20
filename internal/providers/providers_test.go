@@ -49,8 +49,15 @@ func TestOpenAICompatDiscover(t *testing.T) {
 
 func TestOllamaCloudDiscoverFiltersCapabilities(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/tags" {
+		switch r.URL.Path {
+		case "/api/tags":
+		case "/api/show":
+			// enrich is best-effort: 404 keeps the discovered model.
+			w.WriteHeader(http.StatusNotFound)
+			return
+		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
+			return
 		}
 		fmt.Fprint(w, `{"models":[
 			{"name":"gemma4:31b","model":"gemma4:31b","digest":"abc",

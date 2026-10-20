@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/url"
 	"sort"
+	"time"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
 
@@ -63,6 +65,25 @@ func (s *Service) statusPayload() map[string]any {
 			Status(instID string) catalog.Status
 		}); ok {
 			entry["catalog"] = dyn.Status(inst.ID)
+		}
+		// Quota surface: adapters implementing providers.Balancer report
+		// per-key balances (masked key -> raw /api/balance document).
+		// quota_provider RPC capability is intentionally not claimed —
+		// see Task 3 deviation note in docs (capability lives in the
+		// read-only ABI layer; this is the documented fallback).
+		if q, ok := s.catalog.(interface {
+			InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry
+		}); ok && len(inst.Keys) > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			quota := q.InstanceQuota(ctx, inst)
+			cancel()
+			if len(quota) > 0 {
+				masked := make(map[string]catalog.QuotaEntry, len(quota))
+				for k, v := range quota {
+					masked[auth.MaskKey(k)] = v
+				}
+				entry["quota"] = masked
+			}
 		}
 		instances = append(instances, entry)
 	}

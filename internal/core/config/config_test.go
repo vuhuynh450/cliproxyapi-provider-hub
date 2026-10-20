@@ -92,6 +92,53 @@ func TestParseDefaultAdapter(t *testing.T) {
 	}
 }
 
+func TestParseHubAdapterOverride(t *testing.T) {
+	doc := `instances:
+  a:
+    adapter: openai-chat
+    hub-adapter: ollamacloud
+    base-url: "http://x"
+    keys: ["k"]
+`
+	cfg, _, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Instances["a"].Adapter != AdapterOllamaCloud {
+		t.Fatalf("hub-adapter override = %q", cfg.Instances["a"].Adapter)
+	}
+	// snake_case variant.
+	doc = strings.Replace(doc, "hub-adapter", "hub_adapter", 1)
+	cfg, _, err = Parse([]byte(doc))
+	if err != nil || cfg.Instances["a"].Adapter != AdapterOllamaCloud {
+		t.Fatalf("hub_adapter = %q, err=%v", cfg.Instances["a"].Adapter, err)
+	}
+}
+
+func TestParseOllamaCloudDefaultBaseURL(t *testing.T) {
+	doc := `instances:
+  a:
+    adapter: ollamacloud
+    keys: ["k"]
+`
+	cfg, _, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := cfg.Instances["a"].BaseURL; got != "https://ollama.com" {
+		t.Fatalf("default base-url = %q", got)
+	}
+	// Other adapters still require an explicit base-url.
+	doc = `instances:
+  b:
+    adapter: openai-compat
+    keys: ["k"]
+`
+	if _, _, err := Parse([]byte(doc)); err == nil {
+		t.Fatal("openai-compat accepted without base-url")
+	}
+}
+
 func TestParseInvalid(t *testing.T) {
 	cases := map[string]string{
 		"bad yaml":         "instances: [unclosed",

@@ -17,7 +17,9 @@ Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC 
 
 Đưa `poc/plugin` thành `cmd/provider-hub` + `internal/{abi,core/*}` ở root module `github.com/vuhuynh450/cliproxyapi-provider-hub`. Giữ nguyên ABI glue (đã verify host thật). Tách `internal/hub` → `core/{config,registry,auth,catalog,executor,streaming}`. Chuyển upstream call sang `host.http.*` callbacks (`host.http.do`, `host.http.do_stream`, `host.http.cancel`). Unit test cho config parse, classifyCredential, sig, error mapping, chunk formatting.
 
-### Task 2 — Dynamic model discovery (catalog)
+### Task 2 — Dynamic model discovery (catalog) ✅ DONE (commit 66a13bb, 2026-10-20)
+
+`internal/providers` adapter registry (`openai-compat`, `ollamacloud`); `catalog.Dynamic` per-instance atomic snapshot + refresh loop (clamp 30s–1h); published set = discovery ∩ include − exclude, fallback config trước fetch đầu; push qua `catalog_rev` re-save (verified: watcher→`model.for_auth` re-run; save-identical bị host skip qua `authFileUnchanged`). T10a–c2 PASS: add 20s, retract 30s, removed→400 `unknown provider for model`.
 
 `catalog` service per instance: `GET <base>/api/tags` (ollamacloud) / `GET <base>/v1/models` (generic) → lọc `capabilities` chứa `completion`; cache `atomic.Pointer`; refresh interval config; last-known-good khi lỗi; `model.for_auth` đọc catalog snapshot của instance thay vì config `models` tĩnh (giữ override `models` nếu user muốn khóa list). Auth dir models mới → conductor pick-up (đã verify qua T7). Manual include/exclude. Không block register khi discovery fail.
 

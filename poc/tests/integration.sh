@@ -144,6 +144,7 @@ if [ "$PLUGIN_OK" = 0 ]; then
 	skip "T8 management routes" "plugin absent"
 	skip "T9 wrong-instance key" "plugin absent"
 	skip "T10 dynamic discovery" "plugin absent"
+	skip "T11 ollamacloud adapter" "plugin absent"
 else
 	# ---------- T2 instance routing -------------------------------------------
 	dreset "$MOCK_A"; dreset "$MOCK_B"
@@ -405,6 +406,97 @@ EOF
 			ok "T10c2 removed model request rejected (http=$CODE: $(echo "$BC" | head -c 100))"
 		else
 			bad "T10c2 removed model call" "unexpected success: http=$CODE $(echo "$BC" | head -c 120)"
+		fi
+	fi
+
+	# ---------- T11 ollamacloud adapter (Task 3) -------------------------------
+	# The ollama-native instance declares adapter: openai-chat +
+	# hub-adapter: ollamacloud (the read-only POC plugin only accepts
+	# openai-chat; the production build honors hub-adapter). Detect the
+	# production adapter via /status. on-key-1 is not pre-seeded by
+	# run_poc.sh (immutable), so it is added to the mock at runtime.
+	STATUS_JSON=$(curl -sS --max-time 10 "$HOST/v0/management/plugins/provider-hub/status" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	NATIVE_OK=0
+	echo "$STATUS_JSON" | jq -e '[.instances[]? | select(.id=="ollama-native" and .adapter=="ollamacloud")] | length == 1' >/dev/null 2>&1 && NATIVE_OK=1
+
+	if [ "$NATIVE_OK" = 0 ]; then
+		skip "T11 ollamacloud adapter" "no ollama-native/ollamacloud instance (plugin without Task 3)"
+	else
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_key" \
+			-H 'Content-Type: application/json' -d '{"key":"on-key-1"}' >/dev/null 2>&1
+
+		# T11a0: /api/tags discovery publishes the shared mock catalog
+		# under the ollama-native prefix (models list is empty -> full set).
+		N1OK=0; ELAPSED=0
+		for i in $(seq 1 80); do
+			MODELS_JSON=$(models_list)
+			if json_has_model "$MODELS_JSON" "ollama-native/m1"; then N1OK=1; break; fi
+			sleep 1; ELAPSED=$i
+		done
+		if [ "$N1OK" = 1 ]; then
+			ok "T11a0 /api/tags discovery: ollama-native/m1 published (${ELAPSED}s)"
+		else
+			bad "T11a0 /api/tags discovery" "ollama-native/m1 absent after ${ELAPSED}s"
+		fi
+
+		# T11a: a model that only exists in /api/tags appears via discovery.
+		curl -fsS --max-time 5 -X POST "$MOCK_A/__debug/add_model" \
+			-H 'Content-Type: application/json' -d '{"name":"m5"}' >/dev/null 2>&1
+		M5OK=0; ELAPSED=0
+		for i in $(seq 1 100); do
+			sleep 1; ELAPSED=$i
+			MODELS_JSON=$(models_list)
+			if json_has_model "$MODELS_JSON" "ollama-native/m5"; then M5OK=1; break; fi
+		done
+		if [ "$M5OK" = 1 ]; then
+			ok "T11a /api/tags discovery: ollama-native/m5 appeared in ${ELAPSED}s"
+		else
+			bad "T11a /api/tags discovery" "ollama-native/m5 absent after ${ELAPSED}s"
+		fi
+
+		# T11b: tool calling pass-through — tools[] reaches the upstream
+		# untouched; the mock answers with a tool_calls fixture.
+		B=$(chat "ollama-native/m1" '{"tools":[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"location":{"type":"string"}}}}}]}')
+		if echo "$B" | jq -e '.choices[0].message.tool_calls[0].function.name == "get_weather"' >/dev/null 2>&1; then
+			ok "T11b tools pass-through -> upstream answered tool_calls"
+		else
+			bad "T11b tools pass-through" "$(echo "$B" | head -c 200)"
+		fi
+
+		# T11c: role:"tool" messages pass through; the mock echoes a marker.
+		B=$(chat "ollama-native/m1" '{"messages":[{"role":"tool","tool_call_id":"call_mock_1","content":"sunny"},{"role":"user","content":"hi"}]}')
+		if echo "$B" | grep -q 'TOOL_RESULT_SEEN'; then
+			ok "T11c role:tool message accepted by upstream"
+		else
+			bad "T11c role:tool message" "$(echo "$B" | head -c 160)"
+		fi
+
+		# T11d: adapter injects stream_options.include_usage on streaming
+		# requests that lack it — the mock only emits a usage chunk when
+		# it sees that field.
+		RESP=$(chat_headers "ollama-native/m1" '{"stream":true}')
+		if echo "$RESP" | grep -q '"usage"'; then
+			ok "T11d stream_options.include_usage injected -> usage chunk present"
+		else
+			bad "T11d stream usage" "no usage chunk: $(echo "$RESP" | head -c 200)"
+		fi
+
+		# T11e: /api/show enrich — m5 carries the mock's 131072 context
+		# window in the catalog status surface.
+		STATUS_JSON=$(curl -sS --max-time 15 "$HOST/v0/management/plugins/provider-hub/status" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+		if echo "$STATUS_JSON" | jq -e '.instances[]? | select(.id=="ollama-native") | .catalog.context_lengths["m5"] == 131072' >/dev/null 2>&1; then
+			ok "T11e /api/show enrich: context_lengths.m5 == 131072 in /status"
+		else
+			bad "T11e /api/show enrich" "$(echo "$STATUS_JSON" | jq -c '.instances[]? | select(.id=="ollama-native") | .catalog' 2>/dev/null | head -c 200)"
+		fi
+
+		# T11f: quota surface — /api/balance exposed per masked key.
+		if echo "$STATUS_JSON" | jq -e '.instances[]? | select(.id=="ollama-native") | .quota["on-k***1"].balance.included.balance_usd == 9.75' >/dev/null 2>&1; then
+			ok "T11f quota: /api/balance surfaced in /status (masked key)"
+		else
+			bad "T11f quota" "$(echo "$STATUS_JSON" | jq -c '.instances[]? | select(.id=="ollama-native") | .quota' 2>/dev/null | head -c 200)"
 		fi
 	fi
 fi

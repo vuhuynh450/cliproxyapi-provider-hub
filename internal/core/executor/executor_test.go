@@ -62,6 +62,12 @@ func mkInstance(id, base string, keys, models []string) *config.Instance {
 	return inst
 }
 
+func mkInstanceAdapter(id, adapter, base string, keys, models []string) *config.Instance {
+	inst := mkInstance(id, base, keys, models)
+	inst.Adapter = adapter
+	return inst
+}
+
 func depsFor(base string) *fakeDeps {
 	cfg := config.Config{Instances: map[string]*config.Instance{
 		"ollama-cloud": mkInstance("ollama-cloud", base, []string{"oc-key-1", "oc-key-2"}, []string{"m1", "m2"}),
@@ -366,6 +372,111 @@ func TestExecuteErrorDoesNotLeakKey(t *testing.T) {
 	}
 	if strings.Contains(se2.Message, key) {
 		t.Fatalf("transport error leaks key: %q", se2.Message)
+	}
+}
+
+func TestExecuteRetryAfterForwardedToMessage(t *testing.T) {
+	up := &fakeUpstream{resp: upstream.Response{
+		StatusCode: 429,
+		Headers:    map[string][]string{"Retry-After": {"30"}},
+		Body:       []byte(`{"error":"rate limited"}`),
+	}}
+	ex := newExecutor(depsFor("http://x"), up)
+	_, err := ex.Execute(context.Background(), execReq("ollama-cloud/m1", ocStorage("oc-key-1")))
+	var se *StatusError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected StatusError, got %v", err)
+	}
+	if se.Code != "quota_exceeded" || !se.Retryable {
+		t.Fatalf("err = %+v", se)
+	}
+	if !strings.Contains(se.Message, "retry-after: 30s") {
+		t.Fatalf("Retry-After not surfaced in message: %q", se.Message)
+	}
+}
+
+// --- Adapter request preparation (Task 3) ---------------------------------
+
+func TestPrepareStripsUnsupportedForOllamaCloud(t *testing.T) {
+	d := depsFor("http://x")
+	d.cfg.Instances["ollama-native"] = mkInstanceAdapter("ollama-native", config.AdapterOllamaCloud, "http://x", []string{"on-key-1"}, []string{"m1"})
+	ex := newExecutor(d, &fakeUpstream{})
+	var warns []string
+	ex.Warnf = func(_ string, format string, args ...any) { warns = append(warns, fmt.Sprintf(format, args...)) }
+
+	req := ExecRequest{
+		AuthID: "a1", Model: "ollama-native/m1",
+		Payload:        []byte(`{"model":"ollama-native/m1","messages":[{"role":"user","content":"hi"}],"tool_choice":"auto","n":3}`),
+		AuthAttributes: map[string]string{"instance": "ollama-native"},
+		StorageJSON:    []byte(`{"type":"provider-hub","instance":"ollama-native","upstream_key":"on-key-1"}`),
+	}
+	p, err := ex.Prepare(req, false)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(p.Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := doc["tool_choice"]; has {
+		t.Fatal("tool_choice not stripped for ollamacloud")
+	}
+	if _, has := doc["n"]; has {
+		t.Fatal("n not stripped for ollamacloud")
+	}
+	if len(p.Warnings) == 0 || len(warns) == 0 {
+		t.Fatalf("warnings missing: prepared=%v logged=%v", p.Warnings, warns)
+	}
+}
+
+func TestPrepareInjectsStreamUsage(t *testing.T) {
+	// openai-compat adapter (depsFor uses AdapterOpenAIChat -> canonical
+	// openai-compat via the registry? No: Lookup keys on the canonical
+	// ID only — set it explicitly).
+	d := depsFor("http://x")
+	d.cfg.Instances["ollama-cloud"].Adapter = config.AdapterOpenAICompat
+	ex := newExecutor(d, &fakeUpstream{})
+	req := execReq("ollama-cloud/m1", ocStorage("oc-key-1"))
+	p, err := ex.Prepare(req, true)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(p.Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	opts, _ := doc["stream_options"].(map[string]any)
+	if opts["include_usage"] != true {
+		t.Fatalf("stream_options.include_usage not injected: %v", doc)
+	}
+}
+
+func TestPrepareToolCallsPassThrough(t *testing.T) {
+	d := depsFor("http://x")
+	d.cfg.Instances["ollama-native"] = mkInstanceAdapter("ollama-native", config.AdapterOllamaCloud, "http://x", []string{"on-key-1"}, []string{"m1"})
+	ex := newExecutor(d, &fakeUpstream{})
+	payload := `{"model":"ollama-native/m1","messages":[{"role":"tool","tool_call_id":"c1","content":"x"}],"tools":[{"type":"function","function":{"name":"f"}}]}`
+	req := ExecRequest{
+		AuthID: "a1", Model: "ollama-native/m1",
+		Payload:        []byte(payload),
+		AuthAttributes: map[string]string{"instance": "ollama-native"},
+		StorageJSON:    []byte(`{"type":"provider-hub","instance":"ollama-native","upstream_key":"on-key-1"}`),
+	}
+	p, err := ex.Prepare(req, false)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(p.Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := doc["tools"]; !has {
+		t.Fatal("tools dropped")
+	}
+	msgs, _ := doc["messages"].([]any)
+	tool, _ := msgs[0].(map[string]any)
+	if tool["role"] != "tool" || tool["tool_call_id"] != "c1" {
+		t.Fatalf("tool message mangled: %v", msgs[0])
 	}
 }
 
