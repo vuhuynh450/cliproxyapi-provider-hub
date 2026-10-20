@@ -99,7 +99,7 @@
         <p class="key-help" data-i18n="auth.help"></p>
         <p id="keyMsg" class="form-alert hidden" role="alert"></p>
         <label class="lbl" for="keyInput" data-i18n="auth.label"></label>
-        <input id="keyInput" class="input" type="password" autocomplete="off" spellcheck="false" data-i18n-aria="auth.label">
+        <input id="keyInput" name="keyInput" class="input" type="password" autocomplete="off" spellcheck="false" data-i18n-aria="auth.label">
         <div class="key-actions">
           <button id="keyConnect" class="btn primary" type="button" data-i18n="auth.connect"></button>
           <button id="cpamcImport" class="btn ghost" type="button" data-i18n="auth.importCpamc"></button>
@@ -168,14 +168,14 @@
       <div id="addFields">
         <div class="field">
           <label class="lbl" for="fId"><span data-i18n="add.providerId"></span> <span class="req" aria-hidden="true">*</span></label>
-          <input id="fId" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64" data-i18n-aria="add.providerId">
+          <input id="fId" name="fId" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64" data-i18n-aria="add.providerId">
           <p id="fIdErr" class="err hidden" role="alert"></p>
           <p class="hint" data-i18n="add.idHint"></p>
         </div>
         <p id="fHintAuto" class="hint callout hidden"></p>
         <div class="field" id="fBaseWrap">
           <label class="lbl" for="fBase"><span data-i18n="add.baseUrl"></span> <span class="req" aria-hidden="true">*</span></label>
-          <input id="fBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com" data-i18n-aria="add.baseUrl">
+          <input id="fBase" name="fBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.example.com" data-i18n-aria="add.baseUrl">
           <p id="fBaseErr" class="err hidden" role="alert"></p>
         </div>
         <div class="field">
@@ -191,20 +191,20 @@
           <div class="adv-body">
             <div class="field">
               <label class="lbl" for="fRefresh" data-i18n="add.refreshInterval"></label>
-              <input id="fRefresh" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="5m" data-i18n-aria="add.refreshInterval">
+              <input id="fRefresh" name="fRefresh" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="5m" data-i18n-aria="add.refreshInterval">
             </div>
             <div class="field">
               <label class="lbl" for="fInclude" data-i18n="add.includeModels"></label>
-              <input id="fInclude" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="llama3.1, qwen3" data-i18n-aria="add.includeModels">
+              <input id="fInclude" name="fInclude" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="llama3.1, qwen3" data-i18n-aria="add.includeModels">
               <p class="hint" data-i18n="add.includeHint"></p>
             </div>
             <div class="field">
               <label class="lbl" for="fExclude" data-i18n="add.excludeModels"></label>
-              <input id="fExclude" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.excludeModels">
+              <input id="fExclude" name="fExclude" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.excludeModels">
             </div>
             <div class="field" id="fCustomBaseWrap">
               <label class="lbl" for="fCustomBase" data-i18n="add.customBase"></label>
-              <input id="fCustomBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.customBase">
+              <input id="fCustomBase" name="fCustomBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="add.customBase">
               <p id="fCustomBaseErr" class="err hidden" role="alert"></p>
             </div>
             <div class="field">

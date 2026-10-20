@@ -73,7 +73,6 @@ var I18N = {
     "common.cancel": "Cancel",
     "common.loading": "Loading…",
     "common.never": "Never",
-    "common.unknown": "Unknown",
     "common.none": "None",
     "common.yes": "Yes",
     "common.modelsOne": "{n} model",
@@ -124,7 +123,6 @@ var I18N = {
     "card.disable": "Disable",
     "card.refreshModels": "Refresh models",
     "card.delete": "Delete",
-    "card.disabledBadge": "Disabled",
 
     "status.active": "Active",
     "status.disabled": "Disabled",
@@ -203,9 +201,9 @@ var I18N = {
     "ov.persisted": "Persisted to config",
     "ov.catalogError": "Catalog error",
     "ov.refreshBtn": "Refresh models",
+    "ov.refreshDisabled": "Enable the instance to refresh models",
     "ov.lastRefreshed": "Last refreshed {t}",
     "ov.refreshDone": "Refresh requested — catalog updates in the background.",
-    "ov.refreshedNew": "Refreshed — {n} published.",
 
     "models.search": "Search models…",
     "models.empty": "No models published.",
@@ -216,7 +214,6 @@ var I18N = {
     "models.exclude": "Exclude list",
     "models.disabled": "Instance is disabled — models are retracted.",
 
-    "keys.title": "Upstream API keys",
     "keys.add": "Add key",
     "keys.addPlaceholder": "sk-…",
     "keys.addBtn": "Add",
@@ -225,6 +222,8 @@ var I18N = {
     "keys.removed": "Key removed.",
     "keys.removeConfirmTitle": "Remove this key?",
     "keys.removeConfirm": "Key “{label}” will be removed from “{id}”. This cannot be undone.",
+    "keys.lastKey": "Only key — an instance needs at least one",
+    "keys.alreadyRemoved": "Key was already removed",
     "keys.removeBtn": "Remove",
     "keys.replaceTitle": "Replace all keys",
     "keys.replaceSub": "Replaces the entire key set — existing keys not pasted here are dropped. One per line.",
@@ -243,7 +242,6 @@ var I18N = {
     "quota.sessionRemaining": "Session remaining",
     "quota.weeklyRemaining": "Weekly remaining",
     "quota.balanceUsd": "Balance (USD)",
-    "quota.balance": "Balance",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Refresh interval",
@@ -274,10 +272,7 @@ var I18N = {
     "del.text": "will be deleted. This removes its auth files and models.",
     "del.confirm": "Delete",
 
-    "toast.dismiss": "Dismiss",
-    "toast.err": "Error",
-
-    "lang.name": "EN"
+    "toast.dismiss": "Dismiss"
   },
 
   vi: {
@@ -286,7 +281,6 @@ var I18N = {
     "common.cancel": "Hủy",
     "common.loading": "Đang tải…",
     "common.never": "Chưa từng",
-    "common.unknown": "Không rõ",
     "common.none": "Không có",
     "common.yes": "Có",
     "common.modelsOne": "{n} model",
@@ -337,7 +331,6 @@ var I18N = {
     "card.disable": "Tắt",
     "card.refreshModels": "Làm mới models",
     "card.delete": "Xóa",
-    "card.disabledBadge": "Đã tắt",
 
     "status.active": "Hoạt động",
     "status.disabled": "Đã tắt",
@@ -416,9 +409,9 @@ var I18N = {
     "ov.persisted": "Đã ghi vào config",
     "ov.catalogError": "Lỗi catalog",
     "ov.refreshBtn": "Làm mới models",
+    "ov.refreshDisabled": "Bật instance để làm mới models",
     "ov.lastRefreshed": "Làm mới lần cuối {t}",
     "ov.refreshDone": "Đã yêu cầu làm mới — catalog cập nhật nền.",
-    "ov.refreshedNew": "Đã làm mới — {n} đã publish.",
 
     "models.search": "Tìm model…",
     "models.empty": "Chưa có model nào được publish.",
@@ -429,7 +422,6 @@ var I18N = {
     "models.exclude": "Loại trừ",
     "models.disabled": "Instance đang tắt — models đã bị rút.",
 
-    "keys.title": "Khóa API upstream",
     "keys.add": "Thêm khóa",
     "keys.addPlaceholder": "sk-…",
     "keys.addBtn": "Thêm",
@@ -438,6 +430,8 @@ var I18N = {
     "keys.removed": "Đã xóa khóa.",
     "keys.removeConfirmTitle": "Xóa khóa này?",
     "keys.removeConfirm": "Khóa “{label}” sẽ bị xóa khỏi “{id}”. Không thể hoàn tác.",
+    "keys.lastKey": "Khóa cuối cùng — instance cần ít nhất một khóa",
+    "keys.alreadyRemoved": "Khóa này đã bị xóa",
     "keys.removeBtn": "Xóa",
     "keys.replaceTitle": "Thay toàn bộ khóa",
     "keys.replaceSub": "Thay thế toàn bộ tập khóa — các khóa hiện có không được dán lại sẽ bị mất. Mỗi dòng một khóa.",
@@ -456,7 +450,6 @@ var I18N = {
     "quota.sessionRemaining": "Còn lại (session)",
     "quota.weeklyRemaining": "Còn lại (tuần)",
     "quota.balanceUsd": "Số dư (USD)",
-    "quota.balance": "Số dư",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Chu kỳ làm mới",
@@ -487,10 +480,7 @@ var I18N = {
     "del.text": "sẽ bị xóa. Thao tác này gỡ auth files và models của nó.",
     "del.confirm": "Xóa",
 
-    "toast.dismiss": "Đóng",
-    "toast.err": "Lỗi",
-
-    "lang.name": "VI"
+    "toast.dismiss": "Đóng"
   }
 };
 
@@ -898,7 +888,7 @@ function statusOf(inst) {
   if (inst.disabled) return { key: "disabled", cls: "bad", label: t("status.disabled") };
   var cat = inst.catalog || {};
   if (cat.stale) return { key: "stale", cls: "stale", label: t("status.stale") };
-  if (cat.fetched_at || (inst.models && inst.models.length >= 0)) return { key: "active", cls: "ok", label: t("status.active") };
+  if (cat.fetched_at || inst.models) return { key: "active", cls: "ok", label: t("status.active") };
   return { key: "unknown", cls: "", label: t("status.unknown") };
 }
 function adapterLabel(id) {
@@ -999,7 +989,7 @@ function syncDetailAfterLoad() {
   var busy = (detail.tab === "settings" && detail.settingsDirty) ||
     (p && p.contains(document.activeElement) &&
      document.activeElement !== document.body);
-  if (!busy) renderDetailTab(true);
+  if (!busy) renderDetailTab();
 }
 
 /* ---------- summary ---------- */
@@ -1227,7 +1217,8 @@ function openMenu(anchor, inst) {
   var items = [];
   if (inst.disabled) items.push({ icon: "power", label: t("card.enable"), act: "enable" });
   else items.push({ icon: "power", label: t("card.disable"), act: "disable" });
-  items.push({ icon: "refresh", label: t("card.refreshModels"), act: "refresh" });
+  // Disabled instance can't refresh — the API answers 409, so don't offer it.
+  if (!inst.disabled) items.push({ icon: "refresh", label: t("card.refreshModels"), act: "refresh" });
   items.push({ sep: true });
   items.push({ icon: "trash", label: t("card.delete"), act: "delete", danger: true });
   items.forEach(function(it) {
@@ -1336,7 +1327,7 @@ function openAdd() {
   renderAdapterCards();
   applyAdapterMode();
   $("addSubmit").disabled = false;
-  $("addSubmit").innerHTML = t("add.submit");
+  $("addSubmit").textContent = t("add.submit");
   hideAddAlert();
   openDrawer(drawer);
   setTimeout(function() { try { $("fId").focus(); } catch (e) {} }, 80);
@@ -1401,6 +1392,7 @@ function addKeyRow(val) {
   inp.className = "input mono-input"; inp.type = "password";
   inp.autocomplete = "off"; inp.spellcheck = false;
   inp.placeholder = t("keys.addPlaceholder");
+  inp.name = "key";
   inp.setAttribute("aria-label", t("add.apiKeys"));
   if (val) inp.value = val;
   var eye = document.createElement("button");
@@ -1641,11 +1633,11 @@ function selectTab(name, focusTab) {
     p.classList.toggle("hidden", n !== name);
     p.setAttribute("aria-labelledby", "tab-" + n);
   });
-  renderDetailTab(false);
+  renderDetailTab();
   if (name === "models") ensureModels();
 }
 
-function renderDetailTab(rebuild) {
+function renderDetailTab() {
   var inst = detail.inst; if (!inst) return;
   var p = $(panelId(detail.tab));
   if (detail.tab === "overview") renderOverview(inst, p);
@@ -1657,7 +1649,7 @@ function renderDetailTab(rebuild) {
 function renderDetail() {
   renderDetailHeader();
   renderTabs();
-  renderDetailTab(true);
+  renderDetailTab();
 }
 
 /* ---- overview ---- */
@@ -1714,7 +1706,8 @@ function renderOverview(inst, p) {
   var rb = document.createElement("button");
   rb.className = "btn ghost"; rb.type = "button";
   rb.innerHTML = (detail.refreshBusy ? '<span class="spinner"></span> ' : '') + esc(t("ov.refreshBtn"));
-  rb.disabled = detail.refreshBusy;
+  rb.disabled = detail.refreshBusy || !!inst.disabled;
+  if (inst.disabled) rb.title = t("ov.refreshDisabled");
   rb.addEventListener("click", function() { doRefreshModels(inst); });
   var lr = el("span", "hint", t("ov.lastRefreshed", { t: relTime(cat.fetched_at) }));
   lr.style.alignSelf = "center";
@@ -1882,6 +1875,10 @@ function copyText(str, done) {
 
 function renderKeys(inst, p) {
   clear(p);
+  // Shared target for the last-key buttons' aria-describedby (visually hidden).
+  var hint = el("span", "hidden", t("keys.lastKey"));
+  hint.id = "keys-lastkey-hint";
+  p.appendChild(hint);
   var keys = inst.keys || [];
   if (!keys.length) p.appendChild(el("p", "muted", t("keys.empty")));
   keys.forEach(function(k) {
@@ -1895,20 +1892,49 @@ function renderKeys(inst, p) {
     del.className = "btn icon"; del.type = "button";
     del.innerHTML = ICONS.trash;
     del.setAttribute("aria-label", t("keys.remove") + " " + (k.label || k.index));
-    if (keys.length <= 1) { del.disabled = true; del.title = ""; }
+    if (keys.length <= 1) {
+      del.disabled = true;
+      del.title = t("keys.lastKey");
+      del.setAttribute("aria-describedby", "keys-lastkey-hint");
+    }
     del.addEventListener("click", function() {
       openConfirm({
         title: t("keys.removeConfirmTitle"),
         text: t("keys.removeConfirm", { label: k.label || k.index, id: inst.id }),
         danger: true, dangerText: t("keys.removeBtn"),
         onConfirm: function() {
-          api("/instances/keys?id=" + encodeURIComponent(inst.id) + "&index=" + encodeURIComponent(k.index),
-            { method: "DELETE" })
-            .then(function() {
-              toast(t("keys.removed"), "ok");
+          // Positional index is TOCTOU-fragile — re-resolve by stable
+          // auth_file against a fresh fetch before deleting.
+          var removeAt = function(idx) {
+            return api("/instances/keys?id=" + encodeURIComponent(inst.id) + "&index=" + encodeURIComponent(idx),
+              { method: "DELETE" })
+              .then(function() {
+                toast(t("keys.removed"), "ok");
+                return load().catch(function(){});
+              })
+              .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+          };
+          api("/instances").then(function(fresh) {
+            var cur = null, list = (fresh && fresh.instances) || [];
+            for (var i = 0; i < list.length; i++) if (list[i].id === inst.id) { cur = list[i]; break; }
+            var idx = -1;
+            if (cur) {
+              var ks = cur.keys || [];
+              for (var j = 0; j < ks.length; j++) {
+                if (k.auth_file && ks[j].auth_file === k.auth_file) { idx = ks[j].index; break; }
+              }
+              if (idx < 0) {
+                for (var j2 = 0; j2 < ks.length; j2++) {
+                  if (ks[j].index === k.index) { idx = ks[j].index; break; }
+                }
+              }
+            }
+            if (idx < 0) {
+              toast(t("keys.alreadyRemoved"), "info");
               return load().catch(function(){});
-            })
-            .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+            }
+            return removeAt(idx);
+          }).catch(function() { removeAt(k.index); }); // refetch failed — fall back to the stale index
         }
       });
     });
@@ -1921,6 +1947,7 @@ function renderKeys(inst, p) {
   inp.className = "input mono-input"; inp.type = "password";
   inp.autocomplete = "off"; inp.spellcheck = false;
   inp.placeholder = t("keys.addPlaceholder");
+  inp.name = "key";
   inp.setAttribute("aria-label", t("keys.add"));
   var eye = document.createElement("button");
   eye.className = "btn icon"; eye.type = "button"; eye.innerHTML = ICONS.eye;

@@ -97,8 +97,10 @@ Stream: thêm `"stream": true` — plugin tự inject
   vẫn còn như fallback. Cơ chế: decode `localStorage["cli-proxy-auth"]`
   (`enc::v1::`) cùng-origin — chỉ đọc đúng 2 keys, không enumerate storage.
 - API: `GET/POST/PUT/DELETE /v0/management/plugins/provider-hub/instances`,
-  `/status`, `/instances/disable|enable|refresh|models` — cần
+  `/status`, `/instances/disable|enable|refresh|models|keys` — cần
   `Authorization: Bearer <management.secret-key>` (hoặc `X-Management-Key`).
+  `/instances/keys` nhận POST `{keys:[…]}` (append+dedupe) và DELETE
+  `?index=N` (last-key → 409).
 - Instance id truyền qua `?id=` hoặc `"id"` trong body (host match route
   exact-path, không có path params).
 - Instance tạo qua UI persist trong `<auth-dir>/provider-hub.overlay` —

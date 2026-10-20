@@ -31,7 +31,7 @@ Result: `cmd/provider-hub` + `internal/{cliproxy,core/*,management}` (~4.9K LOC 
 
 ### Task 4+5 — Generic adapter + Provider Manager UI MVP ✅ DONE (2026-10-20, 49/49 integration)
 
-- Routes authed (exact path + `?id=` vì host match exact): `/status`, `/instances` (GET/POST), `/instances` PUT/DELETE?id=, `/instances/disable|enable|refresh?id=`, `/instances/models?id=`. Payload 64KB, `DisallowUnknownFields`.
+- Routes authed (exact path + `?id=` vì host match exact): `/status`, `/instances` (GET/POST), `/instances` PUT/DELETE?id=, `/instances/disable|enable|refresh?id=`, `/instances/models?id=`, `/instances/keys` POST/DELETE?id= (v0.1.4+). Payload 64KB, `DisallowUnknownFields`.
 - Overlay `<auth-dir>/provider-hub.overlay` (0600): UI-managed specs + disable tombstones; merge base+overlay mọi Configure (restart & host reconfigure đều giữ UI instances).
 - SSRF `ValidateUpstreamURL`: https+public mặc định (literal IP + DNS all-answers), `allow-private-upstream` per-instance, reject file/gopher/userinfo; strict vs issue cho config-parse.
 - Disable: re-save auth files `disabled:true` → models retract (verified `unregisterModelsForAuthFenced`), credential giữ nguyên.

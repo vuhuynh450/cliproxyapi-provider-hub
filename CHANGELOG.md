@@ -4,6 +4,52 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-10-20
+
+UI V2: full redesign of the embedded Provider Manager + per-key
+management endpoints. **No breaking changes** — ABI `schema_version: 6`,
+plugin id, config schema, auth/overlay/secret formats, and every existing
+Management API endpoint unchanged.
+
+### Added
+
+- **UI V2** (`internal/management/assets/{index.html,app.css,app.js}`,
+  go:embed, composed into the same single self-contained page; CSP
+  unchanged): dashboard summary cards (providers/active/models/keys),
+  provider cards with search + status filter chips and `⋯` menus,
+  side-drawer Add Provider with per-adapter smart forms and masked
+  multi-key inputs, Provider Detail drawer with five tabs
+  (Overview/Models/API Keys/Quota/Settings), toasts + confirm modals.
+- **i18n + theme sync**: vi/en dictionary (auto-detects CPAMC
+  `cli-proxy-language`, parent `<html lang>`, navigator; manual toggle),
+  dark/light follows CPAMC `data-theme` live via MutationObserver with
+  `prefers-color-scheme` fallback and per-session manual override.
+- **API**: `POST /instances/keys?id=` `{keys:[…]}` appends + dedupes
+  keys (per-key add — the client never sees raw keys so it cannot rebuild
+  the list safely for PUT); `DELETE /instances/keys?id=&index=N` removes
+  one key (`bad_index` → 400, `last_key` → 409). Instance view now always
+  emits `refresh_interval`.
+- **A11y/responsive**: WCAG AA contrast, focus trap + restore for
+  drawers/modals/menus, roving-tabindex tabs, aria-live toasts, Esc
+  handling, reduced-motion honored, mobile ≤640px full-screen drawer.
+
+### Changed
+
+- UI source split from inline `uiHTML` template in `ui.go` to embedded
+  assets composed at init (marker swap); contract tests assert on the
+  composed output.
+- Disabled instances no longer offer Refresh in the UI (server returns
+  409); key removal re-resolves index by `auth_file` before DELETE to
+  avoid stale-index deletes.
+
+### Security
+
+- Unchanged invariants verified by contract tests: only
+  `cli-proxy-auth`/`isLoggedIn`/`cli-proxy-language` localStorage reads,
+  no localStorage writes, no postMessage, no keys in URLs/logs; all
+  server strings escaped; `</script>`/`</style>` injection guards on
+  embedded assets.
+
 ## [0.1.3] - 2026-10-20
 
 Seamless CPAMC authentication for the Provider Manager UI (Option C —

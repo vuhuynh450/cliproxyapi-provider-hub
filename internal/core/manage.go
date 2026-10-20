@@ -578,12 +578,13 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 		})
 	}
 	entry := map[string]any{
-		"id":       inst.ID,
-		"adapter":  inst.Adapter,
-		"base_url": inst.BaseURL,
-		"disabled": inst.Disabled,
-		"keys":     keys,
-		"models":   s.publishedIDs(inst),
+		"id":               inst.ID,
+		"adapter":          inst.Adapter,
+		"base_url":         inst.BaseURL,
+		"disabled":         inst.Disabled,
+		"keys":             keys,
+		"models":           s.publishedIDs(inst),
+		"refresh_interval": inst.RefreshInterval.String(),
 	}
 	if inst.AllowPrivateUpstream {
 		entry["allow_private_upstream"] = true

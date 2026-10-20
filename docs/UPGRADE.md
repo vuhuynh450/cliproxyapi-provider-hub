@@ -2,8 +2,24 @@
 
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
-**v0.1.2 → v0.1.3** (và rollback ngược lại — đã verify `staging.sh` S3/S4
-và hot-swap live trên production).
+**v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4** (và rollback ngược lại — đã verify
+`staging.sh` S3/S4 và hot-swap live trên production).
+
+## v0.1.3 → v0.1.4
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id, config
+  schema, auth file, overlay, secret ring, mọi endpoint hiện có không đổi.
+- **API additive**: `POST/DELETE /instances/keys?id=` mới; instance view
+  thêm trường `refresh_interval` (luôn emit). Client cũ không bị ảnh hưởng.
+- **Hot-swap giống 0.1.3**: copy `provider-hub-v0.1.4.so` vào `plugins.dir`,
+  xoá `.so` cũ, trigger config reload; host log
+  `plugin hot reloaded active_version=0.1.4`. Gap models ~8s (discovery),
+  credential files giữ nguyên. Dùng file-name khác version (replace cùng
+  tên = silent no-op trên một số host).
+- Thay đổi chức năng: Provider Manager UI mới hoàn toàn (dashboard,
+  drawers, tabs, vi/en, theme sync) — cùng cơ chế auth CPAMC (D31).
+- Rollback: giống 0.1.3 — `.so` cũ + trigger reload. Overlay giữ nguyên,
+  keys đã add qua endpoint mới vẫn là spec keys hợp lệ ở bản cũ.
 
 ## v0.1.2 → v0.1.3
 

@@ -1,4 +1,4 @@
-# LIMITATIONS — provider-hub v0.1.2
+# LIMITATIONS — provider-hub v0.1.4
 
 Giới hạn đã biết, nhóm theo chủ đề. Mục "Ghi nhận" = hành vi cố ý/by-design;
 mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
