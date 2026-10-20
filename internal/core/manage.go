@@ -344,7 +344,11 @@ func (s *Service) AddInstanceKeys(id string, keys []string) (map[string]any, err
 			return nil, management.Err(400, "empty_keys", "keys: no non-empty entries")
 		}
 		snap := s.current()
-		return s.instanceViewWith(snap, s.loadOverlay().Instances, id), nil
+		view := s.instanceViewWith(snap, s.loadOverlay().Instances, id)
+		if view == nil {
+			return nil, management.Err(500, "apply_failed", "instance vanished before view render")
+		}
+		return view, nil
 	}
 	spec := instanceSpecOf(cur)
 	spec.Keys = append(spec.Keys, fresh...)

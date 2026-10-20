@@ -145,6 +145,16 @@ func TestUIComposedAssets(t *testing.T) {
 	if !strings.Contains(uiHTML, jsAsset) {
 		t.Fatal("uiHTML missing embedded app.js content")
 	}
+	// Composition-injection guard: an asset carrying the close tag of the
+	// block it is inlined into would break out of the composed document —
+	// e.g. "</style>" inside app.css or "</script>" inside app.js. Asset
+	// sources must never contain these (minified output does not).
+	if strings.Contains(cssAsset, "</style") {
+		t.Fatal("app.css contains \"</style\" — would break out of the composed <style> block")
+	}
+	if strings.Contains(jsAsset, "</script") {
+		t.Fatal("app.js contains \"</script\" — would break out of the composed <script> block")
+	}
 }
 
 // TestUIAutoConnectDiscipline: the composed UI auto-connects by reusing the
