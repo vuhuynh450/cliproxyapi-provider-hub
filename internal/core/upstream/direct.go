@@ -120,6 +120,8 @@ type directStream struct {
 
 func (s *directStream) StatusCode() int { return s.resp.StatusCode }
 
+func (s *directStream) Headers() http.Header { return s.resp.Header }
+
 func (s *directStream) Read() ([]byte, error) {
 	if s.buf == nil {
 		s.buf = make([]byte, 32*1024)

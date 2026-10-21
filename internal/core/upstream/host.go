@@ -179,7 +179,7 @@ func (h *HostHTTP) DoStream(ctx context.Context, req Request) (Stream, error) {
 	if streamID == "" {
 		return nil, fmt.Errorf("host HTTP stream response has no stream_id")
 	}
-	return &hostStream{call: h.Call, id: streamID, status: resp.StatusCode, op: opID, callback: req.HostCallbackID}, nil
+	return &hostStream{call: h.Call, id: streamID, status: resp.StatusCode, headers: resp.Headers, op: opID, callback: req.HostCallbackID}, nil
 }
 
 // hostStream adapts the host http stream bridge to the Stream interface.
@@ -190,11 +190,14 @@ type hostStream struct {
 	call     Caller
 	id       string
 	status   int
+	headers  http.Header
 	op       string
 	callback string
 }
 
 func (s *hostStream) StatusCode() int { return s.status }
+
+func (s *hostStream) Headers() http.Header { return s.headers }
 
 func (s *hostStream) Read() ([]byte, error) {
 	raw, err := s.call(methodHTTPStreamRead, hostStreamIDRequest{StreamID: s.id})

@@ -653,9 +653,10 @@ func (a *commandCode) runTransport(ctx context.Context, up upstream.Upstream, in
 		}
 		status := stream.StatusCode()
 		if status < 200 || status > 299 {
+			retryAfter := stream.Headers().Get("Retry-After")
 			errBody := ccDrainBody(stream, 64<<10)
 			_ = stream.Close()
-			return classifyHTTPStatus(status, t.url, headers, errBody, maxDelayMs, t.flipOnUpgradeRequired)
+			return classifyHTTPStatus(status, t.url, retryAfter, errBody, maxDelayMs, t.flipOnUpgradeRequired)
 		}
 		defer stream.Close()
 
@@ -800,8 +801,10 @@ requestLoop:
 // classifyHTTPStatus turns a non-2xx response into the right error: the
 // version gate first (a client update, never a flip), then the plan gate
 // (flip signal, provider descriptor only), then the general HTTP failure
-// classification.
-func classifyHTTPStatus(status int, url string, reqHeaders map[string][]string, body []byte, maxDelayMs int64, canFlip bool) error {
+// classification — which honors the response's Retry-After header
+// (reference retry.ts:39-46; command-code-model.ts:1093) instead of the
+// fixed ladder when the server names its wait.
+func classifyHTTPStatus(status int, url, retryAfter string, body []byte, maxDelayMs int64, canFlip bool) error {
 	var parsed any
 	_ = json.Unmarshal(body, &parsed)
 	var detail string
@@ -812,7 +815,6 @@ func classifyHTTPStatus(status int, url string, reqHeaders map[string][]string, 
 	if len(redacted) > 500 {
 		redacted = redacted[:500]
 	}
-	facts := ccHTTPError{url: url, respBody: redacted}
 	gate := ccReadGate(status, body)
 	if gate.VersionGate {
 		floor := ""
@@ -840,8 +842,7 @@ func classifyHTTPStatus(status int, url string, reqHeaders map[string][]string, 
 			url: url, respBody: redacted,
 		}}
 	}
-	_ = facts
-	failure := ccClassifyHTTPFailure(status, body, "", maxDelayMs)
+	failure := ccClassifyHTTPFailure(status, body, retryAfter, maxDelayMs)
 	if detail == "" {
 		detail = redacted
 		if detail == "" {

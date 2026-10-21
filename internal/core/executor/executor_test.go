@@ -123,7 +123,7 @@ func (f *fakeUpstream) DoStream(_ context.Context, req upstream.Request) (upstre
 		if err != nil {
 			return nil, err
 		}
-		return &fakeStream{status: resp.StatusCode, chunks: [][]byte{resp.Body}, done: true}, nil
+		return &fakeStream{status: resp.StatusCode, headers: http.Header(resp.Headers), chunks: [][]byte{resp.Body}, done: true}, nil
 	}
 	return &fakeStream{status: 200}, nil
 }
@@ -135,16 +135,19 @@ func (f *fakeUpstream) last() upstream.Request {
 }
 
 type fakeStream struct {
-	status int
-	chunks [][]byte
-	err    error
-	idx    int
-	done   bool
-	closed chan struct{}
-	closeN int
+	status  int
+	headers http.Header
+	chunks  [][]byte
+	err     error
+	idx     int
+	done    bool
+	closed  chan struct{}
+	closeN  int
 }
 
 func (s *fakeStream) StatusCode() int { return s.status }
+
+func (s *fakeStream) Headers() http.Header { return s.headers }
 
 func (s *fakeStream) Read() ([]byte, error) {
 	if s.idx >= len(s.chunks) {
@@ -619,6 +622,28 @@ func TestStreamNon2xxMapsError(t *testing.T) {
 	var se *StatusError
 	if !errors.As(err, &se) || se.Code != "quota_exceeded" || se.HTTPStatus != 429 {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestStreamRetryAfterForwardedToMessage: a failed stream open now carries
+// its response headers — the Retry-After the upstream named must reach the
+// surfaced error exactly like the non-stream path.
+func TestStreamRetryAfterForwardedToMessage(t *testing.T) {
+	st := &fakeStream{status: 429,
+		headers: http.Header{"Retry-After": {"30"}},
+		chunks:  [][]byte{[]byte(`{"error":"rate limited"}`)}}
+	ex := newExecutor(depsFor("http://x"), &fakeUpstream{stream: st})
+	sink := newCaptureSink()
+	_, err := ex.ExecuteStream(context.Background(), execReq("ollama-cloud/m1", ocStorage("oc-key-1")), "s1", sink)
+	var se *StatusError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected StatusError, got %v", err)
+	}
+	if se.Code != "quota_exceeded" || !se.Retryable {
+		t.Fatalf("err = %+v", se)
+	}
+	if !strings.Contains(se.Message, "retry-after: 30s") {
+		t.Fatalf("stream Retry-After not surfaced in message: %q", se.Message)
 	}
 }
 

@@ -5,7 +5,10 @@
 // for out-of-host smoke tests.
 package upstream
 
-import "context"
+import (
+	"context"
+	"net/http"
+)
 
 // privKey is the context key carrying the per-request allow-private flag
 // read by Direct's redirect guard. It lives in the context (not on
@@ -55,6 +58,10 @@ type Response struct {
 type Stream interface {
 	// StatusCode is the upstream HTTP status.
 	StatusCode() int
+	// Headers returns the upstream response headers (nil when the
+	// transport did not surface them). Callers may consult them before
+	// the first Read — a failed open still carries e.g. Retry-After.
+	Headers() http.Header
 	// Read returns the next raw chunk. io.EOF ends the stream; any other
 	// error aborts it.
 	Read() ([]byte, error)

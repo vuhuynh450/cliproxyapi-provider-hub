@@ -203,3 +203,35 @@ Status: DONE.
 - T17e siết lại: assert `.plan == "pro"` (comment + message cập nhật).
   `connect_test.go` comment stale "pre-CC-1" sửa (kỳ vọng giữ nguyên —
   stub upstream của test fail → `fetch_failed`).
+
+## Addendum — CC-1c fix-back (review M1: Retry-After trên chat path)
+
+- **Root cause** (`review-go.md` M1): `upstream.Stream` chỉ expose
+  `StatusCode()/Read()/Close()` — `classifyHTTPStatus` nhận `retryAfter=""`
+  hardcoded → `ccParseRetryAfterMs`/`ccKindRetryAfterCap` dead code; host
+  bridge thực tế đã trả `headers` trên `do_stream` (verified
+  pluginhost/host_callbacks.go `rpcHostHTTPStreamResponse`) nhưng
+  `hostStream` drop chúng.
+- **Fix**: `upstream.Stream` có thêm `Headers() http.Header` (nil cho
+  transport không surface). `hostStream` populate từ
+  `hostHTTPStreamResponse.Headers`; `directStream` từ `resp.Header` —
+  data sẵn có, không bridge change.
+- **Wire 1 — commandcode** (`commandcode_transport.go`): failed stream
+  open đọc `stream.Headers().Get("Retry-After")` → `classifyHTTPStatus`
+  (param `reqHeaders` unused được repurpose thành `retryAfter string`)
+  → `ccClassifyHTTPFailure`: wait server-named thay ladder
+  500ms·2^n; `> ccMaxRetryDelayMs` → `retry-after-cap` fatal (không retry).
+  Dead `facts := ccHTTPError{...}` (review minor #7) dọn cùng hàm.
+- **Wire 2 — generic executor** (`stream.go`): non-2xx stream open truyền
+  `stream.Headers()` vào `upstreamStatusError` thay `nil` — message bây
+  giờ gắn `(retry-after: Ns)` như non-stream path; comment "bridge drops
+  them" (stale — host v8.0.35 đã populate) xoá.
+- **Tests**: `TestCCRetryAfterHonoredOnStreamOpen` (429+Retry-After:2 →
+  sleep record = 2s qua `fastAdapter` waits, không phải 1s ladder);
+  `TestCCRetryAfterCapIsFatal` (Retry-After:300 → 1 request, 0 sleep,
+  quota_exceeded + "exceeds max retry delay");
+  `TestStreamRetryAfterForwardedToMessage` (executor stream path surface
+  retry-after trong message). Fake `ccFakeStream`/`fakeStream` có
+  `headers http.Header`; `fakeUpstream.onDo` reuse `Response.Headers`.
+- Backward-compat: interface gain 1 method — mọi impl là in-repo (2 thật
+  + 2 fake); external transport không tồn tại (Upstream là internal seam).

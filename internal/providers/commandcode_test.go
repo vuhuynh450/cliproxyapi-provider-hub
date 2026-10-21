@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -59,14 +60,17 @@ func (f *ccFakeUpstream) last() upstream.Request {
 
 // ccFakeStream replays byte chunks then a terminal error (or EOF).
 type ccFakeStream struct {
-	status int
-	chunks [][]byte
-	err    error
-	idx    int
-	closed chan struct{}
+	status  int
+	headers http.Header
+	chunks  [][]byte
+	err     error
+	idx     int
+	closed  chan struct{}
 }
 
 func (s *ccFakeStream) StatusCode() int { return s.status }
+
+func (s *ccFakeStream) Headers() http.Header { return s.headers }
 
 func (s *ccFakeStream) Read() ([]byte, error) {
 	if s.idx < len(s.chunks) {

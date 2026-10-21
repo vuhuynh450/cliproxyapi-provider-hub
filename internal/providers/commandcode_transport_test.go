@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +329,67 @@ func TestCCRetryExhaustion(t *testing.T) {
 	}
 	if ee.Code != "upstream_unavailable" || !ee.Retryable {
 		t.Fatalf("ee = %+v", ee)
+	}
+}
+
+// TestCCRetryAfterHonoredOnStreamOpen: a 429 whose response carries
+// Retry-After must wait exactly the server-named delay (reference
+// retry.ts:39-46), not the fixed 500ms·2^n ladder — the stream headers
+// reach classifyHTTPStatus via upstream.Stream.Headers.
+func TestCCRetryAfterHonoredOnStreamOpen(t *testing.T) {
+	a, waits := fastAdapter(t)
+	call := 0
+	up := &ccFakeUpstream{serve: func(_ int, req upstream.Request) (upstream.Stream, error) {
+		call++
+		if call == 1 {
+			st := ccStatus(429, `{"error":"slow down"}`)
+			st.headers = http.Header{"Retry-After": {"2"}}
+			return st, nil
+		}
+		return ccOK(
+			`{"choices":[{"index":0,"delta":{"content":"ok"}}]}`,
+			`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
+		), nil
+	}}
+	doc := driveCollect(t, a, up, ccInput("m", nil, ""))
+	if up.count() != 2 {
+		t.Fatalf("requests = %d, want 2", up.count())
+	}
+	// Honoured wait: 2s named by the header, not the 1s ladder rung.
+	if len(*waits) != 1 || (*waits)[0] != 2*time.Second {
+		t.Fatalf("waits = %v, want [2s]", *waits)
+	}
+	if doc["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"] != "ok" {
+		t.Fatalf("doc = %v", doc)
+	}
+}
+
+// TestCCRetryAfterCapIsFatal: a Retry-After beyond ccMaxRetryDelayMs is a
+// retry-after-cap failure — surfaced as quota_exceeded, never retried.
+func TestCCRetryAfterCapIsFatal(t *testing.T) {
+	a, waits := fastAdapter(t)
+	up := &ccFakeUpstream{serve: func(_ int, req upstream.Request) (upstream.Stream, error) {
+		st := ccStatus(429, `{"error":"slow down"}`)
+		st.headers = http.Header{"Retry-After": {"300"}}
+		return st, nil
+	}}
+	_, err := a.Drive(context.Background(), up, ccInput("m", nil, ""))
+	var ee *ExecError
+	if !errors.As(err, &ee) {
+		t.Fatalf("err = %v", err)
+	}
+	if up.count() != 1 {
+		t.Fatalf("requests = %d, want 1 (no retry past the cap)", up.count())
+	}
+	if ee.Code != "quota_exceeded" || ee.Retryable {
+		t.Fatalf("ee = %+v", ee)
+	}
+	if !strings.Contains(ee.Message, "Retry-After delay exceeds max retry delay") {
+		t.Fatalf("message = %q", ee.Message)
+	}
+	if len(*waits) != 0 {
+		t.Fatalf("capped wait must not sleep: %v", *waits)
 	}
 }
 
