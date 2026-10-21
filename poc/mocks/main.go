@@ -75,7 +75,7 @@ type server struct {
 	hidden map[string]bool
 	// caps holds per-model capability lists for /api/tags (defaults to
 	// ["completion","tools"]); set via /__debug/add_model.
-	caps    map[string][]string
+	caps map[string][]string
 	// v1Only/tagOnly simulate an upstream whose /v1/models and /api/tags
 	// advertise different sets (the ollamacloud adapter prefers /v1/models
 	// when it serves, falls back to tags when it does not): a model in
@@ -87,10 +87,10 @@ type server struct {
 	// v1Disabled makes /v1/models answer 404 (upstream without the OpenAI
 	// list endpoint -> tags fallback). Toggled via /__debug/v1_models.
 	v1Disabled bool
-	mu      sync.Mutex
-	fired   map[string]bool // key -> 429 already consumed
-	reqs    []debugEntry
-	started time.Time
+	mu         sync.Mutex
+	fired      map[string]bool // key -> 429 already consumed
+	reqs       []debugEntry
+	started    time.Time
 	// throttle maps raw key -> forced HTTP status (Phase-2 stability: lets
 	// a test pin e.g. both keys of one instance to 429/503 until cleared).
 	// throttleAll applies the same status to every key; 0 disables.
@@ -266,11 +266,13 @@ func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleBalance serves Ollama GET /api/balance: a static credit snapshot
-// for the T11f /status quota surface. The requesting key is required.
-// "key_balance_usd" derives a distinct per-key value (last digit of the
-// raw key) so per-credential quota fetches are provably non-aggregated;
-// the aggregate "balance_usd" stays 9.75 for T11f.
+// handleBalance serves Ollama GET /api/balance with the REAL nested
+// shape the live upstream returns (verified 2026-10-21, docs/
+// OLLAMA_QUOTA_DEBUG.md): `included` carries the legacy plan windows
+// {session, weekly:{remaining_percent, resets_at}} and `purchased` a
+// plain USD balance. The requesting key's last digit sets the
+// session's remaining percent so per-credential fetches stay provably
+// non-aggregated.
 func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
 	key := strings.TrimPrefix(strings.TrimSpace(auth), "Bearer ")
@@ -284,19 +286,93 @@ func (s *server) handleBalance(w http.ResponseWriter, r *http.Request) {
 			perKey = float64(d - '0')
 		}
 	}
+	sessionRemaining := 100 - perKey
 	masked := maskKey(key)
 	s.mu.Lock()
 	s.balanceCalls[masked]++
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"included": map[string]any{
-			"balance_usd":     9.75,
-			"key_balance_usd": perKey,
-			"allowance_usd":   10.0,
-			"period":          map[string]any{"from": "2026-10-01T00:00:00Z", "until": "2026-11-01T00:00:00Z"},
+			"session": map[string]any{
+				"remaining_percent": sessionRemaining,
+				"resets_at":         "2026-10-22T07:00:00Z",
+			},
+			"weekly": map[string]any{
+				"remaining_percent": 90 - perKey,
+				"resets_at":         "2026-10-27T00:00:00Z",
+			},
 		},
 		"purchased": map[string]any{"balance_usd": 0.0},
-		"key":       masked,
+	})
+}
+
+// handleUsage serves Ollama GET /api/usage with the real account-scoped
+// shape (docs.ollama.com /api/cloud-usage): range/granularity/from/until
+// + totals{request_count, groups[]} + buckets[]. Token/cost fields are
+// omitted to mirror a legacy plan (they are optional upstream). The
+// doc is identical for every key of the account — usage is not
+// per-credential and callers must not aggregate it.
+func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {
+	auth := r.Header.Get("Authorization")
+	key := strings.TrimPrefix(strings.TrimSpace(auth), "Bearer ")
+	if _, ok := s.keys[key]; !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid api key"})
+		return
+	}
+	q := r.URL.Query()
+	// Only documented params are accepted; the real upstream 400s on
+	// unsupported or repeated parameters.
+	for p := range q {
+		if p != "range" && p != "group_by" && p != "scope" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter: " + p})
+			return
+		}
+	}
+	rangeP := q.Get("range")
+	if rangeP == "" {
+		rangeP = "7d"
+	}
+	var from, until, granularity string
+	var buckets []map[string]any
+	switch rangeP {
+	case "24h":
+		from, until, granularity = "2026-10-20T00:00:00Z", "2026-10-21T00:00:00Z", "hour"
+		buckets = []map[string]any{
+			{"from": "2026-10-20T00:00:00Z", "until": "2026-10-20T06:00:00Z", "request_count": 40},
+			{"from": "2026-10-20T06:00:00Z", "until": "2026-10-20T12:00:00Z", "request_count": 75, "partial": true},
+		}
+	case "7d", "30d":
+		from, until, granularity = "2026-10-14T00:00:00Z", "2026-10-21T00:00:00Z", "day"
+		buckets = []map[string]any{
+			{"from": "2026-10-14T00:00:00Z", "until": "2026-10-15T00:00:00Z", "request_count": 55},
+			{"from": "2026-10-15T00:00:00Z", "until": "2026-10-16T00:00:00Z", "request_count": 60},
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter value: range=" + rangeP})
+		return
+	}
+	if g := q.Get("group_by"); g != "" && g != "model" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter value: group_by=" + g})
+		return
+	}
+	groups := []map[string]any{}
+	if q.Get("group_by") == "model" {
+		groups = []map[string]any{
+			{"model": "m1", "request_count": 84},
+			{"model": "m5", "request_count": 31},
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"range":       rangeP,
+		"scope":       "self",
+		"granularity": granularity,
+		"from":        from,
+		"until":       until,
+		"totals": map[string]any{
+			"request_count": 115,
+			"groups":        groups,
+		},
+		"buckets": buckets,
 	})
 }
 
@@ -914,13 +990,13 @@ func splitCSV(s string) []string {
 
 func main() {
 	var (
-		name      = flag.String("name", "mock-upstream", "instance name used in response markers")
-		addr      = flag.String("addr", "", "listen address (overrides -port)")
-		port      = flag.Int("port", 9901, "listen port when -addr is empty")
-		keysCSV   = flag.String("keys", "oc-key-1", "comma-separated valid API keys")
-		modelsCSV = flag.String("models", "m1", "comma-separated model IDs")
-		hiddenCSV = flag.String("hidden-models", "", "comma-separated servable models NOT advertised by /v1/models + /api/tags")
-		v1OnlyCSV = flag.String("v1-models", "", "comma-separated models advertised ONLY by /v1/models")
+		name       = flag.String("name", "mock-upstream", "instance name used in response markers")
+		addr       = flag.String("addr", "", "listen address (overrides -port)")
+		port       = flag.Int("port", 9901, "listen port when -addr is empty")
+		keysCSV    = flag.String("keys", "oc-key-1", "comma-separated valid API keys")
+		modelsCSV  = flag.String("models", "m1", "comma-separated model IDs")
+		hiddenCSV  = flag.String("hidden-models", "", "comma-separated servable models NOT advertised by /v1/models + /api/tags")
+		v1OnlyCSV  = flag.String("v1-models", "", "comma-separated models advertised ONLY by /v1/models")
 		tagOnlyCSV = flag.String("tag-models", "", "comma-separated models advertised ONLY by /api/tags")
 	)
 	flag.Parse()
@@ -939,8 +1015,8 @@ func main() {
 		fired:        map[string]bool{},
 		throttle:     map[string]int{},
 		balanceCalls: map[string]int{},
-		v1Only:      map[string]bool{},
-		tagOnly:     map[string]bool{},
+		v1Only:       map[string]bool{},
+		tagOnly:      map[string]bool{},
 		started:      time.Now(),
 	}
 	for _, k := range splitCSV(*keysCSV) {
@@ -969,6 +1045,7 @@ func main() {
 	mux.HandleFunc("/api/tags", s.handleTags)
 	mux.HandleFunc("/api/show", s.handleShow)
 	mux.HandleFunc("/api/balance", s.handleBalance)
+	mux.HandleFunc("/api/usage", s.handleUsage)
 	mux.HandleFunc("/__debug/requests", s.handleDebugRequests)
 	mux.HandleFunc("/__debug/reset", s.handleDebugReset)
 	mux.HandleFunc("/__debug/add_model", s.handleDebugAddModel)

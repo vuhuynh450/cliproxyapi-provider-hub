@@ -516,9 +516,10 @@ EOF
 			bad "T11e /api/show enrich" "$(echo "$STATUS_JSON" | jq -c '.instances[]? | select(.id=="ollama-native") | .catalog' 2>/dev/null | head -c 200)"
 		fi
 
-		# T11f: quota surface — /api/balance exposed per masked key.
-		if echo "$STATUS_JSON" | jq -e '.instances[]? | select(.id=="ollama-native") | .quota["on-k***1"].balance.included.balance_usd == 9.75' >/dev/null 2>&1; then
-			ok "T11f quota: /api/balance surfaced in /status (masked key)"
+		# T11f: quota surface — the real nested /api/balance doc per masked
+		# key, plus the backend's normalized view and account usage stats.
+		if echo "$STATUS_JSON" | jq -e '.instances[]? | select(.id=="ollama-native") | .quota["on-k***1"] | (.balance.included.session.remaining_percent != null) and (.normalized.session.remaining_percent != null) and (.usage.request_count != null)' >/dev/null 2>&1; then
+			ok "T11f quota: /api/balance + normalized + usage surfaced in /status (masked key)"
 		else
 			bad "T11f quota" "$(echo "$STATUS_JSON" | jq -c '.instances[]? | select(.id=="ollama-native") | .quota' 2>/dev/null | head -c 200)"
 		fi
@@ -1026,7 +1027,7 @@ EOF
 			QR=$(curl -sS --max-time 15 -X POST "$HOST/v0/management/quota/fetch" \
 				-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
 				-d "{\"auth_index\":\"$AIDX\"}" 2>/dev/null)
-			if echo "$QR" | grep -q 'included_balance_usd\|summary'; then
+			if echo "$QR" | grep -q 'remaining_percent\|purchased_balance_usd\|summary'; then
 				ok "T14f quota.fetch -> /api/balance metrics ($(echo "$QR" | jq -c '.summary // .' 2>/dev/null | head -c 90))"
 			else
 				bad "T14f quota.fetch" "$(echo "$QR" | head -c 200)"
