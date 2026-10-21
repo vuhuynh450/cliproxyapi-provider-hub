@@ -9,6 +9,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -21,11 +22,14 @@ import (
 
 // ccBillFake serves the /alpha billing reads by path; bodies come from a
 // per-path table so each test composes exactly the legs it wants.
+// deadlines records the per-request context deadline the caller gave each
+// leg — the plan chain's per-leg timeout budget asserts on it.
 type ccBillFake struct {
-	mu     sync.Mutex
-	paths  []string
-	serve  map[string]func() (int, string, map[string][]string)
-	stream func(n int, req upstream.Request) (upstream.Stream, error)
+	mu        sync.Mutex
+	paths     []string
+	deadlines map[string]time.Duration
+	serve     map[string]func() (int, string, map[string][]string)
+	stream    func(n int, req upstream.Request) (upstream.Stream, error)
 }
 
 // reqKey normalizes a request URL to "path?query" (host agnostic).
@@ -40,10 +44,16 @@ func reqKey(raw string) string {
 	return u.Path
 }
 
-func (f *ccBillFake) Do(_ context.Context, req upstream.Request) (upstream.Response, error) {
+func (f *ccBillFake) Do(ctx context.Context, req upstream.Request) (upstream.Response, error) {
 	key := reqKey(req.URL)
 	f.mu.Lock()
 	f.paths = append(f.paths, key)
+	if dl, ok := ctx.Deadline(); ok {
+		if f.deadlines == nil {
+			f.deadlines = map[string]time.Duration{}
+		}
+		f.deadlines[key] = time.Until(dl)
+	}
 	h, ok := f.serve[key]
 	f.mu.Unlock()
 	if !ok {
@@ -64,6 +74,14 @@ func (f *ccBillFake) hits() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string{}, f.paths...)
+}
+
+// deadline reports the caller-side remaining budget captured when the
+// given leg was last requested (zero when the leg never ran).
+func (f *ccBillFake) deadline(key string) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deadlines[key]
 }
 
 func ccJSON(s string) func() (int, string, map[string][]string) {
@@ -88,13 +106,18 @@ func ccFullChain(started time.Time) map[string]func() (int, string, map[string][
 			"data":{"planId":"individual-pro-v1","status":"active",
 				"currentPeriodStart":"2026-10-01T00:00:00Z",
 				"currentPeriodEnd":"2026-11-01T00:00:00Z"}}`),
+		// Real-shape credits: no planId on live accounts (CC-4 live
+		// verification) — freeCredits/thresholds/sandboxAccess present,
+		// remainingMonthly kept for quota rendering.
 		"/alpha/billing/credits?orgId=org_mock_1": ccJSON(fmt.Sprintf(`{
 			"success":true,
-			"credits":{"planId":"individual-pro-v1","monthlyCredits":400,
-				"remainingMonthly":317.5,"extraCredits":0,"purchasedCredits":0},
+			"credits":{"monthlyCredits":400,"remainingMonthly":317.5,
+				"purchasedCredits":0,"freeCredits":0,
+				"belowThreshold":false,"creditThreshold":0},
 			"windowLimits":{"limited":false,
 				"fiveHour":{"used":1.5,"cap":50,"resetAt":%d},
-				"weekly":{"used":6,"cap":300,"resetAt":%d}}}`, fh, wk)),
+				"weekly":{"used":6,"cap":300,"resetAt":%d}},
+			"sandboxAccess":false}`, fh, wk)),
 		"/alpha/usage/summary?orgId=org_mock_1": ccJSON(`{
 			"success":true,"periodBasis":"billing-period",
 			"totalCount":137,"totalTokensIn":550000,"totalTokensOut":89000,
@@ -186,6 +209,12 @@ func TestCCBalanceSubscriptionsMissingFallsBackToCredits(t *testing.T) {
 	started := time.Now()
 	serve := ccFullChain(started)
 	delete(serve, "/alpha/billing/subscriptions?orgId=org_mock_1") // 404
+	// Re-inject credits.credits.planId — the fallback leg plans that
+	// still report it use (the real-shape fixture carries none).
+	serve["/alpha/billing/credits?orgId=org_mock_1"] = ccJSON(`{
+		"success":true,
+		"credits":{"planId":"individual-pro-v1","monthlyCredits":400,
+			"remainingMonthly":317.5,"purchasedCredits":0}}`)
 	a := newCommandCode()
 	inst := ccInst("http://cc.test", false)
 
@@ -362,7 +391,317 @@ func TestCCInterfacesImplemented(t *testing.T) {
 	if _, ok := a.(BalanceInvalidator); !ok {
 		t.Fatal("commandcode does not implement BalanceInvalidator")
 	}
+	if _, ok := a.(CredentialInvalidator); !ok {
+		t.Fatal("commandcode does not implement CredentialInvalidator")
+	}
 	if _, ok := a.(UsageReporter); !ok {
 		t.Fatal("commandcode does not implement UsageReporter")
+	}
+	if _, ok := a.(PlanReporter); !ok {
+		t.Fatal("commandcode does not implement PlanReporter")
+	}
+}
+
+// TestPlanScopeEviction (review M1): removing a credential drops its
+// cached whoami scope immediately via InvalidateCredential — the next
+// Plan re-runs whoami instead of reusing the dead key's answer — and
+// scope entries are age-bounded, so keys whose credential vanished
+// without an explicit invalidate (file deleted by hand, external prune)
+// cannot park in planScope forever.
+func TestPlanScopeEviction(t *testing.T) {
+	whoami := `{"success":true,"user":{"id":"u-1"},"org":null}`
+	subs := `{"success":true,"data":{"status":"active","planId":"individual-go-v1"}}`
+	credits := `{"success":true,"credits":{}}`
+	inst := ccInst("", false)
+
+	// Two credentials resolve their plans: each whoami caches a scope.
+	f1 := ccPlanFixture(whoami, subs, credits)
+	a := newCommandCode()
+	for _, key := range []string{"user_gone", "user_stay"} {
+		if _, _, err := a.Plan(context.Background(), f1, inst, key); err != nil {
+			t.Fatalf("seed Plan(%s): %v", key, err)
+		}
+	}
+	if len(a.planScope) != 2 {
+		t.Fatalf("planScope = %d entries, want 2", len(a.planScope))
+	}
+
+	// Credential removed → its entries are deleted outright (secret
+	// material must not linger keyed in the map), and the next Plan
+	// for that key pays for whoami again.
+	a.InvalidateCredential(inst, "user_gone")
+	if _, ok := a.planScope[BaseURL(inst)+"\x00user_gone"]; ok {
+		t.Fatal("removed credential's scope entry still cached")
+	}
+	f2 := ccPlanFixture(whoami, subs, credits)
+	if _, _, err := a.Plan(context.Background(), f2, inst, "user_gone"); err != nil {
+		t.Fatalf("re-Plan: %v", err)
+	}
+	if got := countHits(f2.hits(), "/alpha/whoami"); got != 1 {
+		t.Fatalf("whoami hits after invalidate = %d, want 1", got)
+	}
+	// A second key's entry survives the single-credential drop; the
+	// aux caches drop only their own entry too.
+	if _, ok := a.planScope[BaseURL(inst)+"\x00user_stay"]; !ok {
+		t.Fatal("sibling credential's scope evicted by InvalidateCredential")
+	}
+	a.auxBalance[BaseURL(inst)+"\x00user_gone"] = balanceEntry{fetched: time.Now()}
+	a.InvalidateCredential(inst, "user_gone")
+	if _, ok := a.auxBalance[BaseURL(inst)+"\x00user_gone"]; ok {
+		t.Fatal("removed credential's balance entry still cached")
+	}
+
+	// Aged-out entries: an old answer expires (whoami re-runs) and the
+	// read sweep reclaims it — the lazy-eviction horizon for keys whose
+	// removal nobody reported.
+	a.planScope[BaseURL(inst)+"\x00stale"] = ccPlanScopeEntry{orgID: "org_old", fetched: time.Now().Add(-2 * ccPlanScopeMaxAge)}
+	a.planScope[BaseURL(inst)+"\x00other"] = ccPlanScopeEntry{orgID: "org_x", fetched: time.Now().Add(-2 * ccPlanScopeMaxAge)}
+	if orgID, cached := a.ccPlanOrgScope(inst, "stale"); cached || orgID != "" {
+		t.Fatalf("aged scope served: (%q,%v)", orgID, cached)
+	}
+	if _, ok := a.planScope[BaseURL(inst)+"\x00other"]; ok {
+		t.Fatal("read sweep left an aged scope entry")
+	}
+}
+
+// --- Plan chain (PlanReporter) --------------------------------------------
+//
+// The plan path is the CC-4 fix surface: whoami → subscriptions → credits
+// fallback only; usage/summary never runs. Bodies are the live-verified
+// shapes (whoami org:null / org:{id}, data-object subscription envelope,
+// credits without planId).
+
+// ccPlanFake builds a three-leg plan-chain fixture. whoamiBody answers
+// the identity leg (org shape decides the subscriptions query scope);
+// subBody answers the subscriptions envelope; creditsBody the fallback.
+func ccPlanFixture(whoami, subs, credits string) *ccBillFake {
+	return &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1":       ccJSON(whoami),
+		"/alpha/billing/subscriptions": ccJSON(subs),
+		"/alpha/billing/credits":       ccJSON(credits),
+	}}
+}
+
+func countHits(paths []string, prefix string) int {
+	n := 0
+	for _, p := range paths {
+		if strings.HasPrefix(p, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestPlanChainHappyPath: the plan resolves off the subscriptions leg,
+// the usage/summary endpoint is never touched, and each leg ran under
+// its own budget (whoami ≤ 5s, subscriptions ≤ 15s — the 6.7s live leg
+// that the old 10s overall cap could have cut).
+func TestPlanChainHappyPath(t *testing.T) {
+	fake := ccPlanFixture(
+		`{"success":true,"user":{"id":"u-1"},"org":null}`,
+		`{"success":true,"data":{"id":"s1","status":"active","orgId":null,"planId":"individual-pro-v1"}}`,
+		`{"success":true,"credits":{"monthlyCredits":400},"sandboxAccess":false}`)
+	a := newCommandCode()
+	inst := ccInst("", false)
+
+	planID, subStatus, err := a.Plan(context.Background(), fake, inst, "k")
+	if err != nil || planID != "individual-pro-v1" || subStatus != "active" {
+		t.Fatalf("Plan = (%q,%q,%v)", planID, subStatus, err)
+	}
+	paths := fake.hits()
+	if countHits(paths, "/alpha/usage/") != 0 {
+		t.Fatalf("plan chain must never run usage/summary: %v", paths)
+	}
+	if countHits(paths, "/alpha/billing/credits") != 0 {
+		t.Fatalf("credits fallback ran despite a resolved subscription: %v", paths)
+	}
+	if got := fake.deadline("/alpha/whoami?limits=1"); got <= 0 || got > ccPlanWhoamiTimeout {
+		t.Fatalf("whoami budget = %v, want ≤ %v", got, ccPlanWhoamiTimeout)
+	}
+	if got := fake.deadline("/alpha/billing/subscriptions"); got <= 0 || got > ccPlanSubscriptionsTimeout {
+		t.Fatalf("subscriptions budget = %v, want ≤ %v", got, ccPlanSubscriptionsTimeout)
+	}
+}
+
+// TestPlanGoV1Alias: the live-verified individual-go-v1 SKU resolves via
+// the subscriptions leg (the regression that produced no_plan). Unknown
+// SKUs still surface the raw id — never guessed.
+func TestPlanGoV1Alias(t *testing.T) {
+	if got := ccNormalizePlan("individual-go-v1"); got != "go" {
+		t.Fatalf("alias individual-go-v1 = %q, want go", got)
+	}
+	fake := ccPlanFixture(
+		`{"success":true,"org":null}`,
+		`{"success":true,"data":{"status":"active","planId":"individual-go-v1"}}`,
+		`{"success":true,"credits":{}}`)
+	a := newCommandCode()
+	if planID, _, err := a.Plan(context.Background(), fake, ccInst("", false), "k"); err != nil ||
+		planID != "individual-go-v1" {
+		t.Fatalf("Plan go-v1 = (%q,%v)", planID, err)
+	}
+}
+
+// TestPlanOrgScopeCached: an answered whoami caches the org scope —
+// including the explicit no-org answer — so a second Plan skips whoami
+// entirely (reference #245).
+func TestPlanOrgScopeCached(t *testing.T) {
+	fake := ccPlanFixture(
+		`{"success":true,"org":null}`,
+		`{"success":true,"data":{"status":"active","planId":"individual-go-v1"}}`,
+		`{"success":true,"credits":{}}`)
+	a := newCommandCode()
+	inst := ccInst("", false)
+
+	for i := 0; i < 2; i++ {
+		if _, _, err := a.Plan(context.Background(), fake, inst, "k"); err != nil {
+			t.Fatalf("Plan %d: %v", i, err)
+		}
+	}
+	if got := countHits(fake.hits(), "/alpha/whoami"); got != 1 {
+		t.Fatalf("whoami hits = %d, want 1 (scope cached)", got)
+	}
+	if got := countHits(fake.hits(), "/alpha/billing/subscriptions"); got != 2 {
+		t.Fatalf("subscriptions hits = %d, want 2", got)
+	}
+	// A different credential gets its own whoami.
+	fake2 := &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1":                   ccJSON(`{"success":true,"org":{"id":"org_9"}}`),
+		"/alpha/billing/subscriptions?orgId=org_9": ccJSON(`{"success":true,"data":{"status":"active","planId":"individual-pro-v1"}}`),
+		"/alpha/billing/subscriptions":             ccJSON(`{"success":true,"data":{}}`),
+	}}
+	for i := 0; i < 2; i++ {
+		pid, _, err := a.Plan(context.Background(), fake2, inst, "k2")
+		if err != nil || pid != "individual-pro-v1" {
+			t.Fatalf("scoped Plan %d = (%q,%v)", i, pid, err)
+		}
+	}
+	if countHits(fake2.hits(), "/alpha/whoami") != 1 ||
+		countHits(fake2.hits(), "/alpha/billing/subscriptions?orgId=org_9") != 2 {
+		t.Fatalf("org-scoped hits wrong: %v", fake2.hits())
+	}
+}
+
+// TestPlanWhoamiFailDegradesUnscoped: a failed whoami (non-401) caches
+// nothing and the chain retries it while still resolving unscoped —
+// personal accounts answer billing without an org scope.
+func TestPlanWhoamiFailDegradesUnscoped(t *testing.T) {
+	var whoamiCalls int
+	var mu sync.Mutex
+	fake := &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1": func() (int, string, map[string][]string) {
+			mu.Lock()
+			defer mu.Unlock()
+			whoamiCalls++
+			return 503, `{"error":"down"}`, nil
+		},
+		"/alpha/billing/subscriptions": ccJSON(`{"success":true,"data":{"status":"active","planId":"individual-go-v1"}}`),
+		"/alpha/billing/credits":       ccJSON(`{"success":true,"credits":{}}`),
+	}}
+	a := newCommandCode()
+	inst := ccInst("", false)
+	for i := 0; i < 2; i++ {
+		pid, _, err := a.Plan(context.Background(), fake, inst, "k")
+		if err != nil || pid != "individual-go-v1" {
+			t.Fatalf("Plan %d = (%q,%v)", i, pid, err)
+		}
+	}
+	if whoamiCalls != 2 {
+		t.Fatalf("whoami calls = %d, want 2 (failure caches nothing)", whoamiCalls)
+	}
+}
+
+// TestPlanWhoami401ShortCircuits: a rejected credential answers
+// immediately — billing legs must not run.
+func TestPlanWhoami401ShortCircuits(t *testing.T) {
+	fake := &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1": func() (int, string, map[string][]string) {
+			return 401, `{"error":{"type":"authentication_error"}}`, nil
+		},
+	}}
+	a := newCommandCode()
+	_, _, err := a.Plan(context.Background(), fake, ccInst("", false), "bad-key")
+	var pe *PlanError
+	if err == nil || !errors.As(err, &pe) || pe.Leg != "whoami" || pe.Status != 401 {
+		t.Fatalf("Plan err = %v", err)
+	}
+	for _, p := range fake.hits() {
+		if p != "/alpha/whoami?limits=1" {
+			t.Fatalf("billing leg ran after whoami 401: %v", fake.hits())
+		}
+	}
+}
+
+// TestPlanCreditsFallback: a plan-less subscription record defers to
+// credits.credits.planId.
+func TestPlanCreditsFallback(t *testing.T) {
+	fake := ccPlanFixture(
+		`{"success":true,"org":null}`,
+		`{"success":true,"data":{"status":"active"}}`,
+		`{"success":true,"credits":{"planId":"individual-pro-v1"}}`)
+	a := newCommandCode()
+	pid, _, err := a.Plan(context.Background(), fake, ccInst("", false), "k")
+	if err != nil || pid != "individual-pro-v1" {
+		t.Fatalf("Plan = (%q,%v)", pid, err)
+	}
+}
+
+// TestPlanInactiveAndMissing: a non-bearing subscription status reports
+// it (subscription_inactive at the caller), an empty data object reports
+// nothing (subscription_missing).
+func TestPlanInactiveAndMissing(t *testing.T) {
+	a := newCommandCode()
+
+	fake := ccPlanFixture(
+		`{"success":true,"org":null}`,
+		`{"success":true,"data":{"status":"canceled","planId":"individual-go-v1"}}`,
+		`{"success":true,"credits":{}}`)
+	pid, st, err := a.Plan(context.Background(), fake, ccInst("", false), "k")
+	if err != nil || pid != "" || st != "canceled" {
+		t.Fatalf("inactive = (%q,%q,%v)", pid, st, err)
+	}
+
+	fake2 := ccPlanFixture(
+		`{"success":true,"org":null}`,
+		`{"success":true,"data":{}}`,
+		`{"success":true,"credits":{}}`)
+	pid, st, err = a.Plan(context.Background(), fake2, ccInst("", false), "k")
+	if err != nil || pid != "" || st != "" {
+		t.Fatalf("missing = (%q,%q,%v)", pid, st, err)
+	}
+}
+
+// TestPlanProximateError: when both billing legs fail the subscriptions
+// error wins — it answered later in the chain. A plan-less subscriptions
+// answer defers to the credits leg's failure instead.
+func TestPlanProximateError(t *testing.T) {
+	a := newCommandCode()
+	inst := ccInst("", false)
+
+	both := &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1": ccJSON(`{"success":true,"org":null}`),
+		"/alpha/billing/subscriptions": func() (int, string, map[string][]string) {
+			return 503, `{"error":"down"}`, nil
+		},
+		"/alpha/billing/credits": func() (int, string, map[string][]string) {
+			return 429, `{"error":"slow"}`, nil
+		},
+	}}
+	_, _, err := a.Plan(context.Background(), both, inst, "k")
+	var pe *PlanError
+	if err == nil || !errors.As(err, &pe) || pe.Leg != "subscriptions" || pe.Status != 503 {
+		t.Fatalf("both-failed err = %v", err)
+	}
+
+	creditsOnly := &ccBillFake{serve: map[string]func() (int, string, map[string][]string){
+		"/alpha/whoami?limits=1":       ccJSON(`{"success":true,"org":null}`),
+		"/alpha/billing/subscriptions": ccJSON(`{"success":true,"data":{"status":"active"}}`),
+		"/alpha/billing/credits": func() (int, string, map[string][]string) {
+			return 500, `{"error":"down"}`, nil
+		},
+	}}
+	_, _, err = a.Plan(context.Background(), creditsOnly, inst, "k")
+	pe = nil
+	if err == nil || !errors.As(err, &pe) || pe.Leg != "credits" || pe.Status != 500 {
+		t.Fatalf("credits-failed err = %v", err)
 	}
 }

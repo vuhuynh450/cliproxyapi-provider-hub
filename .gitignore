@@ -11,6 +11,7 @@ dist/
 poc/runtime/
 poc/mocks/mock-upstream
 poc/RESULTS.md
+poc/.run_poc.lock
 
 # Local env / secrets
 .env

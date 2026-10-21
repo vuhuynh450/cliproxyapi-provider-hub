@@ -1431,17 +1431,25 @@ EOF
 
 				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
 				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
-				# Plan comes from the adapter's Balancer (whoami →
-				# subscriptions/credits ladder); the mock reports
-				# individual-pro-v1 → "pro". No degraded fallback.
+				# Plan comes from the plan-only billing chain (whoami →
+				# subscriptions → credits); the mock's DEFAULT planId is
+				# the live-verified individual-go-v1 SKU → "go" (CC-4:
+				# this is the regression that would have caught the
+				# missing alias). billing_status/plan_status ride along.
 				if echo "$ACC" | jq -e '.connected == true' >/dev/null 2>&1 \
 					&& echo "$ACC" | jq -e '.key_masked == "user***y"' >/dev/null 2>&1 \
-					&& echo "$ACC" | jq -e '.plan == "pro"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.plan == "go"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.billing_status == "ok"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.plan_status == "verified"' >/dev/null 2>&1 \
 					&& ! echo "$ACC" | grep -q 'user_poc_key\|Poc User'; then
-					ok "T17e account view: connected + masked key/identity + plan=pro"
+					ok "T17e account view: connected + masked key/identity + plan=go (individual-go-v1)"
 				else
 					bad "T17e account view" "$(echo "$ACC" | head -c 200)"
 				fi
+				# Flip the mock account to pro for the serving tests —
+				# a "go" account is plan-gated off the Provider API.
+				curl -fsS --max-time 5 -X POST "$MOCK_C/__debug/cc_plan" \
+					-H 'Content-Type: application/json' -d '{"plan":"individual-pro-v1"}' >/dev/null 2>&1
 
 				# T17f: serving — models publish under the instance prefix
 				# and a streamed call lands on mock-commandcode. Prefer the
@@ -1519,6 +1527,44 @@ EOF
 				[ "$DCODE2" = "404" ] \
 					&& ok "T17h2 repeat disconnect -> 404" \
 					|| bad "T17h2 repeat disconnect" "http=$DCODE2 want 404"
+
+				# T17h5-h8: plan-refresh drops the service plan cache +
+				# the adapter's billing caches and returns a fresh account
+				# view. Placed BEFORE the config-cred account check (h3):
+				# cc-key-1's cached plan entry may still hold "go" from the
+				# T17g flip (60s success TTL), so h3 needs the forced
+				# re-read to deterministically see "pro". IDs stay
+				# non-sequential so existing h3/h4 keep stable names.
+				PLJ=$(curl -sS --max-time 15 -X POST "$MGMT/instances/plan-refresh?id=cc-poc" \
+					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+				if echo "$PLJ" | jq -e '.account.plan == "pro"' >/dev/null 2>&1 \
+					&& echo "$PLJ" | jq -e '.account.billing_status == "ok"' >/dev/null 2>&1; then
+					ok "T17h5 plan-refresh -> fresh account view (plan=pro, billing ok)"
+				else
+					bad "T17h5 plan-refresh account view" "$(echo "$PLJ" | head -c 200)"
+				fi
+				PLB=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+					-X POST "$MGMT/instances/plan-refresh?id=provider-b" \
+					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+				[ "$PLB" = "400" ] \
+					&& ok "T17h6 plan-refresh on openai-compat instance -> 400 unsupported_adapter" \
+					|| bad "T17h6 adapter gating" "provider-b plan-refresh -> http=$PLB want 400"
+				PLN=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+					-X POST "$MGMT/instances/plan-refresh?id=no-such" \
+					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+				[ "$PLN" = "404" ] \
+					&& ok "T17h7 plan-refresh unknown instance -> 404" \
+					|| bad "T17h7 unknown instance" "http=$PLN want 404"
+				# Method gate: the route table registers POST only — a GET
+				# 404s at the host router before the plugin's own
+				# method_not_allowed gate (unit-covered) is reached.
+				PLM=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+					"$MGMT/instances/plan-refresh?id=cc-poc" \
+					-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+				[ "$PLM" = "404" ] \
+					&& ok "T17h8 plan-refresh GET not routed -> 404" \
+					|| bad "T17h8 method gate" "http=$PLM want 404"
+
 				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
 				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
 				# CC-2c: any accepted credential counts as connected —

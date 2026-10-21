@@ -200,6 +200,13 @@ func (s *Service) reconcileAuths(cfg config.Config) {
 	for _, f := range prune {
 		if err := removeFile(f.path); err != nil {
 			problems = append(problems, fmt.Sprintf("prune %s: %v", f.name, err))
+			continue
+		}
+		// The credential is gone — retract its account caches too (a
+		// pruned key's plan/balance reads must not outlive the file;
+		// corrupt entries carry no key and invalidate nothing).
+		if f.key != "" && f.instance != "" {
+			s.dropCredentialCaches(f.instance, cfg.Instances[f.instance], f.key)
 		}
 	}
 
@@ -352,6 +359,7 @@ func (s *Service) removeAuthsForInstance(instanceID string) {
 	if s.host == nil {
 		return
 	}
+	inst := s.current().Config.Instances[instanceID]
 	entries, err := s.host.AuthList()
 	if err != nil {
 		s.logf("warn", "provider-hub: remove auths for %s: auth list: %v", instanceID, err)
@@ -371,7 +379,12 @@ func (s *Service) removeAuthsForInstance(instanceID string) {
 		}
 		if err := removeFile(e.Path); err != nil {
 			s.logf("warn", "provider-hub: remove auth %s: %v", e.Name, err)
+			continue
 		}
+		// Same cache retraction as disconnect/prune — inst may already
+		// be out of config (nil): the plan cache still drops, the
+		// adapter caches cannot be keyed without its BaseURL.
+		s.dropCredentialCaches(instanceID, inst, doc.UpstreamKey)
 	}
 }
 

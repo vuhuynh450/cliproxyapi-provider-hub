@@ -37,11 +37,19 @@ const (
 	ccKeyMaxLen        = 512
 	ccLabelMax         = 32
 	ccStateBytes       = 32
-	ccPlanTimeout      = 10 * time.Second
-	// ccPlanCacheTTL bounds the account-view plan cache: the view re-reads
-	// the live plan at most this often per key (the adapter's own balance
-	// cache dedupes the upstream calls underneath).
+	// ccPlanTimeout budgets the whole plan-only chain (whoami ≤5s +
+	// subscriptions ≤15s + credits fallback ≤8s = 28s worst case —
+	// raised from 10s for CC-4: a live-measured ~6.7s subscriptions leg
+	// must never be cut mid-flight by a cap sized for a faster chain).
+	ccPlanTimeout = 30 * time.Second
+	// ccPlanCacheTTL bounds the account-view plan cache: a successful
+	// resolve re-reads the live plan at most this often per key.
 	ccPlanCacheTTL = 60 * time.Second
+	// ccPlanFailCacheTTL bounds cached FAILURES — an errored lookup must
+	// not park for a minute while the upstream is flapping; the short
+	// TTL keeps reconnects responsive without hammering the billing
+	// endpoints.
+	ccPlanFailCacheTTL = 15 * time.Second
 	// ccPlanCacheMaxAge is the lazy eviction horizon for cache entries of
 	// keys whose credentials were removed.
 	ccPlanCacheMaxAge = 10 * time.Minute
@@ -73,7 +81,12 @@ var ccCallbackOrigins = map[string]bool{
 // normalize to nothing — never guessed, never defaulted.
 var ccPlanAliases = map[string]string{
 	"go": "go", "individual-go": "go",
-	"goat": "goat", "individual-goat": "goat",
+	// individual-go-v1: live-verified planId on an active Go
+	// subscription (2026-10); the new SKU analogous to the pro →
+	// pro-v1 reprice (reference issue #162). Keep in sync with the
+	// adapter's table in providers/commandcode.go.
+	"individual-go-v1": "go",
+	"goat":             "goat", "individual-goat": "goat",
 	"pro": "pro", "individual-pro-v1": "pro",
 	"prolegacy": "prolegacy", "pro-legacy": "prolegacy",
 	"pro legacy": "prolegacy", "individual-pro": "prolegacy",
@@ -505,7 +518,7 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 		name = inst.ID + "/" + auth.MaskKey(cb.APIKey)
 	}
 
-	plan, planErr := s.ccPlanLookup(ctx, inst, cb.APIKey)
+	plan, planErr, _ := s.ccPlanLookup(ctx, inst, cb.APIKey)
 
 	doc := map[string]any{
 		"type":         auth.ProviderID,
@@ -546,32 +559,106 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 	return nil
 }
 
-// ccPlanLookup fetches the account plan once at connect time via the
-// adapter's Balancer hook (CC-1) and normalizes it through the plan alias
-// table. Failures produce a clean plan_error code, never log spew.
-func (s *Service) ccPlanLookup(ctx context.Context, inst *config.Instance, key string) (plan, planErr string) {
-	balancer, ok := providers.Lookup(inst.Adapter).(providers.Balancer)
-	if !ok || balancer == nil {
-		return "", "adapter_unavailable"
-	}
+// ccPlanLookup fetches the account plan once at connect time and
+// normalizes it through the plan alias table. The adapter's plan-only
+// PlanReporter chain is preferred (whoami → subscriptions → credits —
+// the usage/summary leg never blocks a plan); adapters without it fall
+// back to the Balancer composite the old path used. Failures produce a
+// classified plan_error code + a safe detail string (leg:status or the
+// raw planId), never log spew.
+func (s *Service) ccPlanLookup(ctx context.Context, inst *config.Instance, key string) (plan, planErr, detail string) {
 	callCtx := ctx
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
 	callCtx, cancel := context.WithTimeout(callCtx, ccPlanTimeout)
 	defer cancel()
-	raw, err := balancer.Balance(callCtx, s.exec.Upstream, inst, key)
-	if err != nil {
-		return "", "fetch_failed"
+
+	var planID, subStatus string
+	var err error
+	if reporter, ok := providers.Lookup(inst.Adapter).(providers.PlanReporter); ok && reporter != nil {
+		planID, subStatus, err = reporter.Plan(callCtx, s.exec.Upstream, inst, key)
+		if err == nil && planID == "" && subStatus == "" {
+			// Reached the upstream but no plan id anywhere —
+			// subscription_missing unless an inactive record answered
+			// (subStatus carries the raw status for diagnostics).
+			return "", "subscription_missing", ""
+		}
+	} else {
+		// Legacy fallback: the full balance composite carries the
+		// subscriptions/credits ladder ccPlanIDFromBalance walks.
+		balancer, ok := providers.Lookup(inst.Adapter).(providers.Balancer)
+		if !ok || balancer == nil {
+			return "", "adapter_unavailable", ""
+		}
+		raw, berr := balancer.Balance(callCtx, s.exec.Upstream, inst, key)
+		if berr != nil {
+			return "", ccPlanErrFromFetch(callCtx, berr), ccPlanErrDetail(berr)
+		}
+		planID = ccPlanIDFromBalance(raw)
 	}
-	planID := ccPlanIDFromBalance(raw)
+	if err != nil {
+		return "", ccPlanErrFromFetch(callCtx, err), ccPlanErrDetail(err)
+	}
 	if planID == "" {
-		return "", "no_plan"
+		// A subscription record answered but its status identifies no
+		// plan (canceled/unpaid/…) — surfaced honestly with the raw
+		// status for diagnostics.
+		if subStatus != "" && !ccPlanBearingStatuses[strings.ToLower(subStatus)] {
+			return "", "subscription_inactive", subStatus
+		}
+		return "", "subscription_missing", ""
 	}
 	if alias, ok := ccPlanAliases[strings.ToLower(planID)]; ok {
-		return alias, ""
+		return alias, "", ""
 	}
-	return "", "no_plan" // unknown planId — never guessed
+	// Unknown planIds are never guessed — the raw SKU id is safe
+	// diagnostic evidence (plan_error_detail), not a toast string.
+	return "", "unknown_plan_id", planID
+}
+
+// ccPlanErrFromFetch classifies a plan-chain failure onto the billing_*
+// error vocabulary (contract §C): a lapsed chain or leg deadline is
+// billing_timeout, a 401 on whoami is a rejected credential, other
+// statuses map per class, and everything else is billing_error.
+func ccPlanErrFromFetch(ctx context.Context, err error) string {
+	var pe *providers.PlanError
+	if errors.As(err, &pe) {
+		if pe.Timeout || errors.Is(err, context.DeadlineExceeded) {
+			return "billing_timeout"
+		}
+		switch {
+		case pe.Status == http.StatusUnauthorized && pe.Leg == "whoami":
+			return "credential_invalid"
+		case pe.Status == http.StatusUnauthorized:
+			return "billing_unauthorized"
+		case pe.Status == http.StatusForbidden:
+			return "billing_forbidden"
+		case pe.Status == http.StatusTooManyRequests:
+			return "billing_rate_limited"
+		case pe.Status == 0 || pe.Status >= 500 || (pe.Status >= 200 && pe.Status < 300):
+			// 0: transport/network; ≥500: server side; a 2xx reaching
+			// this switch means the body was unparseable or carried
+			// success=false — the endpoint is misbehaving either way.
+			return "billing_unavailable"
+		}
+		return "billing_error"
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "billing_timeout"
+	}
+	return "billing_error"
+}
+
+// ccPlanErrDetail renders a small, safe diagnostic for a fetch failure:
+// the leg name plus the status class (0 = transport). Never user-facing
+// text — plan_error carries the classified code.
+func ccPlanErrDetail(err error) string {
+	var pe *providers.PlanError
+	if errors.As(err, &pe) {
+		return fmt.Sprintf("%s:%d", pe.Leg, pe.Status)
+	}
+	return ""
 }
 
 // ccPlanIDFromBalance extracts a plan-bearing subscription's planId from
@@ -753,7 +840,8 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 
 // removeAdHocAuthsForInstance deletes only the instance's ad-hoc connect
 // credential files (unsigned + key outside the config keyset) plus their
-// ccmeta sidecars, and returns how many credentials were removed.
+// ccmeta sidecars, drops the credential's in-memory account caches, and
+// returns how many credentials were removed.
 // Signed/configured credentials are left alone.
 func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance) int {
 	removed := 0
@@ -763,6 +851,7 @@ func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance) int {
 			continue
 		}
 		removed++
+		s.dropCredentialCaches(inst.ID, inst, f.key)
 		if err := s.removeCCMeta(filepath.Dir(f.path), auth.KeyShortID(f.key)); err != nil {
 			s.logf("warn", "provider-hub: disconnect %s: remove meta for %s: %v", inst.ID, f.name, err)
 		}
@@ -898,7 +987,19 @@ func (s *Service) sweepStaleCCMeta(inst *config.Instance, dir string, files []cc
 type ccPlanResult struct {
 	plan    string
 	planErr string
+	detail  string // safe diagnostics: leg:status or the raw planId
 	fetched time.Time
+}
+
+// ccPlanView is the resolved plan portion of the account view: the plan
+// (live or last-known-good fallback), the classified error code + safe
+// detail when the live read failed or identified no plan, and the stale
+// flag marking a fallback whose last successful check aged out.
+type ccPlanView struct {
+	plan    string
+	planErr string
+	detail  string
+	stale   bool
 }
 
 // ccPlanEntry is the single-flight cell in s.planCache: callers arriving
@@ -910,15 +1011,30 @@ type ccPlanEntry struct {
 }
 
 // ccPlanFor resolves the account plan for one credential key: the live
-// Balancer read preferred (single-flight, cached for ccPlanCacheTTL per
-// key), meta.CCPlan as the documented fallback when the fetch fails.
-// Returns (plan, planErr, stale) — stale marks a fallback value whose
-// last successful check is older than the cache TTL.
+// plan-chain read preferred (single-flight, cached for ccPlanCacheTTL on
+// success / ccPlanFailCacheTTL on failure per key), meta.CCPlan as the
+// documented fallback when the fetch fails. Returns a ccPlanView —
+// stale marks a fallback value whose last successful check is older
+// than the cache TTL.
 //
 // Every result — cache hit, single-flight waiter, fresh fetch — funnels
 // through ccResolvePlan (CC-2d M1): the meta fallback can never differ
 // between concurrent renders of the same credential.
-func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (plan, planErr string, stale bool) {
+//
+// Context contract (CC-4b M2): the shared fetch deliberately runs
+// DETACHED (context.Background() bounded by ccPlanTimeout) so a canceled
+// caller cannot poison the cache — a fetch interrupted by a requester's
+// cancel would otherwise park a spurious billing_timeout for
+// ccPlanFailCacheTTL; the completed result also serves the waiters that
+// share the single-flight. In exchange, request-side callers pass their
+// ctx: a canceled requester/waiter returns early on ctx.Done() with the
+// last-known-good fallback view instead of riding the chain to the 30 s
+// worst case. Pass nil ctx from call sites with no request context —
+// the caller then waits for the fetch inline, exactly as before.
+func (s *Service) ccPlanFor(ctx context.Context, inst *config.Instance, key string, meta *ccMeta) ccPlanView {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cacheKey := inst.ID + "\x00" + key
 	s.planMu.Lock()
 	// Lazy eviction of entries for removed credentials.
@@ -928,15 +1044,22 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 		}
 	}
 	if e, ok := s.planCache[cacheKey]; ok {
-		if e.done == nil && time.Since(e.res.fetched) < ccPlanCacheTTL {
+		if e.done == nil && time.Since(e.res.fetched) < ccPlanEntryTTL(e.res) {
 			res := e.res
 			s.planMu.Unlock()
 			return s.ccResolvePlan(inst, res, meta)
 		}
 		if e.done != nil {
 			s.planMu.Unlock()
-			<-e.done // res write happens-before close — see below
-			return s.ccResolvePlan(inst, e.res, meta)
+			select {
+			case <-e.done: // res write happens-before close — see below
+				return s.ccResolvePlan(inst, e.res, meta)
+			case <-ctx.Done():
+				// The shared fetch is another caller's work — bail out
+				// with the last-known-good view; our waiter ctx must
+				// never cancel it.
+				return s.ccResolvePlan(inst, ccPlanResult{planErr: "billing_unavailable"}, meta)
+			}
 		}
 	}
 	e := &ccPlanEntry{done: make(chan struct{})}
@@ -944,12 +1067,12 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 	s.planMu.Unlock()
 
 	var res ccPlanResult
-	func() {
-		// done closes even when the Balancer panics — a fetcher crash
+	go func() {
+		// done closes even when the plan fetch panics — a fetcher crash
 		// must never strand waiters on a never-closing entry.
 		defer func() { close(e.done) }()
-		plan, perr := s.ccPlanLookup(context.Background(), inst, key)
-		res = ccPlanResult{plan: plan, planErr: perr, fetched: time.Now()}
+		plan, perr, detail := s.ccPlanLookup(context.Background(), inst, key)
+		res = ccPlanResult{plan: plan, planErr: perr, detail: detail, fetched: time.Now()}
 		s.planMu.Lock()
 		s.planCache[cacheKey] = &ccPlanEntry{res: res}
 		s.planMu.Unlock()
@@ -957,17 +1080,35 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 		// handoff carries the happens-before edge
 	}()
 
-	return s.ccResolvePlan(inst, res, meta)
+	select {
+	case <-e.done:
+		return s.ccResolvePlan(inst, res, meta)
+	case <-ctx.Done():
+		// The fetch continues detached and caches its result for the
+		// next caller; the canceled requester answers the fallback.
+		return s.ccResolvePlan(inst, ccPlanResult{planErr: "billing_unavailable"}, meta)
+	}
+}
+
+// ccPlanEntryTTL selects the cache lifetime for one result: successes
+// park for the full TTL, failures expire fast so a flapping upstream is
+// re-probed instead of parked on.
+func ccPlanEntryTTL(res ccPlanResult) time.Duration {
+	if res.plan != "" {
+		return ccPlanCacheTTL
+	}
+	return ccPlanFailCacheTTL
 }
 
 // ccResolvePlan is ccPlanFor's single result-resolution point: success
 // yields the live plan (persisted back into the sidecar when it changed
+// — or when a stored plan_error needs clearing on an unchanged plan —
 // so a restart keeps the last-known value); failure falls back to
 // meta.CCPlan — stale once its last successful check aged past the
 // cache TTL — and always surfaces the fetch error code.
-func (s *Service) ccResolvePlan(inst *config.Instance, res ccPlanResult, meta *ccMeta) (plan, planErr string, stale bool) {
+func (s *Service) ccResolvePlan(inst *config.Instance, res ccPlanResult, meta *ccMeta) ccPlanView {
 	if res.plan != "" {
-		if meta != nil && meta.CCPlan != res.plan {
+		if meta != nil && (meta.CCPlan != res.plan || meta.CCPlanError != "") {
 			meta.CCPlan = res.plan
 			meta.CCPlanError = ""
 			meta.CCPlanChecked = time.Now().UTC().Format(time.RFC3339)
@@ -975,20 +1116,110 @@ func (s *Service) ccResolvePlan(inst *config.Instance, res ccPlanResult, meta *c
 				s.logf("warn", "provider-hub: meta plan refresh for %s: %v", inst.ID, werr)
 			}
 		}
-		return res.plan, "", false
+		return ccPlanView{plan: res.plan}
 	}
 	if meta != nil && meta.CCPlan != "" {
 		// Fallback: the connect-time plan stands in while live reads fail
 		// (marked stale when its last successful check aged out).
-		stale = true
+		stale := true
 		if meta.CCPlanChecked != "" {
 			if ts, err := time.Parse(time.RFC3339, meta.CCPlanChecked); err == nil {
 				stale = time.Since(ts) > ccPlanCacheTTL
 			}
 		}
-		return meta.CCPlan, res.planErr, stale
+		return ccPlanView{plan: meta.CCPlan, planErr: res.planErr, detail: res.detail, stale: stale}
 	}
-	return "", res.planErr, false
+	return ccPlanView{planErr: res.planErr, detail: res.detail}
+}
+
+// ccBillingStatus maps a plan_error code onto the billing_status enum
+// the account view contract carries: fetch-failure classes pass
+// through, reached-but-no-plan results are "ok" (the billing reads
+// answered), and adapter/absent errors are "error".
+func ccBillingStatus(planErr string) string {
+	switch {
+	case planErr == "":
+		return "ok"
+	case planErr == "credential_invalid":
+		return "unauthorized"
+	case strings.HasPrefix(planErr, "billing_"):
+		return strings.TrimPrefix(planErr, "billing_")
+	case planErr == "adapter_unavailable":
+		return "error"
+	default:
+		// subscription_missing / subscription_inactive / unknown_plan_id —
+		// the billing reads succeeded; the account just carries no
+		// (recognized) plan.
+		return "ok"
+	}
+}
+
+// ccPlanStatus maps a resolved view onto the plan_status enum: a live
+// verified plan, a stale fallback, a verifiably missing plan, or an
+// unresolved unknown.
+func ccPlanStatus(pv ccPlanView) string {
+	if pv.plan != "" {
+		if pv.stale {
+			return "stale"
+		}
+		return "verified"
+	}
+	switch pv.planErr {
+	case "subscription_missing", "subscription_inactive":
+		return "missing"
+	}
+	return "unknown"
+}
+
+// ccDropPlanCache removes this instance's COMPLETED plan-cache entries so
+// a force-refresh re-reads upstream. In-flight single-flight entries are
+// kept: their result is already a live fetch, and riders get it for free.
+func (s *Service) ccDropPlanCache(instID string) {
+	prefix := instID + "\x00"
+	s.planMu.Lock()
+	for k, e := range s.planCache {
+		if e.done == nil && strings.HasPrefix(k, prefix) {
+			delete(s.planCache, k)
+		}
+	}
+	s.planMu.Unlock()
+}
+
+// ccDropPlanKey removes ONE credential's completed plan-cache entry so a
+// removed/rotated credential never leaks its cached plan. Same in-flight
+// keep rule as ccDropPlanCache — an in-flight entry belongs to whoever
+// started it, and a fresh fetch for a gone key only wastes itself once.
+func (s *Service) ccDropPlanKey(instID, key string) {
+	if instID == "" || key == "" {
+		return
+	}
+	s.planMu.Lock()
+	if e, ok := s.planCache[instID+"\x00"+key]; ok && e.done == nil {
+		delete(s.planCache, instID+"\x00"+key)
+	}
+	s.planMu.Unlock()
+}
+
+// dropCredentialCaches clears every in-memory account-read cache for one
+// removed credential: the service-side plan cache plus the adapter's
+// per-credential caches (balance/usage composite, plan org scope) via
+// CredentialInvalidator. Called on every credential-removal path —
+// disconnect, reconcile prune, instance deletion — so removed keys'
+// secret-keyed entries do not linger for the lazy-eviction horizon.
+// inst may be nil (e.g. a file claiming a vanished instance): the
+// adapter caches cannot be invalidated without the instance's BaseURL,
+// but the service-side plan cache still drops.
+func (s *Service) dropCredentialCaches(instID string, inst *config.Instance, key string) {
+	if key == "" {
+		return
+	}
+	s.ccDropPlanKey(instID, key)
+	if inst == nil {
+		return
+	}
+	if inv, ok := providers.Lookup(inst.Adapter).(providers.CredentialInvalidator); ok {
+		inv.InvalidateCredential(inst, key)
+	}
 }
 
 // ccAccountView builds inst.account for commandcode instances. Connected
@@ -996,8 +1227,11 @@ func (s *Service) ccResolvePlan(inst *config.Instance, res ccPlanResult, meta *c
 // (minted/configured) or unsigned ad-hoc alike, honest across restarts —
 // while identity/plan come from the ccmeta sidecar plus a live plan
 // read. key/credential source are always populated when connected;
-// optional fields are omitted when absent.
-func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
+// optional fields are omitted when absent. ctx bounds only the CALLER's
+// wait on an in-flight/live plan fetch (nil = no request context — the
+// caller rides the fetch inline); the shared fetch itself stays detached
+// per the ccPlanFor contract.
+func (s *Service) ccAccountView(ctx context.Context, inst *config.Instance) map[string]any {
 	files, scanOK := s.ccCredentialFiles(inst)
 	view := map[string]any{"connected": len(files) > 0}
 	s.connMu.Lock()
@@ -1045,16 +1279,21 @@ func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
 	if hasMeta {
 		m = meta
 	}
-	plan, planErr, stale := s.ccPlanFor(inst, pick.key, m)
-	if plan != "" {
-		view["plan"] = plan
-		if stale {
+	pv := s.ccPlanFor(ctx, inst, pick.key, m)
+	if pv.plan != "" {
+		view["plan"] = pv.plan
+		if pv.stale {
 			view["plan_stale"] = true
 		}
 	}
-	if planErr != "" {
-		view["plan_error"] = planErr
+	if pv.planErr != "" {
+		view["plan_error"] = pv.planErr
 	}
+	if pv.detail != "" {
+		view["plan_error_detail"] = pv.detail
+	}
+	view["billing_status"] = ccBillingStatus(pv.planErr)
+	view["plan_status"] = ccPlanStatus(pv)
 	return view
 }
 

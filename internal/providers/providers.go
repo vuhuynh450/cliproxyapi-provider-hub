@@ -94,6 +94,57 @@ type BalanceInvalidator interface {
 	InvalidateBalance(inst *Instance)
 }
 
+// CredentialInvalidator is an optional companion to the cached
+// account-read interfaces: adapters that cache per-credential reads
+// (balance/usage composites, plan scope, …) implement it so callers can
+// drop exactly one credential's cached entries when it is removed —
+// disconnect, keyset prune, instance deletion — without nuking every
+// sibling credential's cache the way InvalidateBalance does. Adapters
+// without per-credential caches never implement it; a nil inst is a
+// no-op.
+type CredentialInvalidator interface {
+	// InvalidateCredential drops any cached entries belonging to key on
+	// inst.
+	InvalidateCredential(inst *Instance, key string)
+}
+
+// PlanReporter is an optional adapter hook resolving the account plan of
+// one credential without paying for the whole balance composite. It
+// returns the raw upstream planId (alias normalization is the caller's)
+// plus the subscription status that carried it ("" when the plan came
+// from a non-subscription fallback or no subscription record answered).
+// Failures should return *PlanError so callers can classify per-cause
+// error codes instead of one opaque "fetch failed".
+type PlanReporter interface {
+	// Plan resolves (planID, subStatus) for key. planID "" with nil
+	// error means the account verifiably carries no plan id.
+	Plan(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (planID, subStatus string, err error)
+}
+
+// PlanError is the typed plan-chain failure a PlanReporter surfaces:
+// which leg failed, the HTTP status it answered (0 = transport/timeout,
+// a 2xx code = body unparseable or success=false), and whether the leg
+// deadline elapsed. Callers map it onto their error taxonomy; Cause is
+// the underlying error for logging (never rendered raw to users).
+type PlanError struct {
+	Leg     string
+	Status  int
+	Timeout bool
+	Cause   error
+}
+
+func (e *PlanError) Error() string {
+	if e == nil {
+		return "plan fetch failed"
+	}
+	if e.Cause != nil {
+		return e.Cause.Error()
+	}
+	return "plan fetch failed on " + e.Leg
+}
+
+func (e *PlanError) Unwrap() error { return e.Cause }
+
 // NormalizedBalance is the UI-facing quota snapshot an adapter derives
 // from its raw balance document; optional fields stay absent (not zero)
 // when the upstream omits them, so the UI never renders fabricated data.

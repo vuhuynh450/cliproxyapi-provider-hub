@@ -21,8 +21,9 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
 
-// ccConfigYAML wires one commandcode instance (config key cfg-key-1) plus
-// the stock openai-chat instance for negative-adapter checks.
+// ccConfigYAML wires one commandcode instance (config key cfg-key-1), a
+// plan-pinned sibling for the "Gói cấu hình" surface, and the stock
+// openai-chat instance for negative-adapter checks.
 const ccConfigYAML = `enabled: true
 instances:
   cc-1:
@@ -31,6 +32,13 @@ instances:
     allow-private-upstream: true
     keys: ["cfg-key-1"]
     models: ["cmd-x"]
+  cc-pin:
+    adapter: commandcode
+    base-url: "http://127.0.0.1:9903"
+    allow-private-upstream: true
+    keys: ["pin-key-1"]
+    models: ["cmd-x"]
+    plan: "go"
   plain:
     adapter: openai-chat
     base-url: "http://127.0.0.1:9902"
@@ -449,7 +457,7 @@ func TestDisconnectSkipsForeignAndCrossBoundFiles(t *testing.T) {
 
 	// The same files must not count as connect credentials: the view
 	// picks the minted config key, not the foreign claimants.
-	v := s.ccAccountView(s.current().Config.Instances["cc-1"])
+	v := s.ccAccountView(context.Background(), s.current().Config.Instances["cc-1"])
 	if v["connected"] != true || v["credential_source"] != "config" ||
 		v["key_masked"] != auth.MaskKey("cfg-key-1") {
 		t.Fatalf("account view over foreign files: %v", v)
@@ -548,7 +556,7 @@ func TestConnectCancelSession(t *testing.T) {
 	if st["state"] != "idle" {
 		t.Fatalf("post-cancel status = %v (contract: cancelled → idle)", st)
 	}
-	if acc := s.ccAccountView(s.current().Config.Instances["cc-1"]); acc["connect_state"] != nil {
+	if acc := s.ccAccountView(context.Background(), s.current().Config.Instances["cc-1"]); acc["connect_state"] != nil {
 		t.Fatalf("account still waiting after cancel: %v", acc)
 	}
 	// The loopback listener shut down — its port is free for the next
@@ -598,7 +606,7 @@ func TestConnectCancelSession(t *testing.T) {
 	if st["state"] != "connected" {
 		t.Fatalf("post-cancel status on connected session = %v", st)
 	}
-	if acc := s.ccAccountView(s.current().Config.Instances["cc-1"]); acc["connected"] != true {
+	if acc := s.ccAccountView(context.Background(), s.current().Config.Instances["cc-1"]); acc["connected"] != true {
 		t.Fatalf("account lost its credential after cancel: %v", acc)
 	}
 }
@@ -843,13 +851,16 @@ instances:
 }
 
 // ccBillFixture serves the commandcode billing chain used by the
-// adapter's Balancer: whoami (no org → unscoped legs), subscriptions,
-// credits, usage. Mirrors the POC mock fixtures; setPlan flips the
-// reported planId so tests can exercise plan upgrades.
+// adapter's plan reporter: whoami (org:null → unscoped legs) +
+// subscriptions in the live-verified envelope shapes; credits is the
+// real plan-less body and usage exists only to prove the plan chain
+// never touches it. setPlan flips the reported planId so tests can
+// exercise plan upgrades.
 type ccBillFixture struct {
-	mu     sync.Mutex
-	planID string
-	serve  *fakeUpstream
+	mu        sync.Mutex
+	planID    string
+	usageHits int
+	serve     *fakeUpstream
 }
 
 func newCCBillFixture(t *testing.T) *ccBillFixture {
@@ -862,17 +873,20 @@ func newCCBillFixture(t *testing.T) *ccBillFixture {
 		}
 		fx.mu.Lock()
 		plan := fx.planID
+		if u.Path == "/alpha/usage/summary" {
+			fx.usageHits++
+		}
 		fx.mu.Unlock()
 		switch u.Path {
 		case "/alpha/whoami":
 			return upstream.Response{StatusCode: 200,
-				Body: []byte(`{"success":true,"user":{"id":"u-1","userName":"Ada"}}`)}, nil
+				Body: []byte(`{"success":true,"user":{"id":"u-1","userName":"Ada"},"org":null}`)}, nil
 		case "/alpha/billing/subscriptions":
 			return upstream.Response{StatusCode: 200,
-				Body: []byte(`{"success":true,"data":{"planId":"` + plan + `","status":"active"}}`)}, nil
+				Body: []byte(`{"success":true,"data":{"id":"s-1","planId":"` + plan + `","status":"active","orgId":null}}`)}, nil
 		case "/alpha/billing/credits":
 			return upstream.Response{StatusCode: 200,
-				Body: []byte(`{"success":true,"credits":{"planId":"` + plan + `","monthlyCredits":400,"remainingMonthly":317.5}}`)}, nil
+				Body: []byte(`{"success":true,"credits":{"monthlyCredits":400,"remainingMonthly":317.5,"purchasedCredits":0,"freeCredits":0,"belowThreshold":false,"creditThreshold":0},"windowLimits":{"limited":false},"sandboxAccess":false}`)}, nil
 		case "/alpha/usage/summary":
 			return upstream.Response{StatusCode: 200,
 				Body: []byte(`{"success":true,"totalCount":7,"totalCost":1.2}`)}, nil
@@ -902,7 +916,7 @@ func TestAccountViewSignedAndConfiguredConnected(t *testing.T) {
 	if len(files) != 1 || files[0].trust != auth.TrustSigned {
 		t.Fatalf("credential files = %+v", files)
 	}
-	acc := s.ccAccountView(inst)
+	acc := s.ccAccountView(context.Background(), inst)
 	if acc["connected"] != true || acc["credential_source"] != "config" ||
 		acc["key_masked"] != auth.MaskKey("cfg-key-1") {
 		t.Fatalf("signed credential account = %v", acc)
@@ -926,7 +940,7 @@ func TestAccountViewSignedAndConfiguredConnected(t *testing.T) {
 	if !hasConfigured || len(files) != 2 {
 		t.Fatalf("configured-key drop not classified: %+v", files)
 	}
-	acc = s.ccAccountView(inst)
+	acc = s.ccAccountView(context.Background(), inst)
 	if acc["connected"] != true || acc["credential_source"] != "config" {
 		t.Fatalf("configured credential account = %v", acc)
 	}
@@ -956,20 +970,28 @@ func TestAccountViewLivePlan(t *testing.T) {
 	invalidate()
 
 	// No meta at all — the configured key still resolves its plan live.
-	acc := s.ccAccountView(inst)
+	acc := s.ccAccountView(context.Background(), inst)
 	if acc["connected"] != true || acc["plan"] != "pro" {
 		t.Fatalf("live plan account = %v", acc)
 	}
 	if _, has := acc["plan_error"]; has {
 		t.Fatalf("plan_error on live success: %v", acc)
 	}
+	if acc["billing_status"] != "ok" || acc["plan_status"] != "verified" {
+		t.Fatalf("status fields = %v", acc)
+	}
+	// Plan-only chain: whoami + subscriptions, never usage/summary or
+	// the (plan-less) credits fallback.
 	hits1 := up.hits
-	if hits1 == 0 {
-		t.Fatal("billing chain never called")
+	if hits1 != 2 {
+		t.Fatalf("plan chain hits = %d, want 2 (whoami+subscriptions)", hits1)
+	}
+	if fx.usageHits != 0 {
+		t.Fatalf("usage leg ran on the plan path: %d hits", fx.usageHits)
 	}
 
 	// Second render inside the TTL → cache hit, no further upstream call.
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	if up.hits != hits1 {
 		t.Fatalf("plan cache miss inside TTL: %d -> %d", hits1, up.hits)
 	}
@@ -986,12 +1008,14 @@ func TestAccountViewLivePlan(t *testing.T) {
 	e.res.fetched = time.Now().Add(-2 * ccPlanCacheTTL)
 	s.planMu.Unlock()
 	invalidate()
-	acc = s.ccAccountView(inst)
+	acc = s.ccAccountView(context.Background(), inst)
 	if acc["plan"] != "max20" {
 		t.Fatalf("post-upgrade plan = %v", acc)
 	}
-	if up.hits <= hits1 {
-		t.Fatalf("expired cache did not refetch: %d -> %d", hits1, up.hits)
+	// InvalidateBalance dropped the whoami scope too → the refetch is a
+	// full whoami+subscriptions pair again.
+	if up.hits != hits1+2 {
+		t.Fatalf("expired cache refetch hits = %d, want %d", up.hits, hits1+2)
 	}
 
 	// Single-flight proof: concurrent renders collapse into one fetch.
@@ -1005,15 +1029,331 @@ func TestAccountViewLivePlan(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			v := s.ccAccountView(inst)
+			v := s.ccAccountView(context.Background(), inst)
 			if v["plan"] != "max20" {
 				t.Errorf("concurrent view plan = %v", v["plan"])
 			}
 		}()
 	}
 	wg.Wait()
-	if got := up.hits - before; got != 4 {
-		t.Fatalf("single-flight broken: %d upstream hits for 8 renders (want 4 billing legs)", got)
+	if got := up.hits - before; got != 2 {
+		t.Fatalf("single-flight broken: %d upstream hits for 8 renders (want whoami+subscriptions)", got)
+	}
+	if fx.usageHits != 0 {
+		t.Fatalf("usage leg ran on the plan path: %d hits", fx.usageHits)
+	}
+}
+
+// TestPlanErrorTaxonomy: fetch failures classify onto the contract's
+// billing_* vocabulary, billing-leg 401s stay billing-side while a
+// whoami 401 names a rejected credential, and reached-but-no-plan
+// results carry the missing/inactive/unknown-id codes.
+func TestPlanErrorTaxonomy(t *testing.T) {
+	expired := func() context.Context {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	cases := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"whoami 401 → credential_invalid", context.Background(),
+			&providers.PlanError{Leg: "whoami", Status: 401}, "credential_invalid"},
+		{"subscriptions 401 → billing_unauthorized", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 401}, "billing_unauthorized"},
+		{"forbidden", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 403}, "billing_forbidden"},
+		{"rate limited", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 429}, "billing_rate_limited"},
+		{"5xx unavailable", context.Background(),
+			&providers.PlanError{Leg: "credits", Status: 503}, "billing_unavailable"},
+		{"network unavailable", context.Background(),
+			&providers.PlanError{Leg: "whoami", Status: 0, Cause: errors.New("dial")}, "billing_unavailable"},
+		{"invalid JSON unavailable", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 200, Cause: errors.New("invalid JSON")}, "billing_unavailable"},
+		{"leg timeout", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 0, Timeout: true, Cause: context.DeadlineExceeded}, "billing_timeout"},
+		{"caller deadline", expired(),
+			errors.New("slow"), "billing_timeout"},
+		{"weird status → billing_error", context.Background(),
+			&providers.PlanError{Leg: "subscriptions", Status: 418}, "billing_error"},
+		{"plain error → billing_error", context.Background(),
+			errors.New("boom"), "billing_error"},
+	}
+	for _, c := range cases {
+		if got := ccPlanErrFromFetch(c.ctx, c.err); got != c.want {
+			t.Errorf("%s: ccPlanErrFromFetch = %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Details carry leg:status only for typed errors.
+	if d := ccPlanErrDetail(&providers.PlanError{Leg: "credits", Status: 429}); d != "credits:429" {
+		t.Fatalf("detail = %q", d)
+	}
+	if d := ccPlanErrDetail(errors.New("x")); d != "" {
+		t.Fatalf("untyped detail = %q", d)
+	}
+	// billing_status maps the codes onto the contract enum; reached-ok
+	// subscription results report "ok" (the billing reads answered).
+	for code, want := range map[string]string{
+		"":                      "ok",
+		"credential_invalid":    "unauthorized",
+		"billing_timeout":       "timeout",
+		"billing_unauthorized":  "unauthorized",
+		"billing_forbidden":     "forbidden",
+		"billing_rate_limited":  "rate_limited",
+		"billing_unavailable":   "unavailable",
+		"billing_error":         "error",
+		"adapter_unavailable":   "error",
+		"subscription_missing":  "ok",
+		"subscription_inactive": "ok",
+		"unknown_plan_id":       "ok",
+	} {
+		if got := ccBillingStatus(code); got != want {
+			t.Errorf("ccBillingStatus(%q) = %q, want %q", code, got, want)
+		}
+	}
+	// plan_status: verified / stale / missing / unknown.
+	for pv, want := range map[ccPlanView]string{
+		{plan: "go"}:                       "verified",
+		{plan: "go", stale: true}:          "stale",
+		{planErr: "subscription_missing"}:  "missing",
+		{planErr: "subscription_inactive"}: "missing",
+		{planErr: "billing_timeout"}:       "unknown",
+		{planErr: "unknown_plan_id"}:       "unknown",
+	} {
+		if got := ccPlanStatus(pv); got != want {
+			t.Errorf("ccPlanStatus(%+v) = %q, want %q", pv, got, want)
+		}
+	}
+}
+
+// TestPlanCacheTTLs: a successful plan entry parks for the 60s TTL; a
+// failure entry expires after 15s so a flapping upstream is re-probed
+// instead of parked on for a minute.
+func TestPlanCacheTTLs(t *testing.T) {
+	if got := ccPlanEntryTTL(ccPlanResult{plan: "go", fetched: time.Now()}); got != ccPlanCacheTTL {
+		t.Fatalf("success TTL = %v, want %v", got, ccPlanCacheTTL)
+	}
+	for _, res := range []ccPlanResult{
+		{planErr: "billing_timeout"},
+		{planErr: "subscription_missing"},
+		{planErr: "unknown_plan_id"},
+	} {
+		if got := ccPlanEntryTTL(res); got != ccPlanFailCacheTTL {
+			t.Fatalf("failure TTL for %+v = %v, want %v", res, got, ccPlanFailCacheTTL)
+		}
+	}
+	if ccPlanCacheTTL != 60*time.Second || ccPlanFailCacheTTL != 15*time.Second {
+		t.Fatalf("TTL constants drifted: ok=%v fail=%v", ccPlanCacheTTL, ccPlanFailCacheTTL)
+	}
+
+	// Behavioural: a cached failure re-reads once its short TTL lapses
+	// while the same-age success would still be served.
+	host := newFakeHost(t)
+	fx := newCCBillFixture(t)
+	up := fx.serve
+	s := New(host, "test", Options{Upstream: up, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(ccConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.current().Config.Instances["cc-1"]
+	// Seed a completed failure entry aged past the 15s fail TTL but
+	// inside the 60s success TTL.
+	s.planMu.Lock()
+	s.planCache["cc-1\x00cfg-key-1"] = &ccPlanEntry{res: ccPlanResult{
+		planErr: "billing_unavailable",
+		fetched: time.Now().Add(-ccPlanFailCacheTTL - time.Second),
+	}}
+	s.planMu.Unlock()
+	before := up.hits
+	if acc := s.ccAccountView(context.Background(), inst); acc["plan"] != "pro" {
+		t.Fatalf("expired failure entry did not refetch: %v", acc)
+	}
+	if up.hits == before {
+		t.Fatal("expired failure entry was served from cache")
+	}
+}
+
+// TestRefreshInstancePlan: the force-refresh endpoint drops the plan
+// cache and the adapter's caches, then returns a fresh {account: ...}
+// view — adapter-gated to commandcode, 404 on unknown instances,
+// idempotent across repeats.
+func TestRefreshInstancePlan(t *testing.T) {
+	host := newFakeHost(t)
+	fx := newCCBillFixture(t)
+	up := fx.serve
+	s := New(host, "test", Options{Upstream: up, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(ccConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.current().Config.Instances["cc-1"]
+
+	// Gating: unknown instance 404s, non-commandcode rejects 400.
+	if _, err := s.RefreshInstancePlan(context.Background(), "ghost"); err == nil {
+		t.Fatal("ghost plan-refresh should 404")
+	} else if e, ok := err.(*management.Error); !ok || e.HTTPStatus != http.StatusNotFound {
+		t.Fatalf("ghost plan-refresh err = %v", err)
+	}
+	if _, err := s.RefreshInstancePlan(context.Background(), "plain"); err == nil {
+		t.Fatal("non-cc plan-refresh should 400")
+	} else if e, ok := err.(*management.Error); !ok ||
+		e.HTTPStatus != http.StatusBadRequest || e.Code != "unsupported_adapter" {
+		t.Fatalf("non-cc plan-refresh err = %v", err)
+	}
+
+	// Populate the cache, flip the plan upstream, force-refresh → the
+	// fresh view lands without waiting out the TTL.
+	if acc := s.ccAccountView(context.Background(), inst); acc["plan"] != "pro" {
+		t.Fatalf("initial plan = %v", acc)
+	}
+	fx.setPlan("individual-ultra")
+	view, err := s.RefreshInstancePlan(context.Background(), "cc-1")
+	if err != nil {
+		t.Fatalf("RefreshInstancePlan: %v", err)
+	}
+	acc, ok := view["account"].(map[string]any)
+	if !ok || acc["plan"] != "max20" || acc["billing_status"] != "ok" || acc["plan_status"] != "verified" {
+		t.Fatalf("plan-refresh view = %v", view)
+	}
+
+	// Idempotent: a second refresh re-resolves cleanly (fresh cache drop
+	// + single-flight — the answer is still the live plan).
+	view2, err := s.RefreshInstancePlan(context.Background(), "cc-1")
+	if err != nil {
+		t.Fatalf("repeat RefreshInstancePlan: %v", err)
+	}
+	if acc2 := view2["account"].(map[string]any); acc2["plan"] != "max20" {
+		t.Fatalf("repeat plan-refresh view = %v", view2)
+	}
+}
+
+// TestDisconnectDropsCredentialCaches (review M1): removing a credential
+// retracts its service-side plan-cache entry — a rotated/removed key's
+// cached plan must not linger for the lazy-eviction horizon. Sibling
+// credentials' entries survive.
+func TestDisconnectDropsCredentialCaches(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+
+	raw, _ := json.Marshal(map[string]any{
+		"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "user_gone_1",
+	})
+	if _, err := host.AuthSave(auth.FileName("cc-1", "user_gone_1"), raw); err != nil {
+		t.Fatal(err)
+	}
+
+	s.planMu.Lock()
+	s.planCache["cc-1\x00user_gone_1"] = &ccPlanEntry{res: ccPlanResult{plan: "pro", fetched: time.Now()}}
+	s.planCache["cc-1\x00cfg-key-1"] = &ccPlanEntry{res: ccPlanResult{plan: "pro", fetched: time.Now()}}
+	s.planMu.Unlock()
+
+	if _, err := s.DisconnectInstance("cc-1"); err != nil {
+		t.Fatalf("DisconnectInstance: %v", err)
+	}
+	s.planMu.Lock()
+	_, gone := s.planCache["cc-1\x00user_gone_1"]
+	_, stay := s.planCache["cc-1\x00cfg-key-1"]
+	s.planMu.Unlock()
+	if gone {
+		t.Fatal("removed credential's plan-cache entry survived disconnect")
+	}
+	if !stay {
+		t.Fatal("sibling credential's plan-cache entry dropped by disconnect")
+	}
+}
+
+// TestPlanFetchDetachedOnCancel (review M2): the shared plan fetch runs
+// detached — a canceled requester gets the last-known-good fallback view
+// early while the fetch still completes and caches its result for the
+// next caller; a canceled waiter bails the same way without disturbing
+// the in-flight fetch.
+func TestPlanFetchDetachedOnCancel(t *testing.T) {
+	host := newFakeHost(t)
+	started := make(chan struct{})
+	var once sync.Once
+	release := make(chan struct{})
+	up := &fakeUpstream{do: func(_ upstream.Request) (upstream.Response, error) {
+		once.Do(func() { close(started) })
+		<-release // park the whole billing chain until the test lets go
+		return upstream.Response{StatusCode: 200,
+			Body: []byte(`{"success":true,"data":{"status":"active","planId":"individual-pro-v1"}}`)}, nil
+	}}
+	s := New(host, "test", Options{Upstream: up, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(ccConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.current().Config.Instances["cc-1"]
+	meta := &ccMeta{Instance: "cc-1", KeyFP: auth.KeyShortID("cfg-key-1"),
+		CCPlan: "go", CCPlanChecked: time.Now().UTC().Format(time.RFC3339)}
+
+	// Requester with a cancellable ctx starts the single-flight fetch.
+	ctx, cancel := context.WithCancel(context.Background())
+	viewCh := make(chan ccPlanView, 1)
+	go func() { viewCh <- s.ccPlanFor(ctx, inst, "cfg-key-1", meta) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("detached fetch never started")
+	}
+	cancel()
+	var pv ccPlanView
+	select {
+	case pv = <-viewCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled requester still riding the detached fetch")
+	}
+	// Early answer = last-known-good fallback, not a fabricated plan.
+	if pv.plan != "go" || pv.stale || pv.planErr != "billing_unavailable" {
+		t.Fatalf("canceled requester view = %+v", pv)
+	}
+	// The fetch is still in flight — parked upstream.
+	s.planMu.Lock()
+	e := s.planCache["cc-1\x00cfg-key-1"]
+	s.planMu.Unlock()
+	if e == nil || e.done == nil {
+		t.Fatal("single-flight entry vanished while its fetch still ran")
+	}
+
+	// A canceled WAITER bails the same way — the in-flight fetch is
+	// nobody's to cancel.
+	wctx, wcancel := context.WithCancel(context.Background())
+	wcancel()
+	if wv := s.ccPlanFor(wctx, inst, "cfg-key-1", meta); wv.plan != "go" || wv.planErr != "billing_unavailable" {
+		t.Fatalf("canceled waiter view = %+v", wv)
+	}
+
+	// Let the detached fetch finish: its result still lands in the
+	// cache — a canceled caller poisons nothing — and the next caller
+	// (any ctx) resolves the live plan off the same single-flight.
+	close(release)
+	pv2 := s.ccPlanFor(context.Background(), inst, "cfg-key-1", nil)
+	if pv2.plan != "pro" || pv2.planErr != "" {
+		t.Fatalf("post-fetch view = %+v", pv2)
+	}
+}
+
+// TestInstanceViewPlanPin: a commandcode instance with a plan pin
+// surfaces it as entry.plan (the UI's "Gói cấu hình" field); unpinned
+// instances and other adapters emit nothing.
+func TestInstanceViewPlanPin(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+	snap := s.current()
+
+	view := s.instanceViewWith(snap, nil, "cc-pin")
+	if view["plan"] != "go" {
+		t.Fatalf("pinned instance plan = %v", view["plan"])
+	}
+	for _, id := range []string{"cc-1", "plain"} {
+		if v := s.instanceViewWith(snap, nil, id); v["plan"] != nil {
+			t.Fatalf("%s emitted a plan pin: %v", id, v["plan"])
+		}
 	}
 }
 
@@ -1037,7 +1377,7 @@ func TestCCMetaLifecycleStaleSweep(t *testing.T) {
 
 	// The view render runs the sweep: orphan meta files disappear except
 	// the foreign-instance one.
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+"deadbeef01")); !os.IsNotExist(err) {
 		t.Fatalf("orphan meta survived sweep: %v", err)
 	}
@@ -1059,7 +1399,7 @@ func TestCCMetaLifecycleStaleSweep(t *testing.T) {
 		Instance: "cc-1", KeyFP: auth.KeyShortID("user_meta_1"),
 		CCUserID: "u-9", CCConnectedAt: "2026-02-02T00:00:00Z",
 	})
-	acc := s.ccAccountView(inst)
+	acc := s.ccAccountView(context.Background(), inst)
 	if acc["connected_at"] != "2026-02-02T00:00:00Z" || acc["identity"] != auth.MaskKey("u-9") {
 		t.Fatalf("live meta not read: %v", acc)
 	}
@@ -1072,7 +1412,7 @@ func TestCCMetaLifecycleStaleSweep(t *testing.T) {
 	if err := os.Remove(filepath.Join(host.authDir, auth.FileName("cc-1", "user_meta_1"))); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+auth.KeyShortID("user_meta_1"))); !os.IsNotExist(err) {
 		t.Fatalf("stale meta not swept after credential loss: %v", err)
 	}
@@ -1118,11 +1458,11 @@ func TestPlanFallbackStableAcrossCacheAndWaiters(t *testing.T) {
 	}
 
 	// Render 1: cache miss → fresh fetch fails → meta fallback applies.
-	first := want(s.ccAccountView(inst))
+	first := want(s.ccAccountView(context.Background(), inst))
 	// Renders 2..4: cached FAILURE — same plan + plan_error, still no
 	// plan_stale (pre-fix these returned no plan at all).
 	for i := 0; i < 3; i++ {
-		if got := want(s.ccAccountView(inst)); got != first {
+		if got := want(s.ccAccountView(context.Background(), inst)); got != first {
 			t.Fatalf("cached-fail render diverged: %q vs %q", got, first)
 		}
 	}
@@ -1144,7 +1484,7 @@ func TestPlanFallbackStableAcrossCacheAndWaiters(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			v := s.ccAccountView(inst)
+			v := s.ccAccountView(context.Background(), inst)
 			st, _ := v["plan_stale"].(bool)
 			pe, _ := v["plan_error"].(string)
 			p, _ := v["plan"].(string)
@@ -1175,7 +1515,7 @@ func TestPlanFallbackStableAcrossCacheAndWaiters(t *testing.T) {
 	delete(s.planCache, "cc-1\x00user_plan_1")
 	s.planMu.Unlock()
 	for i := 0; i < 3; i++ {
-		acc := s.ccAccountView(inst)
+		acc := s.ccAccountView(context.Background(), inst)
 		if acc["plan"] != "pro" || acc["plan_stale"] != true || acc["plan_error"] == "" {
 			t.Fatalf("stale fallback render %d = %v", i, acc)
 		}
@@ -1204,7 +1544,7 @@ func TestCCMetaSweepSkipsTransientScanFailures(t *testing.T) {
 	host.mu.Lock()
 	host.listErr = errors.New("backend down")
 	host.mu.Unlock()
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	mustLive("transient AuthList error")
 
 	// A single credential file that cannot be read (a directory under a
@@ -1217,14 +1557,14 @@ func TestCCMetaSweepSkipsTransientScanFailures(t *testing.T) {
 	if err := os.Mkdir(unreadable, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	mustLive("unreadable credential file")
 
 	// Complete scan, credential provably absent → orphan reclaimed.
 	if err := os.Remove(unreadable); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.ccAccountView(inst)
+	_ = s.ccAccountView(context.Background(), inst)
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("orphan meta survived a complete scan: %v", err)
 	}

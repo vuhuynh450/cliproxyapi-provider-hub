@@ -75,6 +75,10 @@ func (f *fakeBackend) ConnectCancelInstance(id string) (map[string]any, error) {
 	f.calls = append(f.calls, "connect-cancel:"+id)
 	return f.view, f.err
 }
+func (f *fakeBackend) RefreshInstancePlan(ctx context.Context, id string) (map[string]any, error) {
+	f.calls = append(f.calls, "plan-refresh:"+id)
+	return f.view, f.err
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -106,6 +110,7 @@ func TestRoutesRegistration(t *testing.T) {
 		"GET " + InstanceConnectStatusPath:  "",
 		"POST " + InstanceDisconnectPath:    "",
 		"POST " + InstanceConnectCancelPath: "",
+		"POST " + InstancePlanRefreshPath:   "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -673,6 +678,39 @@ func TestConnectEndpoints(t *testing.T) {
 	_ = json.Unmarshal(resp.Body, &doc)
 	if e, _ := doc["error"].(map[string]any); e["code"] != "no_session" {
 		t.Fatalf("connect-cancel error = %s", resp.Body)
+	}
+
+	// POST plan-refresh?id= → backend doc verbatim ({account:{...}});
+	// other methods 405; missing id → missing_id; backend 404/400 pass
+	// through. Suffix check: plan-refresh must not be eaten by the
+	// refresh or instances suffixes.
+	b = newBackend()
+	b.view = map[string]any{"account": map[string]any{"connected": true, "plan": "go"}}
+	resp = Handle(context.Background(), http.MethodPost, base+InstancePlanRefreshPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "plan-refresh:cc-1" {
+		t.Fatalf("plan-refresh: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		t.Fatalf("plan-refresh body: %v", err)
+	}
+	if acc, _ := doc["account"].(map[string]any); acc["plan"] != "go" {
+		t.Fatalf("plan-refresh account = %s", resp.Body)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+InstancePlanRefreshPath, url.Values{"id": {"x"}}, nil, b)
+	if resp.StatusCode != http.StatusMethodNotAllowed || len(b.calls) != 0 {
+		t.Fatalf("GET plan-refresh: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+InstancePlanRefreshPath, nil, nil, b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("plan-refresh missing id: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "not_found", "instance cc-1 not found")
+	resp = Handle(context.Background(), http.MethodPost, base+InstancePlanRefreshPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("plan-refresh 404: status = %d", resp.StatusCode)
 	}
 }
 

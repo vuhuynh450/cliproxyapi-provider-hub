@@ -314,6 +314,15 @@ var I18N = {
     "acc.disconnected": "Signed out.",
     "acc.disabledNote": "Enable the instance to sign in.",
     "acc.planError": "Could not read the plan",
+    "acc.planStale": "previously verified",
+    "acc.planUnverified": "not verified",
+    "acc.planConfig": "Configured plan",
+    "acc.planErrTimeout": "Command Code is responding too slowly",
+    "acc.planErrNoCred": "The credential was not accepted",
+    "acc.planErrRateLimit": "Rate limited — try again later",
+    "acc.planErrNoSub": "No active plan found",
+    "acc.planErrUnknownId": "Unrecognized plan",
+    "acc.checkFailed": "Check failed — showing the last known account state.",
     "acc.popupBlocked": "Pop-up blocked — use “Re-open sign-in page” to continue.",
 
     "set.baseUrl": "Base URL",
@@ -595,6 +604,15 @@ var I18N = {
     "acc.disconnected": "Đã đăng xuất.",
     "acc.disabledNote": "Bật instance để đăng nhập.",
     "acc.planError": "Không đọc được gói",
+    "acc.planStale": "lần xác minh trước",
+    "acc.planUnverified": "chưa xác minh",
+    "acc.planConfig": "Gói cấu hình",
+    "acc.planErrTimeout": "Máy chủ Command Code phản hồi quá chậm",
+    "acc.planErrNoCred": "Credential không được chấp nhận",
+    "acc.planErrRateLimit": "Bị giới hạn tần suất — thử lại sau",
+    "acc.planErrNoSub": "Không tìm thấy gói đang hoạt động",
+    "acc.planErrUnknownId": "Gói không nhận diện được",
+    "acc.checkFailed": "Kiểm tra thất bại — đang hiển thị trạng thái gần nhất.",
     "acc.popupBlocked": "Trình duyệt chặn pop-up — dùng “Mở lại trang đăng nhập” để tiếp tục.",
 
     "set.baseUrl": "Base URL",
@@ -2000,10 +2018,47 @@ function defRows(rows) {
       wrap.appendChild(cp);
       dd.appendChild(wrap);
     } else dd.textContent = r.value;
+    if (r.suffix) {
+      dd.appendChild(document.createTextNode(" "));
+      dd.appendChild(el("span", "muted", r.suffix));
+    }
     row.appendChild(dd);
     defs.appendChild(row);
   });
   return defs;
+}
+
+// ccPlanRow builds the account "Plan" def-row for the overview and the
+// account tab: the verified live plan shows plainly (title-cased SKU
+// label), a stale fallback gets a muted "(previously verified)" hint, and
+// a config-pinned plan that was never verified reads as "Configured plan:
+// <pin> (not verified)" instead of implying a live read.
+function ccPlanRow(inst, acct) {
+  var cfg = inst.plan ? String(inst.plan) : "";
+  if (cfg && acct.plan_status !== "verified") {
+    return { label: t("acc.planConfig"), value: cfg.charAt(0).toUpperCase() + cfg.slice(1),
+      suffix: "(" + t("acc.planUnverified") + ")" };
+  }
+  var p = acct.plan ? String(acct.plan) : "";
+  return { label: t("acc.plan"),
+    value: p ? p.charAt(0).toUpperCase() + p.slice(1) : "—",
+    suffix: acct.plan_stale ? "(" + t("acc.planStale") + ")" : null };
+}
+
+// ccPlanErrText maps a plan_error code to a friendly message; the raw
+// code stays in a muted detail line below, never as the primary text.
+function ccPlanErrText(code) {
+  switch (code) {
+    case "billing_timeout": return t("acc.planErrTimeout");
+    case "billing_unauthorized":
+    case "billing_forbidden":
+    case "credential_invalid": return t("acc.planErrNoCred");
+    case "billing_rate_limited": return t("acc.planErrRateLimit");
+    case "subscription_missing":
+    case "subscription_inactive": return t("acc.planErrNoSub");
+    case "unknown_plan_id": return t("acc.planErrUnknownId");
+    default: return t("acc.planError");
+  }
 }
 
 function renderOverview(inst, p) {
@@ -2053,7 +2108,7 @@ function renderOverview(inst, p) {
       : (conn.phase === "waiting" || acct.connect_state === "waiting") ? t("acc.waiting")
       : t("acc.notConnected") }];
     if (acct.connected) {
-      accRows.push({ label: t("acc.plan"), value: acct.plan ? String(acct.plan) : "—" });
+      accRows.push(ccPlanRow(inst, acct));
       if (acct.identity) accRows.push({ label: t("acc.identity"), value: String(acct.identity) });
       if (acct.key_masked) accRows.push({ label: t("acc.key"), value: String(acct.key_masked), mono: true });
     }
@@ -2599,17 +2654,33 @@ function ccCheck(inst) {
   api("/instances/connect-status?id=" + encodeURIComponent(instId))
     .then(function(r) {
       var state = r && r.state;
-      return api("/instances").then(function(list) {
-        conn.checkBusy = false;
-        if (detail.open && detail.id === instId) mergeInstanceView(list);
-        var acctNow = detail.inst && detail.inst.account;
-        renderAccountPanel();
-        if (acctNow && acctNow.connected) toast(t("acc.connected"), "ok");
-        else if (state === "waiting") toast(t("acc.waiting"), "info");
-        else if (state === "expired") toast(t("acc.expired"), "err");
-        else if (state === "error") toast(t("acc.error"), "err");
-        else toast(t("acc.notConnected"), "info");
-      });
+      // Force-refresh the plan read too — a live check is what the button
+      // promises. The endpoint answers {account:{...}}; on failure keep
+      // the last-known-good account view untouched and say so.
+      return api("/instances/plan-refresh?id=" + encodeURIComponent(instId),
+        { method: "POST", body: "{}" })
+        .then(function(v) {
+          conn.checkBusy = false;
+          var acctNow = v && v.account;
+          if (detail.open && detail.id === instId && acctNow &&
+              detail.inst && typeof detail.inst === "object") {
+            var merged = {};
+            for (var k in detail.inst) merged[k] = detail.inst[k];
+            merged.account = acctNow;
+            mergeInstanceView(merged);
+          }
+          renderAccountPanel();
+          if (acctNow && acctNow.connected) toast(t("acc.connected"), "ok");
+          else if (state === "waiting") toast(t("acc.waiting"), "info");
+          else if (state === "expired") toast(t("acc.expired"), "err");
+          else if (state === "error") toast(t("acc.error"), "err");
+          else toast(t("acc.notConnected"), "info");
+        })
+        .catch(function(e) {
+          conn.checkBusy = false;
+          renderAccountPanel();
+          if (!isAuthErr(e)) toast(t("acc.checkFailed"), "err");
+        });
     })
     .catch(function(e) {
       conn.checkBusy = false;
@@ -2720,7 +2791,7 @@ function renderAccount(inst, p) {
 
   if (connected) {
     card.appendChild(defRows([
-      { label: t("acc.plan"), value: acct.plan ? String(acct.plan) : "—" },
+      ccPlanRow(inst, acct),
       acct.identity ? { label: t("acc.identity"), value: String(acct.identity) } : null,
       acct.key_masked ? { label: t("acc.key"), value: String(acct.key_masked), mono: true } : null,
       acct.connected_at ? { label: t("acc.connectedAt"),
@@ -2730,9 +2801,13 @@ function renderAccount(inst, p) {
       var pe = el("p", "warn");
       var peic = el("span"); peic.innerHTML = ICONS.warn;
       pe.appendChild(peic);
-      pe.appendChild(document.createTextNode(
-        t("acc.planError") + ": " + String(acct.plan_error)));
+      pe.appendChild(document.createTextNode(ccPlanErrText(String(acct.plan_error))));
       card.appendChild(pe);
+      // raw code + upstream detail stay visible, but small and muted —
+      // diagnostics, never the primary message.
+      var raw = String(acct.plan_error) +
+        (acct.plan_error_detail ? " · " + String(acct.plan_error_detail) : "");
+      card.appendChild(el("p", "muted", raw));
     }
     var chk = document.createElement("button");
     chk.className = "btn ghost sm"; chk.type = "button";

@@ -78,6 +78,10 @@ const (
 	// returned inside the instance view.
 	InstanceQuotaPath  = InstancesPath + "/quota"
 	InstanceModelsPath = InstancesPath + "/models"
+	// InstancePlanRefreshPath force-refreshes the commandcode account
+	// plan (POST ?id=): plan + adapter caches are dropped, the account
+	// view re-resolved live, returned as {account: ...}.
+	InstancePlanRefreshPath = InstancesPath + "/plan-refresh"
 	// InstanceKeysPath appends (POST {"keys":[...]}) and removes (DELETE
 	// ?index=N) single upstream keys without touching the rest of the
 	// instance spec — the UI never sees raw keys, so whole-list PUT
@@ -255,6 +259,10 @@ type Backend interface {
 	// ConnectCancelInstance aborts the instance's in-flight browser
 	// connect session (credentials are never removed).
 	ConnectCancelInstance(id string) (map[string]any, error)
+	// RefreshInstancePlan drops the instance's cached plan/balance reads
+	// and returns the freshly re-resolved {account: ...} view
+	// (commandcode-gated; idempotent and single-flighted).
+	RefreshInstancePlan(ctx context.Context, id string) (map[string]any, error)
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -279,6 +287,7 @@ func Routes() Registration {
 			{Method: http.MethodGet, Path: InstanceConnectStatusPath, Description: "connect session state (?id=)"},
 			{Method: http.MethodPost, Path: InstanceDisconnectPath, Description: "remove the ad-hoc account credential (?id=)"},
 			{Method: http.MethodPost, Path: InstanceConnectCancelPath, Description: "abort the in-flight browser connect session (?id=)"},
+			{Method: http.MethodPost, Path: InstancePlanRefreshPath, Description: "force account plan refresh (?id=, commandcode)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -299,11 +308,11 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	// route kinds are distinguished by suffix.
 	var suffix string
 	for _, cand := range []string{
-		"/instances/disable", "/instances/enable", "/instances/refresh",
-		"/instances/quota", "/instances/models", "/instances/keys",
-		"/instances/connect-status", "/instances/connect-cancel",
-		"/instances/connect", "/instances/disconnect",
-		"/instances", "/status",
+		"/instances/disable", "/instances/enable", "/instances/plan-refresh",
+		"/instances/refresh", "/instances/quota", "/instances/models",
+		"/instances/keys", "/instances/connect-status",
+		"/instances/connect-cancel", "/instances/connect",
+		"/instances/disconnect", "/instances", "/status",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -407,6 +416,20 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		view, err := b.RefreshInstanceQuota(ctx, id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/plan-refresh":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.RefreshInstancePlan(ctx, id)
 		if err != nil {
 			return errResp(err)
 		}

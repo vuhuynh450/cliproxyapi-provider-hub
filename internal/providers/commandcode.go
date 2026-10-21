@@ -64,6 +64,15 @@ type commandCode struct {
 	// override).
 	auxBalance map[string]balanceEntry
 	auxUsage   map[string]balanceEntry
+	// planScope caches each credential's whoami org scope (BaseURL+
+	// "\x00"+key -> {orgID, fetched}, "" orgID meaning verified
+	// no-org/personal) for the PlanReporter chain: an answered whoami
+	// serves until ccPlanScopeMaxAge or invalidation, a whoami failure
+	// caches nothing so the next call retries it (reference #245).
+	// Entries for credentials removed out-of-band age out lazily, the
+	// same way the service-side planCache reclaims them — see
+	// ccPlanOrgScope.
+	planScope  map[string]ccPlanScopeEntry
 	balanceTTL time.Duration
 	// sleep is the retry-wait hook; tests replace it to keep the ladder
 	// instant.
@@ -75,6 +84,7 @@ func newCommandCode() *commandCode {
 		pinnedLegacy: map[string]bool{},
 		auxBalance:   map[string]balanceEntry{},
 		auxUsage:     map[string]balanceEntry{},
+		planScope:    map[string]ccPlanScopeEntry{},
 		balanceTTL:   time.Minute,
 		sleep:        ccSleep,
 	}
@@ -111,7 +121,12 @@ func isClaudeModel(modelID string) bool {
 // explicit non-go pin still normalizes to its plan rather than to nothing.
 var ccPlanAliases = map[string]string{
 	"go": "go", "individual-go": "go",
-	"goat": "goat", "individual-goat": "goat",
+	// individual-go-v1: live-verified planId on an active Go
+	// subscription (2026-10); the new SKU analogous to the pro →
+	// pro-v1 reprice (reference issue #162). Keep in sync with the
+	// connect.go table.
+	"individual-go-v1": "go",
+	"goat":             "goat", "individual-goat": "goat",
 	"pro": "pro", "individual-pro-v1": "pro",
 	"prolegacy": "prolegacy", "pro-legacy": "prolegacy", "pro legacy": "prolegacy",
 	"individual-pro": "prolegacy",

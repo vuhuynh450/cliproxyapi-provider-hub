@@ -1276,11 +1276,12 @@ func (s *server) alphaGenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 // ccGoPlan reports whether the mock's current plan is the "go" family —
-// Go accounts have no Provider API access (the real plan gate).
+// Go accounts have no Provider API access (the real plan gate). Covers
+// the live-verified individual-go-v1 SKU too.
 func (s *server) ccGoPlan() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ccPlan == "go" || s.ccPlan == "individual-go"
+	return s.ccPlan == "go" || s.ccPlan == "individual-go" || s.ccPlan == "individual-go-v1"
 }
 
 // ccUpgradeGate writes the plan-gate 403 in the calling endpoint's own
@@ -1512,8 +1513,9 @@ func mustMarshal(v any) json.RawMessage {
 
 // ---- Command Code alpha account/billing reads --------------------------------
 
-// alphaWhoami serves GET /alpha/whoami[?limits=1]: user + org identity;
-// planId deliberately absent (upstream stopped returning it — the plan
+// alphaWhoami serves GET /alpha/whoami[?limits=1] in the live-verified
+// shape (2026-10): user + org:null (a personal account — org-scoped
+// billing reads stay unscoped); planId deliberately absent (the plan
 // comes from billing subscriptions).
 func (s *server) alphaWhoami(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
@@ -1526,7 +1528,7 @@ func (s *server) alphaWhoami(w http.ResponseWriter, r *http.Request) {
 	doc := map[string]any{
 		"success": true,
 		"user":    map[string]any{"id": "u_mock_1", "userName": "poc-cc-user"},
-		"org":     map[string]any{"id": "org_mock_1"},
+		"org":     nil,
 	}
 	if r.URL.Query().Get("limits") == "1" {
 		doc["limits"] = map[string]any{
@@ -1538,8 +1540,11 @@ func (s *server) alphaWhoami(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, doc)
 }
 
-// alphaBillingSubscriptions serves GET /alpha/billing/subscriptions in the
-// CLI envelope: {data:{planId,status,currentPeriodStart,currentPeriodEnd}}.
+// alphaBillingSubscriptions serves GET /alpha/billing/subscriptions in
+// the live-verified CLI envelope (2026-10): {success, data:{id, status,
+// userId, orgId, priceId, quantity, cancelAtPeriodEnd,
+// currentPeriodStart/End, planId}} — data is a single subscription
+// record, orgId null on a personal account.
 func (s *server) alphaBillingSubscriptions(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	auth := r.Header.Get("Authorization")
@@ -1554,17 +1559,26 @@ func (s *server) alphaBillingSubscriptions(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, status, map[string]any{
 		"success": true,
 		"data": map[string]any{
-			"planId":             plan,
+			"id":                 "sub_mock_1",
 			"status":             "active",
+			"userId":             "u_mock_1",
+			"orgId":              nil,
+			"priceId":            "price_mock_go",
+			"quantity":           1,
+			"cancelAtPeriodEnd":  false,
 			"currentPeriodStart": "2026-10-01T00:00:00Z",
 			"currentPeriodEnd":   "2026-11-01T00:00:00Z",
+			"planId":             plan,
 		},
 	})
 }
 
-// alphaBillingCredits serves GET /alpha/billing/credits: the nested
-// credits record (planId fallback + monthly/purchased pools) plus
-// windowLimits in the {used,cap,resetAt} window shape.
+// alphaBillingCredits serves GET /alpha/billing/credits in the
+// live-verified shape (2026-10): {credits:{monthlyCredits,
+// purchasedCredits, freeCredits, belowThreshold, creditThreshold},
+// windowLimits:{limited,fiveHour,weekly}, sandboxAccess} — planId is
+// NOT present on live Go accounts (the plan comes from subscriptions;
+// a credits.planId entry would only mask a subscriptions regression).
 func (s *server) alphaBillingCredits(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	auth := r.Header.Get("Authorization")
@@ -1573,23 +1587,22 @@ func (s *server) alphaBillingCredits(w http.ResponseWriter, r *http.Request) {
 		status = st
 		return
 	}
-	s.mu.Lock()
-	plan := s.ccPlan
-	s.mu.Unlock()
 	writeJSON(w, status, map[string]any{
 		"success": true,
 		"credits": map[string]any{
-			"planId":           plan,
 			"monthlyCredits":   400,
 			"remainingMonthly": 317.5,
-			"extraCredits":     0,
 			"purchasedCredits": 0,
+			"freeCredits":      0,
+			"belowThreshold":   false,
+			"creditThreshold":  0,
 		},
 		"windowLimits": map[string]any{
 			"limited":  false,
 			"fiveHour": map[string]any{"used": 1.5, "cap": 50, "resetAt": s.started.Add(5 * time.Hour).UnixMilli()},
 			"weekly":   map[string]any{"used": 6, "cap": 300, "resetAt": s.started.Add(6 * 24 * time.Hour).UnixMilli()},
 		},
+		"sandboxAccess": false,
 	})
 }
 
@@ -1656,8 +1669,11 @@ func main() {
 		v1Only:        map[string]bool{},
 		tagOnly:       map[string]bool{},
 		pausedThreads: map[string]bool{},
-		ccPlan:        "individual-pro-v1",
-		started:       time.Now(),
+		// Default account plan: the live-verified Go SKU — this is what
+		// production actually returns, so the hub's plan resolution is
+		// exercised against the real (new, previously unknown) planId.
+		ccPlan:  "individual-go-v1",
+		started: time.Now(),
 	}
 	for _, k := range splitCSV(*keysCSV) {
 		s.keys[k] = maskKey(k)

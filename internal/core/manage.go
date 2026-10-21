@@ -533,6 +533,34 @@ func (s *Service) RefreshInstanceQuota(ctx context.Context, id string) (map[stri
 	return view, nil
 }
 
+// RefreshInstancePlan implements management.Backend: force a live plan
+// re-resolve for one commandcode instance. The service-side plan cache
+// AND the adapter's caches (balance composite + whoami org scope, via
+// BalanceInvalidator) are dropped first so the re-read cannot serve a
+// cached failure, then the fresh account view is re-rendered and
+// returned — same {account: ...} envelope the UI merges after ccCheck.
+// Idempotent: a second call while a lookup is in flight simply rides
+// the single-flight entry. ctx bounds only the caller's wait (a canceled
+// plan-refresh answers the last-known-good view early); the live fetch
+// itself stays detached and completes for the cache — see ccPlanFor.
+func (s *Service) RefreshInstancePlan(ctx context.Context, id string) (map[string]any, error) {
+	inst := s.current().Config.Instances[id]
+	if inst == nil {
+		return nil, management.Err(404, "not_found", "instance "+id+" not found")
+	}
+	// Same adapter gate as the other account operations: only the
+	// commandcode adapter owns the plan/account surface.
+	if inst.Adapter != config.AdapterCommandCode {
+		return nil, management.Err(400, "unsupported_adapter",
+			fmt.Sprintf("plan refresh is only supported for the %s adapter", config.AdapterCommandCode))
+	}
+	s.ccDropPlanCache(inst.ID)
+	if inv, ok := providers.Lookup(inst.Adapter).(providers.BalanceInvalidator); ok {
+		inv.InvalidateBalance(inst)
+	}
+	return map[string]any{"account": s.ccAccountView(ctx, inst)}, nil
+}
+
 // instanceQuota renders the masked per-key quota map of an instance, or
 // nil when the catalog source does not expose quota / the instance has
 // no keys. Command Code connect credentials (ad-hoc, unsigned files for
@@ -676,7 +704,12 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 	if inst.Adapter == config.AdapterCommandCode {
 		// Command Code account surface: connected/identity/plan derived
 		// from the ad-hoc connect credential on disk (CC-2).
-		entry["account"] = s.ccAccountView(inst)
+		entry["account"] = s.ccAccountView(nil, inst)
+		// The config plan pin is instance-owned state the UI renders as
+		// "Gói cấu hình" next to the live-verified account plan.
+		if inst.Plan != "" {
+			entry["plan"] = inst.Plan
+		}
 	}
 	if !inst.Disabled {
 		if dyn, ok := s.catalog.(interface {

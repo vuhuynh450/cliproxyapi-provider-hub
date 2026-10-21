@@ -445,6 +445,21 @@ func (a *ollamaCloud) InvalidateBalance(inst *Instance) {
 	a.mu.Unlock()
 }
 
+// InvalidateCredential implements CredentialInvalidator: drop exactly one
+// credential's cached balance/usage entries when it is removed. The
+// balance cache keys raw key material, so letting removed credentials
+// expire only via TTL would keep dead secrets parked.
+func (a *ollamaCloud) InvalidateCredential(inst *Instance, key string) {
+	if inst == nil || key == "" {
+		return
+	}
+	cacheKey := BaseURL(inst) + "\x00" + key
+	a.mu.Lock()
+	delete(a.balance, cacheKey)
+	delete(a.usage, cacheKey)
+	a.mu.Unlock()
+}
+
 // retryAfterCap bounds the cache TTL a 429 response may impose via
 // Retry-After so a hostile/buggy header cannot pin an entry for hours.
 const retryAfterCap = 5 * time.Minute
