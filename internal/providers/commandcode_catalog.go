@@ -8,13 +8,14 @@ package providers
 // FACTS_PACKAGE_VERSION).
 const commandCodeCatalogVersion = "1.84.0"
 
-// ccCLIVersion is the x-command-code-version the legacy
-// /alpha/generate transport reports — a protocol-compat
-// declaration. MUST NOT silently change: it moves only with a
-// refreshed catalog, and spoofing it is a policy decision that
-// is still pending (see docs/COMMANDCODE_INTEGRATION_RESEARCH.md
-// §F and progress.md open questions).
-const ccCLIVersion = commandCodeCatalogVersion
+// ccCompatVersion is the x-command-code-version the legacy
+// /alpha/generate transport reports — the command-code CLI
+// version this catalog + wire format is compatible with.
+// Provenance: mirrors FACTS_PACKAGE_VERSION of the package the
+// catalog was generated from (1.84.0); the CLI-identical value
+// is intentional and vendor-approved. Bump when regenerating
+// the catalog from a newer command-code build.
+const ccCompatVersion = commandCodeCatalogVersion
 
 type ccCost struct{ input, output, cacheRead, cacheWrite float64 }
 

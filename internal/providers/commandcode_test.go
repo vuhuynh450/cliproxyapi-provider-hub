@@ -206,8 +206,8 @@ func TestCCCatalogShape(t *testing.T) {
 		}
 		ids[e.id] = true
 	}
-	if ccCLIVersion != "1.84.0" {
-		t.Fatalf("ccCLIVersion = %q, want 1.84.0 (catalog build)", ccCLIVersion)
+	if ccCompatVersion != "1.84.0" {
+		t.Fatalf("ccCompatVersion = %q, want 1.84.0 (catalog build)", ccCompatVersion)
 	}
 }
 

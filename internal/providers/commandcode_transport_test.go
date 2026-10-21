@@ -109,7 +109,7 @@ func TestCCPlanGoUsesLegacy(t *testing.T) {
 	if req.URL != "http://up.test/alpha/generate" {
 		t.Fatalf("url = %s", req.URL)
 	}
-	if req.Headers["X-Command-Code-Version"][0] != ccCLIVersion {
+	if req.Headers["X-Command-Code-Version"][0] != ccCompatVersion {
 		t.Fatalf("version header = %v", req.Headers)
 	}
 	if req.Headers["X-Project-Slug"][0] != "cc-1" {
@@ -180,7 +180,7 @@ func TestCCFlipOnUpgradeRequired(t *testing.T) {
 	if second.URL != "http://up.test/alpha/generate" {
 		t.Fatalf("flip did not hit legacy: %s", second.URL)
 	}
-	if second.Headers["X-Command-Code-Version"][0] != ccCLIVersion {
+	if second.Headers["X-Command-Code-Version"][0] != ccCompatVersion {
 		t.Fatal("flipped request lacks legacy headers")
 	}
 	msg := doc["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)

@@ -823,7 +823,7 @@ func classifyHTTPStatus(status int, url string, reqHeaders map[string][]string, 
 			ccTransportError: ccTransportError{
 				message: ccRedactText(fmt.Sprintf(
 					"Command Code rejected this build as out of date (reported client version %s%s). Update the provider-hub plugin to continue.",
-					ccCLIVersion, floor)),
+					ccCompatVersion, floor)),
 				failure: ccFailureVersionGate,
 				status:  status,
 			},

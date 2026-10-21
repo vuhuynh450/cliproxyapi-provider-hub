@@ -174,7 +174,7 @@ func ccLegacyEndpoint(base string) string {
 }
 
 // ccLegacyHeaders are the /alpha/generate request headers (reference
-// headersFor). x-command-code-version reports ccCLIVersion — a
+// headersFor). x-command-code-version reports ccCompatVersion — a
 // protocol-compat declaration tied to the embedded catalog (see the const
 // in commandcode_catalog.go). User-Agent, x-session-id and traceparent stay
 // out on purpose, as upstream does.
@@ -182,7 +182,7 @@ func ccLegacyHeaders(in *DriverInput) map[string][]string {
 	return map[string][]string{
 		"Content-Type":           {"application/json"},
 		"Authorization":          {"Bearer " + in.Key},
-		"X-Command-Code-Version": {ccCLIVersion},
+		"X-Command-Code-Version": {ccCompatVersion},
 		"X-Cli-Environment":      {"production"},
 		"X-Project-Slug":         {ccProjectSlug(in.Inst.ID)},
 		"X-Taste-Learning":       {"true"},
