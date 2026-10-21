@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-10-21
+
+### Added
+
+- `POST /instances/connect-cancel?id=` — server-side abort của browser
+  connect session: listener loopback đóng ngay (port free, TTL timer
+  stop), idempotent, không đụng credential.
+
+### Fixed
+
+- Nút **Hủy** trong connect flow giờ huỷ cả session backend — trước đây
+  chỉ dừng poll client, `connect_state:"waiting"` treo hết 5 phút và
+  account card hiển thị "Đang chờ đăng nhập…" sau khi đã hủy.
+- Cancel guard thắng cả race POST-connect in-flight (UI).
+
 ## [0.2.1] - 2026-10-21
 
 Hotfix — Command Code account view trên production host.
