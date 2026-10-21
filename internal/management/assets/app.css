@@ -762,6 +762,15 @@ body:not(.authed) .no-auth { display: none; }
 .krow .input { flex: 1; }
 .krow .btn.icon { flex: none; }
 
+/* ---------- account (commandcode connect) ---------- */
+.acc-wait {
+  display: flex; gap: 10px; align-items: flex-start;
+  border: 1px solid var(--border-color); border-radius: 8px;
+  padding: 12px; margin-top: 4px; background: var(--bg-tertiary);
+}
+.acc-wait .spinner { margin-top: 3px; }
+.acc-wait .muted { font-size: 12.5px; margin-top: 2px; }
+
 /* ---------- selection cards (add drawer) ---------- */
 .sec-label {
   font-size: 12px; font-weight: 620; text-transform: uppercase;

@@ -147,6 +147,8 @@ var I18N = {
     "adapter.ollamacloud.desc": "Hosted Ollama models — ollama.com, API key auth.",
     "adapter.openai-compat.name": "OpenAI Compatible",
     "adapter.openai-compat.desc": "Any OpenAI-compatible endpoint (base URL + key).",
+    "adapter.commandcode.name": "Command Code",
+    "adapter.commandcode.desc": "Command Code account — browser sign-in or a user_… API key.",
     "adapter.generic.desc": "Provider adapter “{id}”.",
 
     "add.title": "Add provider",
@@ -170,6 +172,10 @@ var I18N = {
     "add.cancel": "Cancel",
     "add.submit": "Add provider",
     "add.ollamaAuto": "Uses https://ollama.com automatically — override below if needed.",
+    "add.ccAuto": "Uses https://api.commandcode.ai automatically — override below if needed.",
+    "add.ccKeyLabel": "API key (user_…)",
+    "add.ccKeyHint": "Optional — leave it empty and sign in afterwards.",
+    "add.ccKeyPh": "user_…",
     "add.err.id": "ID must start with a letter or digit and use only letters, digits, “-”, “_” (max 64).",
     "add.err.idRequired": "Provider ID is required.",
     "add.err.baseRequired": "Base URL is required.",
@@ -184,6 +190,7 @@ var I18N = {
     "detail.notPersisted": "not persisted",
 
     "tabs.overview": "Overview",
+    "tabs.account": "Account",
     "tabs.models": "Models",
     "tabs.keys": "API Keys",
     "tabs.quota": "Quota",
@@ -286,6 +293,28 @@ var I18N = {
     "quota.usageFail": "Couldn't load usage data",
     "quota.reqOne": "{n} request",
     "quota.reqMany": "{n} requests",
+
+    "acc.login": "Sign in to Command Code",
+    "acc.enterKey": "Enter API key",
+    "acc.notConnected": "Not signed in",
+    "acc.waiting": "Waiting for sign-in…",
+    "acc.waitingSub": "Finish signing in on the Command Code page that just opened.",
+    "acc.reopen": "Re-open sign-in page",
+    "acc.connected": "Connected",
+    "acc.expired": "Sign-in session expired — try again.",
+    "acc.error": "Sign-in failed",
+    "acc.plan": "Plan",
+    "acc.identity": "Account",
+    "acc.key": "Key",
+    "acc.connectedAt": "Connected at",
+    "acc.check": "Check connection",
+    "acc.disconnect": "Sign out",
+    "acc.disconnectTitle": "Sign out of Command Code?",
+    "acc.disconnectText": "The stored credential for “{id}” will be removed. You can sign in again at any time.",
+    "acc.disconnected": "Signed out.",
+    "acc.disabledNote": "Enable the instance to sign in.",
+    "acc.planError": "Could not read the plan",
+    "acc.popupBlocked": "Pop-up blocked — use “Re-open sign-in page” to continue.",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Refresh interval",
@@ -399,6 +428,8 @@ var I18N = {
     "adapter.ollamacloud.desc": "Model Ollama hosted — ollama.com, xác thực bằng API key.",
     "adapter.openai-compat.name": "OpenAI Compatible",
     "adapter.openai-compat.desc": "Endpoint tương thích OpenAI bất kỳ (base URL + key).",
+    "adapter.commandcode.name": "Command Code",
+    "adapter.commandcode.desc": "Tài khoản Command Code — đăng nhập qua trình duyệt hoặc API key user_….",
     "adapter.generic.desc": "Adapter nhà cung cấp “{id}”.",
 
     "add.title": "Thêm nhà cung cấp",
@@ -422,6 +453,10 @@ var I18N = {
     "add.cancel": "Hủy",
     "add.submit": "Thêm nhà cung cấp",
     "add.ollamaAuto": "Tự động dùng https://ollama.com — có thể ghi đè bên dưới nếu cần.",
+    "add.ccAuto": "Tự động dùng https://api.commandcode.ai — có thể ghi đè bên dưới nếu cần.",
+    "add.ccKeyLabel": "Khóa API (user_…)",
+    "add.ccKeyHint": "Không bắt buộc — để trống và đăng nhập sau.",
+    "add.ccKeyPh": "user_…",
     "add.err.id": "ID phải bắt đầu bằng chữ/số, chỉ gồm chữ, số, “-”, “_” (tối đa 64).",
     "add.err.idRequired": "Cần nhập ID nhà cung cấp.",
     "add.err.baseRequired": "Cần nhập Base URL.",
@@ -436,6 +471,7 @@ var I18N = {
     "detail.notPersisted": "chưa lưu config",
 
     "tabs.overview": "Tổng quan",
+    "tabs.account": "Tài khoản",
     "tabs.models": "Models",
     "tabs.keys": "Khóa API",
     "tabs.quota": "Hạn mức",
@@ -538,6 +574,28 @@ var I18N = {
     "quota.usageFail": "Không tải được dữ liệu sử dụng",
     "quota.reqOne": "{n} request",
     "quota.reqMany": "{n} request",
+
+    "acc.login": "Đăng nhập Command Code",
+    "acc.enterKey": "Nhập API key",
+    "acc.notConnected": "Chưa đăng nhập",
+    "acc.waiting": "Đang chờ đăng nhập…",
+    "acc.waitingSub": "Hoàn tất đăng nhập trên trang Command Code vừa mở.",
+    "acc.reopen": "Mở lại trang đăng nhập",
+    "acc.connected": "Đã kết nối",
+    "acc.expired": "Phiên đăng nhập đã hết hạn — thử lại.",
+    "acc.error": "Đăng nhập thất bại",
+    "acc.plan": "Gói",
+    "acc.identity": "Tài khoản",
+    "acc.key": "Key",
+    "acc.connectedAt": "Kết nối lúc",
+    "acc.check": "Kiểm tra kết nối",
+    "acc.disconnect": "Đăng xuất",
+    "acc.disconnectTitle": "Đăng xuất Command Code?",
+    "acc.disconnectText": "Credential đã lưu của “{id}” sẽ bị xóa. Bạn có thể đăng nhập lại bất cứ lúc nào.",
+    "acc.disconnected": "Đã đăng xuất.",
+    "acc.disabledNote": "Bật instance để đăng nhập.",
+    "acc.planError": "Không đọc được gói",
+    "acc.popupBlocked": "Trình duyệt chặn pop-up — dùng “Mở lại trang đăng nhập” để tiếp tục.",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Chu kỳ làm mới",
@@ -674,11 +732,14 @@ var ICONS = {
   copy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8" height="8" rx="1.4"/><path d="M10.6 5.4V3.6a1.4 1.4 0 0 0-1.4-1.4H4.4A1.4 1.4 0 0 0 3 3.6v4.8a1.4 1.4 0 0 0 1.4 1.4h1.8"/></svg>',
   power: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.8v5.4"/><path d="M4.5 3.6a5.7 5.7 0 1 0 7 0"/></svg>',
   link: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.7 9.3a3 3 0 0 0 4.3.3l2-2a3 3 0 1 0-4.3-4.3l-1.1 1.1"/><path d="M9.3 6.7a3 3 0 0 0-4.3-.3l-2 2a3 3 0 1 0 4.3 4.3l1.1-1.1"/></svg>',
-  gauge: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.4 12.6a6.4 6.4 0 1 1 11.2 0"/><path d="M8 8l2.6-2.6"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>'
+  gauge: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.4 12.6a6.4 6.4 0 1 1 11.2 0"/><path d="M8 8l2.6-2.6"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>',
+  term: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.4" width="12.4" height="11.2" rx="1.6"/><path d="M4.6 6l2.4 2-2.4 2M8.2 10h3.2"/></svg>',
+  user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M3.2 13.4a4.9 4.9 0 0 1 9.6 0"/></svg>'
 };
 function adapterIcon(id) {
   if (id === "ollamacloud") return "cloud";
   if (id === "openai-compat") return "server";
+  if (id === "commandcode") return "term";
   return "box";
 }
 
@@ -761,7 +822,8 @@ var detail = {
   quotaFetchedAt: null,  // Date.now() of the last client-side refresh
   quotaError: null,      // last fetch-level failure (distinct from per-key entry.error)
   keysAddBusy: false,    // add-key submit in flight — guard re-renders
-  keysDraft: ""          // in-flight add-key input value, survives re-renders
+  keysDraft: "",         // in-flight add-key input value, survives re-renders
+  conn: null             // commandcode connect session — see account section
 };
 var statusPollTimer = null;
 var menuEl = null, menuAnchor = null;
@@ -1124,6 +1186,7 @@ function syncDetailAfterLoad() {
   var p = $(panelId(detail.tab));
   var busy = (detail.tab === "settings" && detail.settingsDirty) ||
     (detail.tab === "keys" && detail.keysAddBusy) ||
+    (detail.tab === "account" && detail.conn && detail.conn.keyBusy) ||
     (p && p.contains(document.activeElement) &&
      document.activeElement !== document.body);
   if (!busy) renderDetailTab();
@@ -1573,11 +1636,26 @@ function renderAdapterCards() {
 function applyAdapterMode() {
   var a = addState.adapter;
   var ollama = (a === "ollamacloud");
-  $("fHintAuto").classList.toggle("hidden", !ollama);
+  var cc = (a === "commandcode");
+  var hasDefault = ollama || cc;
+  $("fHintAuto").classList.toggle("hidden", !hasDefault);
   if (ollama) $("fHintAuto").textContent = t("add.ollamaAuto");
-  $("fBaseWrap").classList.toggle("hidden", ollama);
-  $("fCustomBaseWrap").classList.toggle("hidden", !ollama);
-  if (!addState.idEdited) $("fId").value = ollama ? "ollama-cloud" : (a || "").replace(/[^a-zA-Z0-9_-]+/g, "-");
+  else if (cc) $("fHintAuto").textContent = t("add.ccAuto");
+  $("fBaseWrap").classList.toggle("hidden", hasDefault);
+  $("fCustomBaseWrap").classList.toggle("hidden", !hasDefault);
+  // commandcode keys are optional (connect flow supplies the credential) —
+  // relabel the shared key block instead of hiding it.
+  $("keysLbl").textContent = cc ? t("add.ccKeyLabel") : t("add.apiKeys");
+  $("fKeyOpt").classList.toggle("hidden", !cc);
+  if (cc) $("fKeyOpt").textContent = t("add.ccKeyHint");
+  var rows = $("keyRows").querySelectorAll("input");
+  for (var i = 0; i < rows.length; i++) {
+    rows[i].placeholder = cc ? t("add.ccKeyPh") : t("keys.addPlaceholder");
+    rows[i].setAttribute("aria-label", cc ? t("add.ccKeyLabel") : t("add.apiKeys"));
+  }
+  if (!addState.idEdited) $("fId").value =
+    ollama ? "ollama-cloud" : cc ? "commandcode"
+    : (a || "").replace(/[^a-zA-Z0-9_-]+/g, "-");
 }
 
 function addKeyRow(val) {
@@ -1585,9 +1663,11 @@ function addKeyRow(val) {
   var inp = document.createElement("input");
   inp.className = "input mono-input"; inp.type = "password";
   inp.autocomplete = "off"; inp.spellcheck = false;
-  inp.placeholder = t("keys.addPlaceholder");
+  inp.placeholder = addState.adapter === "commandcode"
+    ? t("add.ccKeyPh") : t("keys.addPlaceholder");
   inp.name = "key";
-  inp.setAttribute("aria-label", t("add.apiKeys"));
+  inp.setAttribute("aria-label",
+    addState.adapter === "commandcode" ? t("add.ccKeyLabel") : t("add.apiKeys"));
   if (val) inp.value = val;
   var eye = document.createElement("button");
   eye.className = "btn icon"; eye.type = "button";
@@ -1652,9 +1732,12 @@ function submitAdd() {
     !id ? t("add.err.idRequired") :
     !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id) ? t("add.err.id") : null) && ok;
   var ollama = (addState.adapter === "ollamacloud");
+  var cc = (addState.adapter === "commandcode");
   var base;
-  if (ollama) {
-    base = $("fCustomBase").value.trim() || "https://ollama.com";
+  if (ollama || cc) {
+    // Both adapters carry a baked-in default endpoint; custom base is optional.
+    base = ($("fCustomBase").value.trim() ||
+      (ollama ? "https://ollama.com" : ""));
     ok = !fieldErr($("fCustomBase"), $("fCustomBaseErr"),
       base && !/^https?:\/\//i.test(base) ? t("add.err.baseUrl") : null) && ok;
   } else {
@@ -1692,7 +1775,10 @@ function submitAdd() {
     removeLayer($("addDrawer")); restoreFocus();
     toast(t("add.created", { id: spec.id }), "ok");
     if (notPersisted) toast(t("add.notPersisted"), "info");
-    return load().then(function() { scrollToCard(spec.id); }).catch(function(){});
+    return load().then(function() {
+      if (cc) openDetail(spec.id, "account"); // land on the sign-in card
+      else scrollToCard(spec.id);
+    }).catch(function(){});
   }).catch(function(e) {
     addState.submitting = false;
     btn.disabled = false; btn.textContent = t("add.submit");
@@ -1739,15 +1825,35 @@ function requestCloseAdd() {
    ====================================================================== */
 
 var TABS = ["overview", "models", "keys", "quota", "settings"];
+var TABS_ALL = TABS.concat(["account"]);   // every panel, incl. adapter-specific
+// The account tab exists only for adapters with an account-connect flow
+// (currently commandcode). Order puts it next to overview.
+function tabsFor(inst) {
+  if (inst && inst.adapter === "commandcode")
+    return ["overview", "account", "models", "keys", "quota", "settings"];
+  return TABS;
+}
+function connState() {
+  if (!detail.conn) {
+    detail.conn = { instId: null, phase: "idle", expiresAt: null,
+      authorizeUrl: null, deadline: 0, error: null,
+      cancelledFor: null, keyBusy: false, keyDraft: "", keyOpen: false,
+      checkBusy: false };
+  }
+  return detail.conn;
+}
+var connPollTimer = null;
 
 function openDetail(id, tab) {
   var inst = instById(id);
   if (!inst) { toast(t("act.gone"), "info"); return; }
   var alreadyOpen = $("drawer").classList.contains("open");
+  ccStopPoll();            // a pending tick from a previous instance must not leak
+  detail.conn = null;
   detail.open = true;
   detail.id = id;
   detail.inst = inst;
-  detail.tab = TABS.indexOf(tab) >= 0 ? tab : "overview";
+  detail.tab = tabsFor(inst).indexOf(tab) >= 0 ? tab : "overview";
   detail.modelsData = null; detail.modelsLoaded = false; detail.modelsLoading = false;
   detail.settingsDirty = false; detail.refreshBusy = false;
   detail.quotaBusy = false; detail.quotaTried = false; detail.quotaFetchedAt = null;
@@ -1790,7 +1896,8 @@ function renderDetailHeader() {
 
 function renderTabs() {
   var list = $("tablist"); clear(list);
-  TABS.forEach(function(name, idx) {
+  var tabs = tabsFor(detail.inst);
+  tabs.forEach(function(name, idx) {
     var b = document.createElement("button");
     b.className = "tab"; b.type = "button"; b.id = "tab-" + name;
     b.setAttribute("role", "tab");
@@ -1802,13 +1909,13 @@ function renderTabs() {
     b.addEventListener("keydown", function(e) {
       var dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
       if (!dir) {
-        if (e.key === "Home") { e.preventDefault(); selectTab(TABS[0], true); }
-        else if (e.key === "End") { e.preventDefault(); selectTab(TABS[TABS.length - 1], true); }
+        if (e.key === "Home") { e.preventDefault(); selectTab(tabs[0], true); }
+        else if (e.key === "End") { e.preventDefault(); selectTab(tabs[tabs.length - 1], true); }
         return;
       }
       e.preventDefault();
-      var next = (idx + dir + TABS.length) % TABS.length;
-      selectTab(TABS[next], true);
+      var next = (idx + dir + tabs.length) % tabs.length;
+      selectTab(tabs[next], true);
     });
     list.appendChild(b);
   });
@@ -1817,6 +1924,8 @@ function panelId(name) {
   return "panel" + name.charAt(0).toUpperCase() + name.slice(1);
 }
 function selectTab(name, focusTab) {
+  if (tabsFor(detail.inst).indexOf(name) < 0) name = "overview";
+  var leaving = detail.tab;
   detail.tab = name;
   var tabs = $("tablist").children;
   for (var i = 0; i < tabs.length; i++) {
@@ -1825,11 +1934,14 @@ function selectTab(name, focusTab) {
     tabs[i].tabIndex = sel ? 0 : -1;
     if (sel && focusTab) tabs[i].focus();
   }
-  TABS.forEach(function(n) {
+  TABS_ALL.forEach(function(n) {
     var p = $(panelId(n));
     p.classList.toggle("hidden", n !== name);
     p.setAttribute("aria-labelledby", "tab-" + n);
   });
+  // Leaving the account tab drops the connect-status poll — an open poll on a
+  // hidden panel is wasted traffic; re-entering resumes it if still waiting.
+  if (leaving === "account" && name !== "account") ccStopPoll();
   // Each tab starts at the top of the single scroll container.
   var body = $("drawerBody");
   if (body) body.scrollTop = 0;
@@ -1844,6 +1956,7 @@ function renderDetailTab() {
   var inst = detail.inst; if (!inst) return;
   var p = $(panelId(detail.tab));
   if (detail.tab === "overview") renderOverview(inst, p);
+  else if (detail.tab === "account") renderAccount(inst, p);
   else if (detail.tab === "models") renderModels(inst, p);
   else if (detail.tab === "keys") renderKeys(inst, p);
   else if (detail.tab === "quota") renderQuota(inst, p);
@@ -1929,6 +2042,35 @@ function renderOverview(inst, p) {
     { label: t("ov.discovered"), value: cat.discovered_count != null ? String(cat.discovered_count) : "—" }
   ]));
   p.appendChild(g2);
+
+  // --- Account status card (commandcode only; account block is optional) ---
+  if (inst.adapter === "commandcode") {
+    var gAcc = el("section", "ovgroup");
+    gAcc.appendChild(el("h3", "sec-label", t("tabs.account")));
+    var acct = (inst.account && typeof inst.account === "object") ? inst.account : {};
+    var conn = connState();
+    var accRows = [{ label: t("ov.status"), value: acct.connected ? t("acc.connected")
+      : (conn.phase === "waiting" || acct.connect_state === "waiting") ? t("acc.waiting")
+      : t("acc.notConnected") }];
+    if (acct.connected) {
+      accRows.push({ label: t("acc.plan"), value: acct.plan ? String(acct.plan) : "—" });
+      if (acct.identity) accRows.push({ label: t("acc.identity"), value: String(acct.identity) });
+      if (acct.key_masked) accRows.push({ label: t("acc.key"), value: String(acct.key_masked), mono: true });
+    }
+    gAcc.appendChild(defRows(accRows));
+    var accAct = el("div", "line-actions");
+    var accBtn = document.createElement("button");
+    accBtn.className = "btn ghost sm"; accBtn.type = "button";
+    var accWaiting = conn.phase === "waiting" || acct.connect_state === "waiting";
+    accBtn.textContent = (!acct.connected && !accWaiting) ? t("acc.login") : t("tabs.account");
+    accBtn.addEventListener("click", function() {
+      selectTab("account");
+      if (!acct.connected && !accWaiting && !inst.disabled) ccConnect();
+    });
+    accAct.appendChild(accBtn);
+    gAcc.appendChild(accAct);
+    p.appendChild(gAcc);
+  }
 
   // --- Group 3: advanced (collapsed diagnostics) ---
   var adv = el("details", "adv ovadv");
@@ -2313,6 +2455,385 @@ function renderKeys(inst, p) {
   dzBody.appendChild(rb);
   dz.appendChild(dzBody);
   p.appendChild(dz);
+}
+
+/* ---- account (Command Code browser connect) ---- */
+
+// connect-status poll, 2s cadence, ends on a terminal state, expires_at, or a
+// hard 5-minute cap (whichever comes first). Module-level timer — only one
+// instance can be in flight (detail.inst is single).
+var CONN_POLL_MS = 2000, CONN_CAP_MS = 5 * 60 * 1000;
+
+function ccStopPoll() {
+  if (connPollTimer) { clearInterval(connPollTimer); connPollTimer = null; }
+}
+function renderAccountPanel() {
+  if (detail.open && detail.tab === "account" && detail.inst)
+    renderAccount(detail.inst, $(panelId("account")));
+}
+function ccExpired(conn) {
+  if (conn.expiresAt != null && !isNaN(conn.expiresAt) && Date.now() > conn.expiresAt)
+    return true;
+  return conn.deadline > 0 && Date.now() > conn.deadline;
+}
+function ccTerminal(state, conn) {
+  var s = String(state || "");
+  if (s === "connected") {
+    conn.phase = "connected";
+    ccStopPoll();
+    toast(t("acc.connected"), "ok");
+    // Refresh the view — inst.account now carries plan/identity/key_masked.
+    api("/instances").then(function(list) {
+      if (mergeInstanceView(list)) renderAccountPanel();
+    }).catch(function() { load().catch(function(){}); });
+    return true;
+  }
+  if (s === "expired" || s === "error") {
+    conn.phase = s;   // tick already captured r.detail into conn.error
+    ccStopPoll();
+    renderAccountPanel();
+    return true;
+  }
+  if (s === "idle") {
+    // server says the session is over without a credential — treat as cancel
+    conn.phase = "idle"; conn.authorizeUrl = null;
+    ccStopPoll();
+    renderAccountPanel();
+    return true;
+  }
+  return false;
+}
+function ccTick() {
+  var conn = detail.conn;
+  if (!conn || !conn.instId || connPollTimer == null) return;
+  if (!detail.open || detail.id !== conn.instId) { ccStopPoll(); return; }
+  if (ccExpired(conn)) {
+    conn.phase = "expired";
+    ccStopPoll();
+    renderAccountPanel();
+    return;
+  }
+  api("/instances/connect-status?id=" + encodeURIComponent(conn.instId))
+    .then(function(r) {
+      if (!detail.conn || detail.conn !== conn) return;
+      var state = r && r.state;
+      if (state === "error" && r && r.detail) conn.error = String(r.detail);
+      if (ccTerminal(state, conn)) return;
+      if (conn.phase !== "waiting") { conn.phase = "waiting"; renderAccountPanel(); }
+    })
+    .catch(function(e) {
+      if (isAuthErr(e)) { ccStopPoll(); return; }
+      // transient poll failure: keep polling; the deadline still applies
+    });
+}
+function ccBeginPoll(inst) {
+  var conn = connState();
+  ccStopPoll();
+  if (conn.deadline <= 0) conn.deadline = Date.now() + CONN_CAP_MS;
+  connPollTimer = setInterval(ccTick, CONN_POLL_MS);
+  ccTick(); // immediate first probe — connect may have completed already
+}
+// Starts the browser-connect flow: POST connect → open authorize_url → poll.
+// window.open must run with transient user activation — the async gap after
+// POST connect may already exceed it in some browsers, so a null return only
+// earns a hint + a manual re-open button, not an error state.
+function ccConnect() {
+  var inst = detail.inst;
+  if (!inst || inst.disabled) return;
+  var conn = connState();
+  ccStopPoll();
+  conn.instId = inst.id;
+  conn.phase = "connecting";
+  conn.expiresAt = null; conn.authorizeUrl = null; conn.error = null;
+  conn.cancelledFor = null; conn.deadline = 0;
+  renderAccountPanel();
+  api("/instances/connect?id=" + encodeURIComponent(inst.id),
+    { method: "POST", body: "{}" }).then(function(r) {
+    if (!detail.conn || detail.conn.instId !== inst.id) return;
+    var url = (r && typeof r.authorize_url === "string") ? r.authorize_url : "";
+    var exp = (r && typeof r.expires_at === "string") ? Date.parse(r.expires_at) : NaN;
+    conn.expiresAt = isNaN(exp) ? null : exp;
+    if (url && /^https?:\/\//i.test(url)) {
+      conn.authorizeUrl = url;
+      var w = null;
+      try { w = window.open(url, "_blank"); } catch (e) { w = null; }
+      if (w) { try { w.opener = null; } catch (e) {} }
+      else toast(t("acc.popupBlocked"), "info");
+    }
+    conn.phase = "waiting";
+    conn.deadline = Date.now() + CONN_CAP_MS;
+    ccBeginPoll(inst);
+    renderAccountPanel();
+  }).catch(function(e) {
+    if (!detail.conn || detail.conn.instId !== inst.id) return;
+    if (isAuthErr(e)) { conn.phase = "idle"; renderAccountPanel(); return; }
+    conn.phase = "error";
+    conn.error = e && e.message ? String(e.message) : t("acc.error");
+    renderAccountPanel();
+  });
+}
+function ccCancelWait() {
+  var conn = connState();
+  ccStopPoll();
+  conn.phase = "idle";
+  conn.authorizeUrl = null;
+  // user cancelled — do not auto-resume from a stale server "waiting" state
+  conn.cancelledFor = conn.instId;
+  renderAccountPanel();
+}
+function ccCheck(inst) {
+  var conn = connState();
+  if (conn.checkBusy) return;
+  conn.checkBusy = true;
+  renderAccountPanel();
+  var instId = inst.id;
+  api("/instances/connect-status?id=" + encodeURIComponent(instId))
+    .then(function(r) {
+      var state = r && r.state;
+      return api("/instances").then(function(list) {
+        conn.checkBusy = false;
+        if (detail.open && detail.id === instId) mergeInstanceView(list);
+        var acctNow = detail.inst && detail.inst.account;
+        renderAccountPanel();
+        if (acctNow && acctNow.connected) toast(t("acc.connected"), "ok");
+        else if (state === "waiting") toast(t("acc.waiting"), "info");
+        else if (state === "expired") toast(t("acc.expired"), "err");
+        else if (state === "error") toast(t("acc.error"), "err");
+        else toast(t("acc.notConnected"), "info");
+      });
+    })
+    .catch(function(e) {
+      conn.checkBusy = false;
+      renderAccountPanel();
+      if (!isAuthErr(e)) toast(e.message, "err");
+    });
+}
+function ccDisconnect(inst) {
+  var nodes = [el("p", "modal-text", t("acc.disconnectText", { id: inst.id }))];
+  openConfirm({
+    title: t("acc.disconnectTitle"),
+    nodes: nodes,
+    danger: true,
+    dangerText: t("acc.disconnect"),
+    onConfirm: function() {
+      ccStopPoll();
+      api("/instances/disconnect?id=" + encodeURIComponent(inst.id),
+        { method: "POST", body: "{}" })
+        .then(function() {
+          var conn = connState();
+          conn.phase = "idle"; conn.authorizeUrl = null;
+          toast(t("acc.disconnected"), "ok");
+          return load().catch(function(){});
+        })
+        .catch(function(e) {
+          if (isAuthErr(e)) return;
+          if (e && e.httpStatus === 404) {
+            // no stored credential — the desired end state already holds
+            toast(t("acc.disconnected"), "info");
+            return load().catch(function(){});
+          }
+          toast(e.message, "err");
+        });
+    }
+  });
+}
+function ccSubmitKey(inst, inp, btn) {
+  var conn = connState();
+  if (conn.keyBusy) return;
+  var v = inp.value.trim();
+  if (!v) { inp.focus(); return; }
+  conn.keyBusy = true;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>';
+  api("/instances/keys?id=" + encodeURIComponent(inst.id),
+    { method: "POST", body: JSON.stringify({ keys: [v] }) })
+    .then(function() {
+      conn.keyDraft = ""; conn.keyOpen = false;
+      toast(t("keys.added"), "ok");
+      return load().catch(function(){});
+    })
+    .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); })
+    .then(function() {
+      conn.keyBusy = false;
+      renderAccountPanel();
+    });
+}
+function fmtDateTime(iso) {
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return null;
+  try {
+    return d.toLocaleString(LANG === "vi" ? "vi-VN" : "en-US",
+      { day: "numeric", month: "short", year: "numeric",
+        hour: "2-digit", minute: "2-digit" });
+  } catch (e) { return String(iso).slice(0, 40); }
+}
+
+function renderAccount(inst, p) {
+  clear(p);
+  var acct = (inst.account && typeof inst.account === "object") ? inst.account : {};
+  var conn = connState();
+  var connected = !!acct.connected;
+  // local session state wins while it's live; server connect_state resumes it
+  var phase = connected ? "connected"
+    : (conn.phase !== "idle" ? conn.phase
+      : (acct.connect_state === "waiting" ? "waiting" : "idle"));
+
+  // Auto-resume polling when the server reports an in-flight session and the
+  // user didn't explicitly cancel it here.
+  if (phase === "waiting" && !connPollTimer && conn.cancelledFor !== inst.id) {
+    conn.instId = inst.id;
+    if (conn.deadline <= 0) conn.deadline = Date.now() + CONN_CAP_MS;
+    ccBeginPoll(inst);
+  }
+
+  var card = el("div", "qcard");
+  var head = el("div", "qhead");
+  var ic = el("span", "key-ic"); ic.innerHTML = ICONS.user;
+  head.appendChild(ic);
+  head.appendChild(el("span", "qtitle", t("tabs.account")));
+  if (connected) {
+    var badge = el("span", "badge ok");
+    badge.style.marginLeft = "auto";
+    badge.textContent = t("acc.connected");
+    head.appendChild(badge);
+  }
+  card.appendChild(head);
+
+  if (inst.disabled) {
+    var note = el("p", "warn");
+    var nic = el("span"); nic.innerHTML = ICONS.warn;
+    note.appendChild(nic);
+    note.appendChild(document.createTextNode(t("acc.disabledNote")));
+    card.appendChild(note);
+  }
+
+  var actions = el("div", "line-actions");
+
+  if (connected) {
+    card.appendChild(defRows([
+      { label: t("acc.plan"), value: acct.plan ? String(acct.plan) : "—" },
+      acct.identity ? { label: t("acc.identity"), value: String(acct.identity) } : null,
+      acct.key_masked ? { label: t("acc.key"), value: String(acct.key_masked), mono: true } : null,
+      acct.connected_at ? { label: t("acc.connectedAt"),
+        value: fmtDateTime(acct.connected_at) || String(acct.connected_at).slice(0, 40) } : null
+    ].filter(Boolean)));
+    if (acct.plan_error) {
+      var pe = el("p", "warn");
+      var peic = el("span"); peic.innerHTML = ICONS.warn;
+      pe.appendChild(peic);
+      pe.appendChild(document.createTextNode(
+        t("acc.planError") + ": " + String(acct.plan_error)));
+      card.appendChild(pe);
+    }
+    var chk = document.createElement("button");
+    chk.className = "btn ghost sm"; chk.type = "button";
+    chk.innerHTML = (conn.checkBusy ? '<span class="spinner"></span> ' : '') +
+      esc(t("acc.check"));
+    chk.disabled = conn.checkBusy || !!inst.disabled;
+    chk.addEventListener("click", function() { ccCheck(inst); });
+    var rm = document.createElement("button");
+    rm.className = "btn ghost sm"; rm.type = "button";
+    rm.innerHTML = (detail.refreshBusy ? '<span class="spinner"></span> ' : '') +
+      esc(t("card.refreshModels"));
+    rm.disabled = detail.refreshBusy || !!inst.disabled;
+    rm.addEventListener("click", function() { doRefreshModels(inst); });
+    var dc = document.createElement("button");
+    dc.className = "btn danger sm"; dc.type = "button";
+    dc.textContent = t("acc.disconnect");
+    // disconnect is cleanup — allowed even while the instance is disabled
+    dc.addEventListener("click", function() { ccDisconnect(inst); });
+    actions.appendChild(chk); actions.appendChild(rm); actions.appendChild(dc);
+  } else if (phase === "waiting" || phase === "connecting") {
+    var wait = el("div", "acc-wait");
+    wait.setAttribute("role", "status");
+    var wsp = el("span", "spinner");
+    var wtx = el("div");
+    wtx.appendChild(el("div", null, t("acc.waiting")));
+    wtx.appendChild(el("div", "muted", t("acc.waitingSub")));
+    wait.appendChild(wsp); wait.appendChild(wtx);
+    card.appendChild(wait);
+    if (conn.authorizeUrl) {
+      var re = document.createElement("button");
+      re.className = "btn ghost sm"; re.type = "button";
+      re.textContent = t("acc.reopen");
+      re.addEventListener("click", function() {
+        var w = null;
+        try { w = window.open(conn.authorizeUrl, "_blank"); } catch (e) { w = null; }
+        if (w) { try { w.opener = null; } catch (e) {} }
+        else toast(t("acc.popupBlocked"), "info");
+      });
+      actions.appendChild(re);
+    }
+    var cx = document.createElement("button");
+    cx.className = "btn ghost sm"; cx.type = "button";
+    cx.textContent = t("common.cancel");
+    cx.addEventListener("click", ccCancelWait);
+    actions.appendChild(cx);
+  } else {
+    // idle / error / expired
+    if (phase === "error" || phase === "expired") {
+      var eb = el("div", "qerror-box");
+      var etxt = el("span", "qerror",
+        phase === "expired" ? t("acc.expired")
+          : (conn.error ? t("acc.error") + ": " + conn.error : t("acc.error")));
+      eb.appendChild(etxt);
+      card.appendChild(eb);
+    } else {
+      card.appendChild(el("p", "muted", t("acc.notConnected")));
+    }
+    var lg = document.createElement("button");
+    lg.className = "btn primary sm"; lg.type = "button";
+    lg.innerHTML = (phase === "connecting" ? '<span class="spinner"></span> ' : '') +
+      esc(t("acc.login"));
+    lg.disabled = !!inst.disabled || phase === "connecting";
+    lg.addEventListener("click", ccConnect);
+    actions.appendChild(lg);
+  }
+  if (actions.children.length) card.appendChild(actions);
+
+  // Manual key entry — a commandcode instance may also take a user_… key
+  // directly; the input stays password-type and is cleared after submit.
+  if (!connected) {
+    var toggle = document.createElement("button");
+    toggle.className = "btn link"; toggle.type = "button";
+    toggle.textContent = t("acc.enterKey");
+    toggle.addEventListener("click", function() {
+      conn.keyOpen = !conn.keyOpen;
+      renderAccountPanel();
+    });
+    card.appendChild(toggle);
+    if (conn.keyOpen) {
+      var kw = el("div", "key-add");
+      var inp = document.createElement("input");
+      inp.className = "input mono-input"; inp.type = "password";
+      inp.autocomplete = "off"; inp.spellcheck = false;
+      inp.placeholder = t("add.ccKeyPh");
+      inp.name = "cckey";
+      inp.setAttribute("aria-label", t("add.ccKeyLabel"));
+      if (conn.keyDraft) inp.value = conn.keyDraft;
+      inp.addEventListener("input", function() { conn.keyDraft = inp.value; });
+      var eye = document.createElement("button");
+      eye.className = "btn icon"; eye.type = "button";
+      eye.innerHTML = ICONS.eye;
+      eye.setAttribute("aria-label", t("add.showKey"));
+      var vis = false;
+      eye.addEventListener("click", function() {
+        vis = !vis; inp.type = vis ? "text" : "password";
+        eye.innerHTML = vis ? ICONS.eyeOff : ICONS.eye;
+        eye.setAttribute("aria-label", vis ? t("add.hideKey") : t("add.showKey"));
+      });
+      var sb = document.createElement("button");
+      sb.className = "btn primary sm"; sb.type = "button";
+      sb.textContent = t("keys.addBtn");
+      sb.disabled = conn.keyBusy || !!inst.disabled;
+      function doSubmit() { ccSubmitKey(inst, inp, sb); }
+      sb.addEventListener("click", doSubmit);
+      inp.addEventListener("keydown", function(e) { if (e.key === "Enter") doSubmit(); });
+      kw.appendChild(inp); kw.appendChild(eye); kw.appendChild(sb);
+      card.appendChild(kw);
+    }
+  }
+  p.appendChild(card);
 }
 
 /* ---- quota ---- */
@@ -2940,6 +3461,7 @@ function startStatusPoll() {
 }
 function stopStatusPoll() {
   if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
+  ccStopPoll();
 }
 
 /* ======================================================================

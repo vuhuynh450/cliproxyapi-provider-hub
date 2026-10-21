@@ -141,6 +141,7 @@
     <div class="drawer-body" id="drawerBody">
       <div id="tablist" class="tablist" role="tablist"></div>
       <div id="panelOverview" class="panel" role="tabpanel" tabindex="0" aria-labelledby="tab-overview"></div>
+      <div id="panelAccount" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-account"></div>
       <div id="panelModels" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-models"></div>
       <div id="panelKeys" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-keys"></div>
       <div id="panelQuota" class="panel hidden" role="tabpanel" tabindex="0" aria-labelledby="tab-quota"></div>
@@ -181,6 +182,7 @@
         <div class="field">
           <span class="lbl" id="keysLbl" data-i18n="add.apiKeys"></span>
           <div id="keyRows" role="group" aria-labelledby="keysLbl"></div>
+          <p id="fKeyOpt" class="hint hidden"></p>
           <button id="addKeyRow" class="btn link" type="button"></button>
         </div>
         <details id="advDetails" class="adv">
