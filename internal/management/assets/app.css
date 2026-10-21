@@ -698,6 +698,16 @@ body:not(.authed) .no-auth { display: none; }
 }
 .quse .qkv { padding: 3px 0; font-size: 12.5px; }
 .quse .qkv .k { width: 128px; font-size: 12px; }
+.quse-note { margin-top: 8px; }
+.quse-more { margin-top: 2px; }
+.quse-more-sum {
+  display: flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 6px 0; font-size: 12px; font-weight: 600;
+  color: var(--text-secondary); list-style: none;
+}
+.quse-more-sum::-webkit-details-marker { display: none; }
+.quse-more-sum:hover { color: var(--text-primary); }
+.quse-more[open] .adv-chev { transform: rotate(90deg); }
 .qbuckets { display: flex; align-items: flex-end; gap: 2px; margin: 8px 0 4px; }
 .qbucket { flex: 1; min-width: 2px; border-radius: 1px; background: var(--primary-color); }
 @media (max-width: 520px) {

@@ -261,11 +261,11 @@ var I18N = {
     "quota.leftPct": "{pct}% left",
     "quota.winSession": "Session",
     "quota.winWeekly": "Weekly",
-    "quota.resetIn": "Resets in ~{t}",
+    "quota.resetIn": "Resets in {t}",
     "quota.resetSoon": "Resets soon",
     "quota.durMin": "{n} min",
-    "quota.durHour": "{n} h",
-    "quota.durDay": "{n} d",
+    "quota.durHourMin": "{h} h {m} min",
+    "quota.durDayHour": "{d} d {h} h",
     "quota.credits": "Credits",
     "quota.creditsRemain": "{usd} left",
     "quota.periodUntil": "Period ends {d}",
@@ -273,7 +273,12 @@ var I18N = {
     "quota.periodRange": "Period {f} – {u}",
     "quota.creditsUsed": "{usd} used",
     "quota.purchased": "Purchased credits",
-    "quota.usageTitle": "Models used this week",
+    "quota.usageTitle": "Last 7 days activity",
+    "quota.usageWeeklyTitle": "Models used this quota week",
+    "quota.usageWeeklyApprox": "Window start is derived from the reset time; its boundaries are approximate.",
+    "quota.usageWeeklyDerived": "Window start is derived from the reset time.",
+    "quota.usageHistoryNote": "7-day history may differ from the quota-period figures.",
+    "quota.usageShowAll": "Show all ({n})",
     "quota.usageTotal": "Total requests",
     "quota.usageUsd": "Usage (USD)",
     "quota.tokensIn": "Input tokens",
@@ -508,11 +513,11 @@ var I18N = {
     "quota.leftPct": "Còn lại {pct}%",
     "quota.winSession": "Phiên",
     "quota.winWeekly": "Tuần",
-    "quota.resetIn": "Đặt lại sau ~{t}",
+    "quota.resetIn": "Đặt lại sau {t}",
     "quota.resetSoon": "Sắp đặt lại",
     "quota.durMin": "{n} phút",
-    "quota.durHour": "{n} giờ",
-    "quota.durDay": "{n} ngày",
+    "quota.durHourMin": "{h} giờ {m} phút",
+    "quota.durDayHour": "{d} ngày {h} giờ",
     "quota.credits": "Tín dụng",
     "quota.creditsRemain": "Còn {usd}",
     "quota.periodUntil": "Chu kỳ kết thúc {d}",
@@ -520,7 +525,12 @@ var I18N = {
     "quota.periodRange": "Chu kỳ {f} – {u}",
     "quota.creditsUsed": "Đã dùng {usd}",
     "quota.purchased": "Tín dụng đã mua",
-    "quota.usageTitle": "Model đã dùng trong tuần",
+    "quota.usageTitle": "Hoạt động 7 ngày gần đây",
+    "quota.usageWeeklyTitle": "Model đã dùng trong tuần hạn mức",
+    "quota.usageWeeklyApprox": "Mốc bắt đầu được suy ra từ thời điểm reset; khoảng thời gian chỉ gần đúng.",
+    "quota.usageWeeklyDerived": "Mốc bắt đầu được suy ra từ thời điểm reset.",
+    "quota.usageHistoryNote": "Dữ liệu lịch sử 7 ngày có thể khác thống kê chu kỳ hạn mức.",
+    "quota.usageShowAll": "Xem tất cả ({n})",
     "quota.usageTotal": "Tổng request",
     "quota.usageUsd": "Chi phí (USD)",
     "quota.tokensIn": "Token đầu vào",
@@ -2444,7 +2454,7 @@ function renderQuota(inst, p) {
       // Normalized contract (backend ≥0.1.6); fall back to the old flat
       // key path when `normalized` is absent (pre-0.1.6 backend).
       if (entry.normalized && typeof entry.normalized === "object")
-        drew = renderNormalized(card, entry.normalized) || drew;
+        drew = renderNormalized(card, entry.normalized, inst.served_at) || drew;
       else
         drew = renderBalance(card,
           (entry.balance && typeof entry.balance === "object") ? entry.balance : entry) || drew;
@@ -2481,20 +2491,29 @@ function fmtDayLong(iso) {
       { day: "numeric", month: "short", year: "numeric" });
   } catch (e) { return isoFallback(iso); }
 }
-// Forward-looking relative duration ("~4 giờ") for resets_at. Returns
-// null for unparseable dates — the caller hides the row.
-function resetIn(iso) {
+// Precise duration, always floored — never rounds up into the next unit.
+// >=24h → "4 ngày 20 giờ"; 1h–24h → "3 giờ 25 phút"; <60m → "45 phút" (min 1).
+function fmtCountdown(ms) {
+  var m = Math.floor(ms / 60000);
+  if (m >= 1440) return t("quota.durDayHour", { d: Math.floor(m / 1440), h: Math.floor((m % 1440) / 60) });
+  if (m >= 60) return t("quota.durHourMin", { h: Math.floor(m / 60), m: m % 60 });
+  return t("quota.durMin", { n: Math.max(1, m) });
+}
+// Forward-looking relative duration ("4 ngày 20 giờ") for resets_at.
+// Computed against the view's server clock (served_at) when present so a
+// skewed client clock can't distort the countdown; falls back to Date.now().
+// Returns null for unparseable dates — the caller hides the row.
+function resetIn(iso, servedAt) {
   var ts = Date.parse(iso);
   if (isNaN(ts)) return null;
-  var ms = ts - Date.now();
+  var now = (typeof servedAt === "string" && servedAt) ? Date.parse(servedAt) : NaN;
+  if (isNaN(now)) now = Date.now();
+  var ms = ts - now;
   if (ms <= 0) return t("quota.resetSoon");
-  var m = Math.round(ms / 60000);
-  var dur;
-  if (m < 60) dur = t("quota.durMin", { n: Math.max(1, m) });
-  else if (m < 60 * 48) dur = t("quota.durHour", { n: Math.round(m / 60) });
-  else dur = t("quota.durDay", { n: Math.round(m / 1440) });
-  return t("quota.resetIn", { t: dur });
+  return t("quota.resetIn", { t: fmtCountdown(ms) });
 }
+// Read-only probe for the headless fixture.
+window.__phResetIn = resetIn;
 function qkvRow(k, v) {
   var row = el("div", "qkv");
   row.appendChild(el("span", "k", k));
@@ -2516,13 +2535,13 @@ function qprog(pct, ariaLabel) {
 }
 // One percent window (session | weekly). The bar fill is used_percent —
 // the pre-v2.2 code painted remaining, which read backwards.
-function qWindowEl(label, w) {
+function qWindowEl(label, w, servedAt) {
   if (!w || typeof w !== "object") return null;
   var used = numOrNull(w.used_percent);
   var rem = numOrNull(w.remaining_percent);
   if (used == null && rem != null) used = Math.max(0, Math.min(100, 100 - rem));
   if (rem == null && used != null) rem = Math.max(0, Math.min(100, 100 - used));
-  var reset = (typeof w.resets_at === "string" && w.resets_at) ? resetIn(w.resets_at) : null;
+  var reset = (typeof w.resets_at === "string" && w.resets_at) ? resetIn(w.resets_at, servedAt) : null;
   if (used == null && !reset) return null;
   var box = el("div", "qwin");
   box.appendChild(el("div", "qwin-label", label));
@@ -2579,10 +2598,10 @@ function qPurchasedEl(pd) {
   box.appendChild(amt);
   return box;
 }
-function renderNormalized(card, nb) {
+function renderNormalized(card, nb, servedAt) {
   var drew = false;
-  [qWindowEl(t("quota.winSession"), nb.session),
-   qWindowEl(t("quota.winWeekly"), nb.weekly),
+  [qWindowEl(t("quota.winSession"), nb.session, servedAt),
+   qWindowEl(t("quota.winWeekly"), nb.weekly, servedAt),
    qCreditsEl(nb.credits),
    qPurchasedEl(nb.purchased)].forEach(function(node) {
     if (node) { card.appendChild(node); drew = true; }
@@ -2590,74 +2609,131 @@ function renderNormalized(card, nb) {
   return drew;
 }
 
-/* ---- usage (per-model request counts + daily buckets) ---- */
+/* ---- usage (quota-week window + trailing-7d history) ---- */
+
+// Per-model request-count rows; >5 rows collapse into a "show all" details.
+function usageGroupRows(groups) {
+  var wrap = el("div", "quse-rows");
+  var valid = [];
+  var gmax = 0;
+  (Array.isArray(groups) ? groups : []).forEach(function(g) {
+    if (!g || typeof g !== "object") return;
+    var rc = numOrNull(g.request_count);
+    if (rc == null) return;
+    valid.push(g);
+    if (rc > gmax) gmax = rc;
+  });
+  var extra = null;
+  valid.forEach(function(g, i) {
+    var rc = numOrNull(g.request_count);
+    var name = (typeof g.model === "string" && g.model) ? g.model : "—";
+    var row = el("div", "quse-row");
+    row.title = name + " — " + plural("quota.reqOne", "quota.reqMany", rc) +
+      (numOrNull(g.usage_usd) != null ? " · " + fmtUsd(g.usage_usd) : "");
+    row.appendChild(el("span", "quse-model", name));
+    // decorative spark-bar — the count + title carry the value
+    var mbar = el("div", "qbar");
+    mbar.setAttribute("aria-hidden", "true");
+    var mfill = el("div", "qbar-fill");
+    mfill.style.width = (gmax > 0 ? Math.max(2, rc / gmax * 100) : 0) + "%";
+    mbar.appendChild(mfill);
+    row.appendChild(mbar);
+    row.appendChild(el("span", "quse-val", fmtNum(rc)));
+    if (i < 5) {
+      wrap.appendChild(row);
+    } else {
+      if (!extra) {
+        extra = el("details", "quse-more");
+        var sum = el("summary", "quse-more-sum");
+        var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
+        sum.appendChild(chev);
+        sum.appendChild(el("span", null, t("quota.usageShowAll", { n: valid.length })));
+        extra.appendChild(sum);
+        wrap.appendChild(extra);
+      }
+      extra.appendChild(row);
+    }
+  });
+  return valid.length ? wrap : null;
+}
+
+// Quota-week window (usage.weekly, derived server-side from resets_at−7d).
+// Header + window range are honest about derivation: assumed_start gets a
+// quiet caveat, approximate gets the stronger boundary note.
+function usageWeeklyBlock(w) {
+  if (!w || typeof w !== "object") return null;
+  var sec = el("div", "quse");
+  var head = el("div", "quse-head");
+  head.appendChild(el("span", "qwin-label", t("quota.usageWeeklyTitle")));
+  var f = fmtDay(w.from), un = fmtDay(w.until);
+  if (f && un) head.appendChild(el("span", "qnote", f + " – " + un));
+  else if (un) head.appendChild(el("span", "qnote", un));
+  sec.appendChild(head);
+  var rows = 0;
+  var g = usageGroupRows(w.groups);
+  if (g) { sec.appendChild(g); rows++; }
+  var rc = numOrNull(w.request_count);
+  if (rc != null) { sec.appendChild(qkvRow(t("quota.usageTotal"), fmtNum(rc))); rows++; }
+  if (rows && (w.approximate === true || w.assumed_start === true))
+    sec.appendChild(el("div", "quse-note qnote",
+      t(w.approximate === true ? "quota.usageWeeklyApprox" : "quota.usageWeeklyDerived")));
+  return rows ? sec : null;
+}
+
+// Trailing-7d history (usage.from/until + per-model groups + day buckets).
+// When a quota-week block rendered above it, a quiet note keeps the two
+// windows from being read as the same number.
+function usageHistoryBlock(u, hasWeekly) {
+  var sec = el("div", "quse");
+  var head = el("div", "quse-head");
+  head.appendChild(el("span", "qwin-label", t("quota.usageTitle")));
+  var f = fmtDay(u.from), un = fmtDay(u.until);
+  if (f && un) head.appendChild(el("span", "qnote", f + " – " + un));
+  else if (un) head.appendChild(el("span", "qnote", un));
+  sec.appendChild(head);
+  var rows = 0;
+  var g = usageGroupRows(u.groups);
+  if (g) { sec.appendChild(g); rows++; }
+  var buckets = Array.isArray(u.buckets) ? u.buckets : [];
+  if (buckets.length) {
+    var bmax = 0;
+    buckets.forEach(function(b) {
+      var c = b && numOrNull(b.request_count);
+      if (c != null && c > bmax) bmax = c;
+    });
+    var strip = el("div", "qbuckets");
+    strip.setAttribute("aria-hidden", "true");
+    buckets.forEach(function(b) {
+      if (!b || typeof b !== "object") return;
+      var d = el("div", "qbucket");
+      var c = numOrNull(b.request_count) || 0;
+      d.style.height = (bmax > 0 && c > 0 ? Math.max(2, Math.round(c / bmax * 8)) : 1) + "px";
+      if (!c) d.style.opacity = ".3";
+      var day = fmtDayLong(b.from) || String(b.from || "");
+      d.title = day + " — " + plural("quota.reqOne", "quota.reqMany", c);
+      strip.appendChild(d);
+    });
+    sec.appendChild(strip);
+    rows++;
+  }
+  var rc = numOrNull(u.request_count);
+  if (rc != null) { sec.appendChild(qkvRow(t("quota.usageTotal"), fmtNum(rc))); rows++; }
+  if (numOrNull(u.usage_usd) != null) { sec.appendChild(qkvRow(t("quota.usageUsd"), fmtUsd(u.usage_usd))); rows++; }
+  if (numOrNull(u.input_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensIn"), fmtNum(u.input_tokens))); rows++; }
+  if (numOrNull(u.output_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensOut"), fmtNum(u.output_tokens))); rows++; }
+  if (!rows) return null;
+  if (hasWeekly) sec.appendChild(el("div", "quse-note qnote", t("quota.usageHistoryNote")));
+  return sec;
+}
 
 function renderUsageSec(card, entry) {
   var u = entry.usage;
   var drew = false;
   if (u && typeof u === "object") {
-    var sec = el("div", "quse");
-    var head = el("div", "quse-head");
-    head.appendChild(el("span", "qwin-label", t("quota.usageTitle")));
-    var f = fmtDay(u.from), un = fmtDay(u.until);
-    if (f && un) head.appendChild(el("span", "qnote", f + " – " + un));
-    else if (un) head.appendChild(el("span", "qnote", un));
-    sec.appendChild(head);
-    var rows = 0;
-    var groups = Array.isArray(u.groups) ? u.groups : [];
-    var gmax = 0;
-    groups.forEach(function(g) {
-      var rc = g && numOrNull(g.request_count);
-      if (rc != null && rc > gmax) gmax = rc;
-    });
-    groups.forEach(function(g) {
-      if (!g || typeof g !== "object") return;
-      var rc = numOrNull(g.request_count);
-      if (rc == null) return;
-      var name = (typeof g.model === "string" && g.model) ? g.model : "—";
-      var row = el("div", "quse-row");
-      row.title = name + " — " + plural("quota.reqOne", "quota.reqMany", rc) +
-        (numOrNull(g.usage_usd) != null ? " · " + fmtUsd(g.usage_usd) : "");
-      row.appendChild(el("span", "quse-model", name));
-      // decorative spark-bar — the count + title carry the value
-      var mbar = el("div", "qbar");
-      mbar.setAttribute("aria-hidden", "true");
-      var mfill = el("div", "qbar-fill");
-      mfill.style.width = (gmax > 0 ? Math.max(2, rc / gmax * 100) : 0) + "%";
-      mbar.appendChild(mfill);
-      row.appendChild(mbar);
-      row.appendChild(el("span", "quse-val", fmtNum(rc)));
-      sec.appendChild(row);
-      rows++;
-    });
-    var buckets = Array.isArray(u.buckets) ? u.buckets : [];
-    if (buckets.length) {
-      var bmax = 0;
-      buckets.forEach(function(b) {
-        var c = b && numOrNull(b.request_count);
-        if (c != null && c > bmax) bmax = c;
-      });
-      var strip = el("div", "qbuckets");
-      strip.setAttribute("aria-hidden", "true");
-      buckets.forEach(function(b) {
-        if (!b || typeof b !== "object") return;
-        var d = el("div", "qbucket");
-        var c = numOrNull(b.request_count) || 0;
-        d.style.height = (bmax > 0 && c > 0 ? Math.max(2, Math.round(c / bmax * 8)) : 1) + "px";
-        if (!c) d.style.opacity = ".3";
-        var day = fmtDayLong(b.from) || String(b.from || "");
-        d.title = day + " — " + plural("quota.reqOne", "quota.reqMany", c);
-        strip.appendChild(d);
-      });
-      sec.appendChild(strip);
-      rows++;
-    }
-    var rc = numOrNull(u.request_count);
-    if (rc != null) { sec.appendChild(qkvRow(t("quota.usageTotal"), fmtNum(rc))); rows++; }
-    if (numOrNull(u.usage_usd) != null) { sec.appendChild(qkvRow(t("quota.usageUsd"), fmtUsd(u.usage_usd))); rows++; }
-    if (numOrNull(u.input_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensIn"), fmtNum(u.input_tokens))); rows++; }
-    if (numOrNull(u.output_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensOut"), fmtNum(u.output_tokens))); rows++; }
-    if (rows) { card.appendChild(sec); drew = true; }
+    var wk = usageWeeklyBlock(u.weekly);
+    if (wk) { card.appendChild(wk); drew = true; }
+    var hist = usageHistoryBlock(u, !!wk);
+    if (hist) { card.appendChild(hist); drew = true; }
   }
   // A usage fetch failure must not mark the whole entry failed — the
   // balance card still renders; the usage error is a quiet line. It still
