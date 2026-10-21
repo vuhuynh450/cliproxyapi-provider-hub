@@ -255,6 +255,32 @@ var I18N = {
     "quota.sessionRemaining": "Session remaining",
     "quota.weeklyRemaining": "Weekly remaining",
     "quota.balanceUsd": "Balance (USD)",
+    "quota.panelTitle": "Usage limits",
+    "quota.stale": "Refresh failed — showing the previous snapshot.",
+    "quota.usedPct": "{pct}% used",
+    "quota.leftPct": "{pct}% left",
+    "quota.winSession": "Session",
+    "quota.winWeekly": "Weekly",
+    "quota.resetIn": "Resets in ~{t}",
+    "quota.resetSoon": "Resets soon",
+    "quota.durMin": "{n} min",
+    "quota.durHour": "{n} h",
+    "quota.durDay": "{n} d",
+    "quota.credits": "Credits",
+    "quota.creditsRemain": "{usd} left",
+    "quota.periodUntil": "Period ends {d}",
+    "quota.periodFrom": "Period from {d}",
+    "quota.periodRange": "Period {f} – {u}",
+    "quota.creditsUsed": "{usd} used",
+    "quota.purchased": "Purchased credits",
+    "quota.usageTitle": "Models used this week",
+    "quota.usageTotal": "Total requests",
+    "quota.usageUsd": "Usage (USD)",
+    "quota.tokensIn": "Input tokens",
+    "quota.tokensOut": "Output tokens",
+    "quota.usageFail": "Couldn't load usage data",
+    "quota.reqOne": "{n} request",
+    "quota.reqMany": "{n} requests",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Refresh interval",
@@ -476,6 +502,32 @@ var I18N = {
     "quota.sessionRemaining": "Còn lại (session)",
     "quota.weeklyRemaining": "Còn lại (tuần)",
     "quota.balanceUsd": "Số dư (USD)",
+    "quota.panelTitle": "Hạn mức sử dụng",
+    "quota.stale": "Làm mới thất bại — đang hiển thị snapshot trước đó.",
+    "quota.usedPct": "Đã dùng {pct}%",
+    "quota.leftPct": "Còn lại {pct}%",
+    "quota.winSession": "Phiên",
+    "quota.winWeekly": "Tuần",
+    "quota.resetIn": "Đặt lại sau ~{t}",
+    "quota.resetSoon": "Sắp đặt lại",
+    "quota.durMin": "{n} phút",
+    "quota.durHour": "{n} giờ",
+    "quota.durDay": "{n} ngày",
+    "quota.credits": "Tín dụng",
+    "quota.creditsRemain": "Còn {usd}",
+    "quota.periodUntil": "Chu kỳ kết thúc {d}",
+    "quota.periodFrom": "Chu kỳ từ {d}",
+    "quota.periodRange": "Chu kỳ {f} – {u}",
+    "quota.creditsUsed": "Đã dùng {usd}",
+    "quota.purchased": "Tín dụng đã mua",
+    "quota.usageTitle": "Model đã dùng trong tuần",
+    "quota.usageTotal": "Tổng request",
+    "quota.usageUsd": "Chi phí (USD)",
+    "quota.tokensIn": "Token đầu vào",
+    "quota.tokensOut": "Token đầu ra",
+    "quota.usageFail": "Không tải được dữ liệu sử dụng",
+    "quota.reqOne": "{n} request",
+    "quota.reqMany": "{n} request",
 
     "set.baseUrl": "Base URL",
     "set.refreshInterval": "Chu kỳ làm mới",
@@ -2316,9 +2368,10 @@ function renderQuota(inst, p) {
   var q = inst.quota;
   var has = q && typeof q === "object" && Object.keys(q).length;
 
-  // Top bar: refresh action (right) — snapshot note shows the last
-  // client-side refresh time; no invented server timestamps.
+  // Top bar: title + snapshot note (last client-side refresh — no invented
+  // server timestamps) + refresh action (right).
   var top = el("div", "quota-top");
+  top.appendChild(el("span", "qtitle", t("quota.panelTitle")));
   var note = el("p", "qnote");
   if (detail.quotaFetchedAt) {
     note.appendChild(document.createTextNode(t("quota.snapshot") + " · "));
@@ -2355,7 +2408,18 @@ function renderQuota(inst, p) {
     }
     return;
   }
-  var any = false;
+  // Stale state: the last refresh failed but we still hold a previous
+  // snapshot — keep it on screen with a hint instead of blanking the tab.
+  if (detail.quotaError) {
+    var stale = el("div", "qstale");
+    var sic = el("span", "qstale-ic"); sic.innerHTML = ICONS.warn;
+    stale.appendChild(sic);
+    var stxt = el("div", "qstale-txt");
+    stxt.appendChild(el("span", null, t("quota.stale")));
+    stxt.appendChild(el("div", "muted", String(detail.quotaError)));
+    stale.appendChild(stxt);
+    p.appendChild(stale);
+  }
   Object.keys(q).forEach(function(masked) {
     var entry = q[masked] || {};
     var card = el("div", "qcard");
@@ -2364,6 +2428,7 @@ function renderQuota(inst, p) {
     head.appendChild(ic);
     head.appendChild(el("span", "qkey", masked));
     card.appendChild(head);
+    var drew = false;
     if (entry.error) {
       var eb = el("div", "qerror-box");
       eb.appendChild(el("span", "qerror", t("quota.error") + ": " + String(entry.error)));
@@ -2374,16 +2439,238 @@ function renderQuota(inst, p) {
       retry.addEventListener("click", function() { doQuotaRefresh(false); });
       eb.appendChild(retry);
       card.appendChild(eb);
+      drew = true;
     } else {
-      var bal = (entry.balance && typeof entry.balance === "object") ? entry.balance : entry;
-      renderBalance(card, bal);
-      any = true;
+      // Normalized contract (backend ≥0.1.6); fall back to the old flat
+      // key path when `normalized` is absent (pre-0.1.6 backend).
+      if (entry.normalized && typeof entry.normalized === "object")
+        drew = renderNormalized(card, entry.normalized) || drew;
+      else
+        drew = renderBalance(card,
+          (entry.balance && typeof entry.balance === "object") ? entry.balance : entry) || drew;
     }
+    // Usage is a sibling of error/balance in the contract — it renders for
+    // both branches (an erroring balance may still carry valid usage).
+    drew = renderUsageSec(card, entry) || drew;
+    if (!drew) card.appendChild(el("p", "muted", t("quota.noKeys")));
     p.appendChild(card);
   });
-  if (!any && !detail.quotaBusy) p.appendChild(el("p", "muted", t("quota.noKeys")));
 }
 
+/* ---- normalized quota (frozen contract: every field optional) ---- */
+
+function numOrNull(v) { return (typeof v === "number" && isFinite(v)) ? v : null; }
+function fmtUsd(v) { return "$" + v.toFixed(2); }
+function fmtPct(v) { return (Math.round(v * 10) / 10).toString(); }
+// toLocaleDateString failure is near-impossible; the raw server string is
+// still truncated so it can't blow out unconstrained layouts.
+function isoFallback(iso) { return String(iso).slice(0, 40); }
+function fmtDay(iso) {
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return null;
+  try {
+    return d.toLocaleDateString(LANG === "vi" ? "vi-VN" : "en-US",
+      { day: "numeric", month: "short" });
+  } catch (e) { return isoFallback(iso); }
+}
+function fmtDayLong(iso) {
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return null;
+  try {
+    return d.toLocaleDateString(LANG === "vi" ? "vi-VN" : "en-US",
+      { day: "numeric", month: "short", year: "numeric" });
+  } catch (e) { return isoFallback(iso); }
+}
+// Forward-looking relative duration ("~4 giờ") for resets_at. Returns
+// null for unparseable dates — the caller hides the row.
+function resetIn(iso) {
+  var ts = Date.parse(iso);
+  if (isNaN(ts)) return null;
+  var ms = ts - Date.now();
+  if (ms <= 0) return t("quota.resetSoon");
+  var m = Math.round(ms / 60000);
+  var dur;
+  if (m < 60) dur = t("quota.durMin", { n: Math.max(1, m) });
+  else if (m < 60 * 48) dur = t("quota.durHour", { n: Math.round(m / 60) });
+  else dur = t("quota.durDay", { n: Math.round(m / 1440) });
+  return t("quota.resetIn", { t: dur });
+}
+function qkvRow(k, v) {
+  var row = el("div", "qkv");
+  row.appendChild(el("span", "k", k));
+  row.appendChild(el("span", "v", v));
+  return row;
+}
+function qprog(pct, ariaLabel) {
+  var bar = el("div", "qbar");
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-valuenow",
+    String(Math.round(Math.max(0, Math.min(100, pct)) * 10) / 10));
+  if (ariaLabel) bar.setAttribute("aria-label", ariaLabel);
+  var fill = el("div", "qbar-fill" + (pct >= 85 ? " low" : pct >= 60 ? " mid" : ""));
+  fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+  bar.appendChild(fill);
+  return bar;
+}
+// One percent window (session | weekly). The bar fill is used_percent —
+// the pre-v2.2 code painted remaining, which read backwards.
+function qWindowEl(label, w) {
+  if (!w || typeof w !== "object") return null;
+  var used = numOrNull(w.used_percent);
+  var rem = numOrNull(w.remaining_percent);
+  if (used == null && rem != null) used = Math.max(0, Math.min(100, 100 - rem));
+  if (rem == null && used != null) rem = Math.max(0, Math.min(100, 100 - used));
+  var reset = (typeof w.resets_at === "string" && w.resets_at) ? resetIn(w.resets_at) : null;
+  if (used == null && !reset) return null;
+  var box = el("div", "qwin");
+  box.appendChild(el("div", "qwin-label", label));
+  if (used != null) {
+    var head = el("div", "qwin-head");
+    head.appendChild(el("span", "qwin-used", t("quota.usedPct", { pct: fmtPct(used) })));
+    if (rem != null)
+      head.appendChild(el("span", "qwin-rem", t("quota.leftPct", { pct: fmtPct(rem) })));
+    box.appendChild(head);
+    box.appendChild(qprog(used, label + " — " + t("quota.usedPct", { pct: fmtPct(used) })));
+  }
+  if (reset) box.appendChild(el("div", "qwin-reset", reset));
+  return box;
+}
+// Credits plan window: used_usd vs allowance_usd bar + remaining balance.
+function qCreditsEl(c) {
+  if (!c || typeof c !== "object") return null;
+  var used = numOrNull(c.used_usd), alw = numOrNull(c.allowance_usd),
+    bal = numOrNull(c.balance_usd);
+  var hasBar = used != null && alw != null && alw > 0;
+  var from = (typeof c.period_from === "string" && c.period_from) ? fmtDay(c.period_from) : null;
+  var until = (typeof c.period_until === "string" && c.period_until) ? fmtDay(c.period_until) : null;
+  if (!hasBar && used == null && bal == null && !until && !from) return null;
+  var box = el("div", "qwin");
+  box.appendChild(el("div", "qwin-label", t("quota.credits")));
+  if (hasBar) {
+    var head = el("div", "qwin-head");
+    head.appendChild(el("span", "qwin-used", fmtUsd(used) + " / " + fmtUsd(alw)));
+    box.appendChild(head);
+    box.appendChild(qprog(used / alw * 100, t("quota.credits")));
+  } else if (used != null) {
+    // used_usd without an allowance still renders — a number, not a bar
+    var uhead = el("div", "qwin-head");
+    uhead.appendChild(el("span", "qwin-used", t("quota.creditsUsed", { usd: fmtUsd(used) })));
+    box.appendChild(uhead);
+  }
+  if (bal != null) {
+    var rem = el("div", "qwin-head");
+    rem.appendChild(el("span", "qwin-rem", t("quota.creditsRemain", { usd: fmtUsd(bal) })));
+    box.appendChild(rem);
+  }
+  if (from && until) box.appendChild(el("div", "qwin-reset", t("quota.periodRange", { f: from, u: until })));
+  else if (until) box.appendChild(el("div", "qwin-reset", t("quota.periodUntil", { d: until })));
+  else if (from) box.appendChild(el("div", "qwin-reset", t("quota.periodFrom", { d: from })));
+  return box;
+}
+// Purchased credits render verbatim — $0.00 is real data, not absence.
+function qPurchasedEl(pd) {
+  if (!pd || typeof pd !== "object" || numOrNull(pd.balance_usd) == null) return null;
+  var box = el("div", "qwin");
+  box.appendChild(el("div", "qwin-label", t("quota.purchased")));
+  var amt = el("div", "qwin-head");
+  amt.appendChild(el("span", "qwin-usd", fmtUsd(pd.balance_usd)));
+  box.appendChild(amt);
+  return box;
+}
+function renderNormalized(card, nb) {
+  var drew = false;
+  [qWindowEl(t("quota.winSession"), nb.session),
+   qWindowEl(t("quota.winWeekly"), nb.weekly),
+   qCreditsEl(nb.credits),
+   qPurchasedEl(nb.purchased)].forEach(function(node) {
+    if (node) { card.appendChild(node); drew = true; }
+  });
+  return drew;
+}
+
+/* ---- usage (per-model request counts + daily buckets) ---- */
+
+function renderUsageSec(card, entry) {
+  var u = entry.usage;
+  var drew = false;
+  if (u && typeof u === "object") {
+    var sec = el("div", "quse");
+    var head = el("div", "quse-head");
+    head.appendChild(el("span", "qwin-label", t("quota.usageTitle")));
+    var f = fmtDay(u.from), un = fmtDay(u.until);
+    if (f && un) head.appendChild(el("span", "qnote", f + " – " + un));
+    else if (un) head.appendChild(el("span", "qnote", un));
+    sec.appendChild(head);
+    var rows = 0;
+    var groups = Array.isArray(u.groups) ? u.groups : [];
+    var gmax = 0;
+    groups.forEach(function(g) {
+      var rc = g && numOrNull(g.request_count);
+      if (rc != null && rc > gmax) gmax = rc;
+    });
+    groups.forEach(function(g) {
+      if (!g || typeof g !== "object") return;
+      var rc = numOrNull(g.request_count);
+      if (rc == null) return;
+      var name = (typeof g.model === "string" && g.model) ? g.model : "—";
+      var row = el("div", "quse-row");
+      row.title = name + " — " + plural("quota.reqOne", "quota.reqMany", rc) +
+        (numOrNull(g.usage_usd) != null ? " · " + fmtUsd(g.usage_usd) : "");
+      row.appendChild(el("span", "quse-model", name));
+      // decorative spark-bar — the count + title carry the value
+      var mbar = el("div", "qbar");
+      mbar.setAttribute("aria-hidden", "true");
+      var mfill = el("div", "qbar-fill");
+      mfill.style.width = (gmax > 0 ? Math.max(2, rc / gmax * 100) : 0) + "%";
+      mbar.appendChild(mfill);
+      row.appendChild(mbar);
+      row.appendChild(el("span", "quse-val", fmtNum(rc)));
+      sec.appendChild(row);
+      rows++;
+    });
+    var buckets = Array.isArray(u.buckets) ? u.buckets : [];
+    if (buckets.length) {
+      var bmax = 0;
+      buckets.forEach(function(b) {
+        var c = b && numOrNull(b.request_count);
+        if (c != null && c > bmax) bmax = c;
+      });
+      var strip = el("div", "qbuckets");
+      strip.setAttribute("aria-hidden", "true");
+      buckets.forEach(function(b) {
+        if (!b || typeof b !== "object") return;
+        var d = el("div", "qbucket");
+        var c = numOrNull(b.request_count) || 0;
+        d.style.height = (bmax > 0 && c > 0 ? Math.max(2, Math.round(c / bmax * 8)) : 1) + "px";
+        if (!c) d.style.opacity = ".3";
+        var day = fmtDayLong(b.from) || String(b.from || "");
+        d.title = day + " — " + plural("quota.reqOne", "quota.reqMany", c);
+        strip.appendChild(d);
+      });
+      sec.appendChild(strip);
+      rows++;
+    }
+    var rc = numOrNull(u.request_count);
+    if (rc != null) { sec.appendChild(qkvRow(t("quota.usageTotal"), fmtNum(rc))); rows++; }
+    if (numOrNull(u.usage_usd) != null) { sec.appendChild(qkvRow(t("quota.usageUsd"), fmtUsd(u.usage_usd))); rows++; }
+    if (numOrNull(u.input_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensIn"), fmtNum(u.input_tokens))); rows++; }
+    if (numOrNull(u.output_tokens) != null) { sec.appendChild(qkvRow(t("quota.tokensOut"), fmtNum(u.output_tokens))); rows++; }
+    if (rows) { card.appendChild(sec); drew = true; }
+  }
+  // A usage fetch failure must not mark the whole entry failed — the
+  // balance card still renders; the usage error is a quiet line. It still
+  // counts as drawn so the card doesn't also print the empty state.
+  if (entry.usage_error) {
+    card.appendChild(el("div", "err", t("quota.usageFail") + ": " + String(entry.usage_error)));
+    drew = true;
+  }
+  return drew;
+}
+
+// Legacy fallback: pre-0.1.6 backends expose flat keys (session_remaining_pct
+// etc.) directly. Returns whether anything was drawn.
 function renderBalance(card, bal) {
   var pcts = [
     ["session_remaining_pct", t("quota.sessionRemaining")],
@@ -2397,6 +2684,11 @@ function renderBalance(card, bal) {
     var row = el("div", "qbar-row");
     row.appendChild(el("span", "qbar-label", pair[1]));
     var bar = el("div", "qbar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    bar.setAttribute("aria-valuenow", String(pct));
+    bar.setAttribute("aria-label", pair[1]);
     var fill = el("div", "qbar-fill" + (pct < 15 ? " low" : pct < 40 ? " mid" : ""));
     fill.style.width = pct + "%";
     bar.appendChild(fill);
@@ -2405,8 +2697,8 @@ function renderBalance(card, bal) {
     card.appendChild(row);
     drawn = true;
   });
-  var shown = {};
-  ["session_remaining_pct", "weekly_remaining_pct"].forEach(function(k) { shown[k] = 1; });
+  var shown = { session_remaining_pct: 1, weekly_remaining_pct: 1,
+    error: 1, usage_error: 1, usage: 1, normalized: 1 };
   var kv = [];
   Object.keys(bal).forEach(function(k) {
     if (shown[k]) return;
@@ -2418,13 +2710,10 @@ function renderBalance(card, bal) {
     }
   });
   kv.forEach(function(pair) {
-    var row = el("div", "qkv");
-    row.appendChild(el("span", "k", pair[0]));
-    row.appendChild(el("span", "v", pair[1]));
-    card.appendChild(row);
+    card.appendChild(qkvRow(pair[0], pair[1]));
     drawn = true;
   });
-  if (!drawn) card.appendChild(el("p", "muted", t("quota.noKeys")));
+  return drawn;
 }
 
 /* ---- settings ---- */
