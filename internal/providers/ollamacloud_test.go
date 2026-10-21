@@ -39,6 +39,7 @@ func resetOllamaCloud(t *testing.T) {
 	a.showCache = map[string]showInfo{}
 	a.showCalls = 0
 	a.balance = map[string]balanceEntry{}
+	a.usage = map[string]balanceEntry{}
 	a.mu.Unlock()
 }
 
