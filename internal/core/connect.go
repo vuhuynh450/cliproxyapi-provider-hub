@@ -177,6 +177,13 @@ func (s *Service) DisconnectInstance(id string) (map[string]any, error) {
 	if inst == nil {
 		return nil, management.Err(http.StatusNotFound, "not_found", "instance "+id+" not found")
 	}
+	// Same adapter gate as ConnectInstance/ConnectInstanceStatus: a
+	// non-commandcode instance must never reach the auth-dir scan that
+	// deletes credential files.
+	if inst.Adapter != config.AdapterCommandCode {
+		return nil, management.Err(http.StatusBadRequest, "unsupported_adapter",
+			fmt.Sprintf("disconnect is only supported for the %s adapter", config.AdapterCommandCode))
+	}
 
 	s.connMu.Lock()
 	if sess := s.connections[id]; sess != nil {
@@ -575,9 +582,12 @@ func ccPlanIDFromSubObject(v any) string {
 // ---- ad-hoc credential files ------------------------------------------------
 
 // ccAdHocFiles lists the instance's connect credential files: provider-hub
-// docs that are unsigned AND whose key is not in the config keyset — i.e.
-// exactly what Classify reports as TrustAdHoc. Config-keyed files are
-// never returned, so disconnect can never delete a configured credential.
+// docs that are unsigned AND whose key is not bound to ANY configured
+// instance's keyset — i.e. exactly what Classify reports as TrustAdHoc.
+// The guards re-apply the save/load contract (auth.IsOurs marker + the
+// cross-instance foreign-key check from Classify), so a foreign file that
+// merely claims this instance is neither counted nor deleted — disconnect
+// then answers the safe 404 "no_credential" (M2 fix-back).
 func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 	if s.host == nil {
 		return nil
@@ -586,6 +596,7 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 	if err != nil {
 		return nil
 	}
+	instances := s.current().Config.Instances
 	var out []ccCredFile
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
@@ -593,6 +604,11 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 		}
 		raw, err := readFile(e.Path)
 		if err != nil {
+			continue
+		}
+		// Not a provider-hub credential document at all — never ours to
+		// count or delete (same guard reconcile applies before pruning).
+		if !auth.IsOurs(raw) {
 			continue
 		}
 		var doc map[string]any
@@ -607,6 +623,23 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 			continue
 		}
 		if _, configured := inst.KeySet[key]; configured {
+			continue
+		}
+		// A key bound to another configured instance classifies as
+		// TrustForeignKey in Classify (inert, never serves) — the file is
+		// a cross-bound credential, not this instance's ad-hoc connect
+		// credential, so it is skipped here too.
+		foreign := false
+		for id, other := range instances {
+			if id == inst.ID || other == nil {
+				continue
+			}
+			if _, ok := other.KeySet[key]; ok {
+				foreign = true
+				break
+			}
+		}
+		if foreign {
 			continue
 		}
 		out = append(out, ccCredFile{name: e.Name, path: e.Path, key: key, doc: doc})

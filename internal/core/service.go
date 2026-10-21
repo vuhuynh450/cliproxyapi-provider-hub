@@ -324,9 +324,16 @@ func (s *Service) logf(level, format string, args ...any) {
 }
 
 // Stop releases background work: every per-instance discovery loop is
-// cancelled and briefly awaited.
+// cancelled and briefly awaited; open connect sessions are finished so a
+// loopback listener cannot outlive the service.
 func (s *Service) Stop(_ time.Duration) {
 	s.catalog.Stop()
+	s.connMu.Lock()
+	for id, sess := range s.connections {
+		sess.finish("cancelled", "service stopped")
+		delete(s.connections, id)
+	}
+	s.connMu.Unlock()
 }
 
 // ExecRequest aliases executor.ExecRequest for the dispatcher.

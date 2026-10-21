@@ -348,6 +348,86 @@ func TestDisconnectLifecycle(t *testing.T) {
 	}
 }
 
+// TestDisconnectSkipsForeignAndCrossBoundFiles: ccAdHocFiles re-applies
+// the save/load guards — a file that merely claims `instance:"cc-1"` is
+// not ours to delete unless it is a provider-hub document AND its key is
+// bound to no configured instance. Disconnect answers the safe 404 while
+// only foreign files exist, and leaves them alone once a real ad-hoc
+// credential is removed.
+func TestDisconnectSkipsForeignAndCrossBoundFiles(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+
+	write := func(name string, doc map[string]any) string {
+		t.Helper()
+		raw, _ := json.Marshal(doc)
+		p, err := host.AuthSave(name, raw)
+		if err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+		return p
+	}
+	mustExist := func(p string) {
+		t.Helper()
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s removed but must survive: %v", filepath.Base(p), err)
+		}
+	}
+
+	// Foreign marker: no type/kind=provider-hub (IsOurs fails) even though
+	// the doc claims instance cc-1.
+	foreign := write(auth.FileName("cc-1", "user_alien"),
+		map[string]any{"instance": "cc-1", "upstream_key": "user_alien"})
+	// Cross-bound: our document shape, but the key belongs to instance
+	// "plain"'s config keyset — Classify says TrustForeignKey.
+	cross := write(auth.FileName("cc-1", "pb-key-1"),
+		map[string]any{"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "pb-key-1"})
+	// Config-keyed: cc-1's own configured key — TrustConfigured, never ad-hoc.
+	cfg := write(auth.FileName("cc-1", "cfg-key-1"),
+		map[string]any{"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "cfg-key-1"})
+
+	// Only foreign/cross-bound files claim cc-1 → safe 404, nothing removed.
+	_, derr := s.DisconnectInstance("cc-1")
+	err := mustMgmtErr(t, nil, derr)
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusNotFound || e.Code != "no_credential" {
+		t.Fatalf("disconnect over foreign files = %v", err)
+	}
+	mustExist(foreign)
+	mustExist(cross)
+	mustExist(cfg)
+
+	// The same files must not count as "connected" either.
+	if v := s.ccAccountView(s.current().Config.Instances["cc-1"]); v["connected"] != false {
+		t.Fatalf("account connected over foreign files: %v", v)
+	}
+
+	// A genuine ad-hoc credential is removed; the guarded files survive.
+	adhoc := write(auth.FileName("cc-1", "user_mine"),
+		map[string]any{"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "user_mine"})
+	doc, err := s.DisconnectInstance("cc-1")
+	if err != nil || doc["connected"] != false {
+		t.Fatalf("disconnect ad-hoc = %v err=%v", doc, err)
+	}
+	if _, err := os.Stat(adhoc); !os.IsNotExist(err) {
+		t.Fatalf("ad-hoc file survives disconnect: %v", err)
+	}
+	mustExist(foreign)
+	mustExist(cross)
+	mustExist(cfg)
+}
+
+// TestDisconnectAdapterGating: disconnect on a non-commandcode instance is
+// rejected before the auth-dir scan runs (400 unsupported_adapter).
+func TestDisconnectAdapterGating(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+	_, derr := s.DisconnectInstance("plain")
+	err := mustMgmtErr(t, nil, derr)
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusBadRequest || e.Code != "unsupported_adapter" {
+		t.Fatalf("non-cc disconnect = %v", err)
+	}
+}
+
 // TestDisconnectCancelsWaitingSession: disconnect with only a waiting
 // session (no credential yet) cancels it but still answers 404 — there
 // is no stored credential to remove.
