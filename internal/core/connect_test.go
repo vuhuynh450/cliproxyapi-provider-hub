@@ -800,7 +800,7 @@ func TestAccountViewSignedAndConfiguredConnected(t *testing.T) {
 	inst := s.current().Config.Instances["cc-1"]
 
 	// Minted file from Configure: signed, key in config → connected.
-	files := s.ccCredentialFiles(inst)
+	files, _ := s.ccCredentialFiles(inst)
 	if len(files) != 1 || files[0].trust != auth.TrustSigned {
 		t.Fatalf("credential files = %+v", files)
 	}
@@ -818,7 +818,7 @@ func TestAccountViewSignedAndConfiguredConnected(t *testing.T) {
 	if _, err := host.AuthSave("provider-hub-cc-1-drop.json", raw); err != nil {
 		t.Fatal(err)
 	}
-	files = s.ccCredentialFiles(inst)
+	files, _ = s.ccCredentialFiles(inst)
 	var hasConfigured bool
 	for _, f := range files {
 		if f.trust == auth.TrustConfigured {
@@ -977,6 +977,158 @@ func TestCCMetaLifecycleStaleSweep(t *testing.T) {
 	_ = s.ccAccountView(inst)
 	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+auth.KeyShortID("user_meta_1"))); !os.IsNotExist(err) {
 		t.Fatalf("stale meta not swept after credential loss: %v", err)
+	}
+}
+
+// TestPlanFallbackStableAcrossCacheAndWaiters (CC-2d M1): a failed live
+// plan read must resolve through the meta fallback identically on every
+// path — fresh fetch, single-flight waiters and subsequent cache hits —
+// so plan/plan_stale never flicker between renders during an outage.
+func TestPlanFallbackStableAcrossCacheAndWaiters(t *testing.T) {
+	host := newFakeHost(t)
+	// Stub upstream: every billing leg 404s → ccPlanLookup fails.
+	s := newCCService(t, host)
+	inst := s.current().Config.Instances["cc-1"]
+
+	// An ad-hoc credential + sidecar with a connect-time plan; the last
+	// successful check is fresh, so the fallback is NOT stale.
+	raw, _ := json.Marshal(map[string]any{
+		"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "user_plan_1",
+	})
+	if _, err := host.AuthSave(auth.FileName("cc-1", "user_plan_1"), raw); err != nil {
+		t.Fatal(err)
+	}
+	fp := auth.KeyShortID("user_plan_1")
+	seedCCMeta(t, host, ccMeta{
+		Instance: "cc-1", KeyFP: fp, CCPlan: "pro",
+		CCPlanChecked: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	want := func(acc map[string]any) string {
+		t.Helper()
+		if acc["plan"] != "pro" {
+			t.Fatalf("meta fallback plan lost: %v", acc)
+		}
+		if _, has := acc["plan_stale"]; has {
+			t.Fatalf("fresh fallback flagged stale: %v", acc)
+		}
+		perr, _ := acc["plan_error"].(string)
+		if perr == "" {
+			t.Fatalf("plan_error missing on failed fetch: %v", acc)
+		}
+		return perr
+	}
+
+	// Render 1: cache miss → fresh fetch fails → meta fallback applies.
+	first := want(s.ccAccountView(inst))
+	// Renders 2..4: cached FAILURE — same plan + plan_error, still no
+	// plan_stale (pre-fix these returned no plan at all).
+	for i := 0; i < 3; i++ {
+		if got := want(s.ccAccountView(inst)); got != first {
+			t.Fatalf("cached-fail render diverged: %q vs %q", got, first)
+		}
+	}
+
+	// Waiter path: seed an in-flight entry, park N waiters on it, then
+	// publish a failure — every waiter must see the SAME resolved view.
+	e := &ccPlanEntry{done: make(chan struct{})}
+	s.planMu.Lock()
+	s.planCache["cc-1\x00user_plan_1"] = e
+	s.planMu.Unlock()
+	const waiters = 8
+	type out struct {
+		plan, perr string
+		stale      bool
+	}
+	results := make([]out, waiters)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			v := s.ccAccountView(inst)
+			st, _ := v["plan_stale"].(bool)
+			pe, _ := v["plan_error"].(string)
+			p, _ := v["plan"].(string)
+			results[i] = out{plan: p, perr: pe, stale: st}
+		}(i)
+	}
+	// Give the waiters a moment to actually park on <-e.done.
+	time.Sleep(50 * time.Millisecond)
+	e.res = ccPlanResult{plan: "", planErr: first, fetched: time.Now()}
+	s.planMu.Lock()
+	s.planCache["cc-1\x00user_plan_1"] = &ccPlanEntry{res: e.res}
+	s.planMu.Unlock()
+	close(e.done)
+	wg.Wait()
+	for i, r := range results {
+		if r.plan != "pro" || r.perr != first || r.stale {
+			t.Fatalf("waiter %d resolved differently: %+v", i, r)
+		}
+	}
+
+	// Aged CCPlanChecked → stale fallback, again identical on fetch and
+	// cache-hit renders.
+	seedCCMeta(t, host, ccMeta{
+		Instance: "cc-1", KeyFP: fp, CCPlan: "pro",
+		CCPlanChecked: time.Now().Add(-2 * ccPlanCacheTTL).UTC().Format(time.RFC3339),
+	})
+	s.planMu.Lock()
+	delete(s.planCache, "cc-1\x00user_plan_1")
+	s.planMu.Unlock()
+	for i := 0; i < 3; i++ {
+		acc := s.ccAccountView(inst)
+		if acc["plan"] != "pro" || acc["plan_stale"] != true || acc["plan_error"] == "" {
+			t.Fatalf("stale fallback render %d = %v", i, acc)
+		}
+	}
+}
+
+// TestCCMetaSweepSkipsTransientScanFailures (CC-2d M2): the sidecar GC is
+// fail-closed — a transient AuthList error or an unreadable credential
+// file leaves metas untouched; only a COMPLETE scan that proves the
+// credential absent may reclaim them.
+func TestCCMetaSweepSkipsTransientScanFailures(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+	inst := s.current().Config.Instances["cc-1"]
+
+	orphan := filepath.Join(host.authDir, ccMetaPrefix+"0ddfa11")
+	seedCCMeta(t, host, ccMeta{Instance: "cc-1", KeyFP: "0ddfa11", CCUserName: "Ghost"})
+	mustLive := func(why string) {
+		t.Helper()
+		if _, err := os.Stat(orphan); err != nil {
+			t.Fatalf("meta swept on %s: %v", why, err)
+		}
+	}
+
+	// AuthList transient failure → no sweep at all.
+	host.mu.Lock()
+	host.listErr = errors.New("backend down")
+	host.mu.Unlock()
+	_ = s.ccAccountView(inst)
+	mustLive("transient AuthList error")
+
+	// A single credential file that cannot be read (a directory under a
+	// credential name — deterministic even as root) poisons the whole
+	// scan: nothing may be swept.
+	host.mu.Lock()
+	host.listErr = nil
+	host.mu.Unlock()
+	unreadable := filepath.Join(host.authDir, "provider-hub-cc-1-unread.json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.ccAccountView(inst)
+	mustLive("unreadable credential file")
+
+	// Complete scan, credential provably absent → orphan reclaimed.
+	if err := os.Remove(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.ccAccountView(inst)
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan meta survived a complete scan: %v", err)
 	}
 }
 

@@ -220,7 +220,7 @@ func (s *Service) DisconnectInstance(id string) (map[string]any, error) {
 
 	removed := s.removeAdHocAuthsForInstance(inst)
 	if removed == 0 {
-		if len(s.ccCredentialFiles(inst)) > 0 {
+		if files, _ := s.ccCredentialFiles(inst); len(files) > 0 {
 			return nil, management.Err(http.StatusNotFound, "no_adhoc_credential",
 				"credential configured via instance keys — remove via instance settings")
 		}
@@ -637,14 +637,22 @@ type ccCredFile struct {
 // Order is deterministic: ad-hoc (connect) credentials first — the view
 // describes the account the user signed in, not the configured key —
 // then higher trust ranks, then file name.
-func (s *Service) ccCredentialFiles(inst *config.Instance) []ccCredFile {
+//
+// The second return value reports a COMPLETE scan: false when AuthList
+// failed or any provider-hub credential file could not be read — the
+// returned list may then miss live credentials, so liveness-sensitive
+// consumers (the ccmeta sweep) must treat it as unknown, not as proof
+// of absence (fail-closed, CC-2d M2). Count/delete consumers are
+// already fail-closed: fewer files never deletes or connects more.
+func (s *Service) ccCredentialFiles(inst *config.Instance) ([]ccCredFile, bool) {
 	if s.host == nil {
-		return nil
+		return nil, true
 	}
 	entries, err := s.host.AuthList()
 	if err != nil {
-		return nil
+		return nil, false
 	}
+	complete := true
 	var out []ccCredFile
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
@@ -652,6 +660,9 @@ func (s *Service) ccCredentialFiles(inst *config.Instance) []ccCredFile {
 		}
 		raw, err := readFile(e.Path)
 		if err != nil {
+			// An unreadable credential file may still hold a live
+			// credential — the scan cannot prove absence.
+			complete = false
 			continue
 		}
 		// Not a provider-hub credential document at all — never ours to
@@ -686,14 +697,15 @@ func (s *Service) ccCredentialFiles(inst *config.Instance) []ccCredFile {
 		}
 		return out[i].name < out[j].name
 	})
-	return out
+	return out, complete
 }
 
 // ccAdHocFiles is ccCredentialFiles filtered to the ad-hoc trust class —
 // exactly the files disconnect may remove.
 func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 	var out []ccCredFile
-	for _, f := range s.ccCredentialFiles(inst) {
+	files, _ := s.ccCredentialFiles(inst)
+	for _, f := range files {
 		if f.trust == auth.TrustAdHoc {
 			out = append(out, f)
 		}
@@ -864,6 +876,10 @@ type ccPlanEntry struct {
 // key), meta.CCPlan as the documented fallback when the fetch fails.
 // Returns (plan, planErr, stale) — stale marks a fallback value whose
 // last successful check is older than the cache TTL.
+//
+// Every result — cache hit, single-flight waiter, fresh fetch — funnels
+// through ccResolvePlan (CC-2d M1): the meta fallback can never differ
+// between concurrent renders of the same credential.
 func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (plan, planErr string, stale bool) {
 	cacheKey := inst.ID + "\x00" + key
 	s.planMu.Lock()
@@ -877,39 +893,51 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 		if e.done == nil && time.Since(e.res.fetched) < ccPlanCacheTTL {
 			res := e.res
 			s.planMu.Unlock()
-			return res.plan, res.planErr, false
+			return s.ccResolvePlan(inst, res, meta)
 		}
 		if e.done != nil {
 			s.planMu.Unlock()
 			<-e.done // res write happens-before close — see below
-			return e.res.plan, e.res.planErr, false
+			return s.ccResolvePlan(inst, e.res, meta)
 		}
 	}
 	e := &ccPlanEntry{done: make(chan struct{})}
 	s.planCache[cacheKey] = e
 	s.planMu.Unlock()
 
-	plan, perr := s.ccPlanLookup(context.Background(), inst, key)
+	var res ccPlanResult
+	func() {
+		// done closes even when the Balancer panics — a fetcher crash
+		// must never strand waiters on a never-closing entry.
+		defer func() { close(e.done) }()
+		plan, perr := s.ccPlanLookup(context.Background(), inst, key)
+		res = ccPlanResult{plan: plan, planErr: perr, fetched: time.Now()}
+		s.planMu.Lock()
+		s.planCache[cacheKey] = &ccPlanEntry{res: res}
+		s.planMu.Unlock()
+		e.res = res // publish for waiters BEFORE close — the channel
+		// handoff carries the happens-before edge
+	}()
 
-	res := ccPlanResult{plan: plan, planErr: perr, fetched: time.Now()}
-	s.planMu.Lock()
-	s.planCache[cacheKey] = &ccPlanEntry{res: res}
-	s.planMu.Unlock()
-	e.res = res   // publish for waiters BEFORE close — the channel
-	close(e.done) // handoff carries the happens-before edge
+	return s.ccResolvePlan(inst, res, meta)
+}
 
-	if plan != "" {
-		// Persist the fresh plan back into the sidecar so a restart keeps
-		// the last-known plan even while the next fetch is still failing.
-		if meta != nil && meta.CCPlan != plan {
-			meta.CCPlan = plan
+// ccResolvePlan is ccPlanFor's single result-resolution point: success
+// yields the live plan (persisted back into the sidecar when it changed
+// so a restart keeps the last-known value); failure falls back to
+// meta.CCPlan — stale once its last successful check aged past the
+// cache TTL — and always surfaces the fetch error code.
+func (s *Service) ccResolvePlan(inst *config.Instance, res ccPlanResult, meta *ccMeta) (plan, planErr string, stale bool) {
+	if res.plan != "" {
+		if meta != nil && meta.CCPlan != res.plan {
+			meta.CCPlan = res.plan
 			meta.CCPlanError = ""
 			meta.CCPlanChecked = time.Now().UTC().Format(time.RFC3339)
 			if werr := s.writeCCMeta(s.authDir(), *meta); werr != nil {
 				s.logf("warn", "provider-hub: meta plan refresh for %s: %v", inst.ID, werr)
 			}
 		}
-		return plan, "", false
+		return res.plan, "", false
 	}
 	if meta != nil && meta.CCPlan != "" {
 		// Fallback: the connect-time plan stands in while live reads fail
@@ -920,9 +948,9 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 				stale = time.Since(ts) > ccPlanCacheTTL
 			}
 		}
-		return meta.CCPlan, perr, stale
+		return meta.CCPlan, res.planErr, stale
 	}
-	return "", perr, false
+	return "", res.planErr, false
 }
 
 // ccAccountView builds inst.account for commandcode instances. Connected
@@ -932,7 +960,7 @@ func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (pl
 // read. key/credential source are always populated when connected;
 // optional fields are omitted when absent.
 func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
-	files := s.ccCredentialFiles(inst)
+	files, scanOK := s.ccCredentialFiles(inst)
 	view := map[string]any{"connected": len(files) > 0}
 	s.connMu.Lock()
 	if sess := s.connections[inst.ID]; sess != nil {
@@ -941,12 +969,19 @@ func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
 		}
 	}
 	s.connMu.Unlock()
+	// The meta sweep is fail-closed (CC-2d M2): it only runs on a
+	// COMPLETE credential scan — a transient AuthList/readFile failure
+	// must never GC metas whose credentials are still on disk.
 	if len(files) == 0 {
-		s.sweepStaleCCMeta(inst, s.authDir(), files)
+		if scanOK {
+			s.sweepStaleCCMeta(inst, s.authDir(), files)
+		}
 		return view
 	}
 	dir := filepath.Dir(files[0].path)
-	s.sweepStaleCCMeta(inst, dir, files)
+	if scanOK {
+		s.sweepStaleCCMeta(inst, dir, files)
+	}
 
 	pick := files[0]
 	view["key_masked"] = auth.MaskKey(pick.key)

@@ -26,6 +26,7 @@ type fakeHost struct {
 	logs    []string
 	saves   int
 	saveErr error // when set, AuthSave fails (connect retry-path tests)
+	listErr error // when set, AuthList fails (transient scan-failure tests)
 	// canonical mirrors the production host's auth.save behavior: fields
 	// outside the credential schema are dropped on write (verified on
 	// host v8.0.35 — cc_* extras never survive). Default true; tests
@@ -77,6 +78,9 @@ func (h *fakeHost) Log(level, msg string) {
 func (h *fakeHost) AuthList() ([]auth.FileEntry, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.listErr != nil {
+		return nil, h.listErr
+	}
 	entries, _ := os.ReadDir(h.authDir)
 	out := make([]auth.FileEntry, 0, len(entries))
 	for _, e := range entries {
