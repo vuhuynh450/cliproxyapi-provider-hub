@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -71,11 +72,18 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// InstanceQuota upstream that answers /api/balance per credential.
+// InstanceQuota upstream that answers /api/balance per credential (with
+// the real nested shape) and /api/usage with one account-scoped doc.
 type balanceUpstream struct {
-	mu     sync.Mutex
-	auths  []string
-	status int // 0 => 200
+	mu          sync.Mutex
+	calls       []upstreamCall
+	status      int // /api/balance status: 0 => 200
+	usageStatus int // /api/usage status: 0 => 200
+}
+
+type upstreamCall struct {
+	auth string
+	path string
 }
 
 func (b *balanceUpstream) Do(_ context.Context, req upstream.Request) (upstream.Response, error) {
@@ -84,12 +92,26 @@ func (b *balanceUpstream) Do(_ context.Context, req upstream.Request) (upstream.
 	if vs := req.Headers["Authorization"]; len(vs) > 0 {
 		auth = vs[0]
 	}
-	b.auths = append(b.auths, auth)
+	b.calls = append(b.calls, upstreamCall{auth: auth, path: req.URL})
+	status, usageStatus := b.status, b.usageStatus
 	b.mu.Unlock()
-	if b.status != 0 {
-		return upstream.Response{StatusCode: b.status, Body: []byte(`{"error":"x"}`)}, nil
+	if strings.Contains(req.URL, "/api/usage") {
+		if usageStatus != 0 {
+			return upstream.Response{StatusCode: usageStatus, Body: []byte(`{"error":"x"}`)}, nil
+		}
+		// Account-scoped: identical for every key — callers must not sum.
+		return upstream.Response{StatusCode: 200, Body: []byte(`{
+			"range":"7d","scope":"self","granularity":"day",
+			"from":"2026-10-14T00:00:00Z","until":"2026-10-21T00:00:00Z",
+			"totals":{"request_count":42,"groups":[{"model":"m1","request_count":40},{"model":"m5","request_count":2}]},
+			"buckets":[{"from":"2026-10-14T00:00:00Z","until":"2026-10-15T00:00:00Z","request_count":30},
+			           {"from":"2026-10-15T00:00:00Z","until":"2026-10-16T00:00:00Z","request_count":12,"partial":true}]
+		}`)}, nil
 	}
-	body := fmt.Sprintf(`{"for":%q,"key_balance_usd":1.5}`, auth)
+	if status != 0 {
+		return upstream.Response{StatusCode: status, Body: []byte(`{"error":"x"}`)}, nil
+	}
+	body := fmt.Sprintf(`{"for":%q,"included":{"session":{"remaining_percent":100,"resets_at":"2026-10-22T07:00:00Z"},"weekly":{"remaining_percent":25,"resets_at":"2026-10-27T00:00:00Z"}},"purchased":{"balance_usd":0}}`, auth)
 	return upstream.Response{StatusCode: 200, Body: []byte(body)}, nil
 }
 
@@ -97,10 +119,18 @@ func (b *balanceUpstream) DoStream(context.Context, upstream.Request) (upstream.
 	return nil, fmt.Errorf("no stream")
 }
 
-func (b *balanceUpstream) seen() []string {
+// seen returns the Authorization headers of recorded calls whose path
+// contains the marker (e.g. "/api/balance").
+func (b *balanceUpstream) seen(path string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]string{}, b.auths...)
+	var out []string
+	for _, c := range b.calls {
+		if strings.Contains(c.path, path) {
+			out = append(out, c.auth)
+		}
+	}
+	return out
 }
 
 // TestInstanceQuotaPerKeyNoDoubling: the /status quota surface fetches a
@@ -135,8 +165,8 @@ func TestInstanceQuotaPerKeyNoDoubling(t *testing.T) {
 			t.Fatalf("key %s balance doc not its own: %s", key, e.Balance)
 		}
 	}
-	// Each key produced exactly one upstream call.
-	seen := up.seen()
+	// Each key produced exactly one /api/balance upstream call.
+	seen := up.seen("/api/balance")
 	if len(seen) != 2 || seen[0] != "Bearer on-key-1"+sfx && seen[0] != "Bearer on-key-2"+sfx {
 		t.Fatalf("upstream calls = %v", seen)
 	}
@@ -162,6 +192,154 @@ func TestInstanceQuotaFailureReportsPerEntry(t *testing.T) {
 	}
 	if len(e.Balance) != 0 && !strings.Contains(string(e.Balance), "error") {
 		t.Fatalf("fabricated balance: %s", e.Balance)
+	}
+}
+
+// TestInstanceQuotaNormalizedAndUsage: each entry carries the adapter's
+// normalized balance view plus the account-usage stats — both must be
+// present and shaped as the UI consumes them (percent windows derived,
+// usage groups/buckets mapped, never aggregated across keys).
+func TestInstanceQuotaNormalizedAndUsage(t *testing.T) {
+	up := &balanceUpstream{}
+	d := NewDynamic(up, nil, nil)
+	defer d.Stop()
+	sfx := fmt.Sprintf("-%d", time.Now().UnixNano())
+	inst := &config.Instance{
+		ID: "nat", Adapter: config.AdapterOllamaCloud,
+		BaseURL: "http://quota-norm.test", Keys: []string{"on-key-1" + sfx, "on-key-2" + sfx},
+	}
+	quota := d.InstanceQuota(context.Background(), inst)
+	for _, key := range inst.Keys {
+		e, ok := quota[key]
+		if !ok {
+			t.Fatalf("no quota entry for %s", key)
+		}
+		if e.Error != "" || e.UsageError != "" {
+			t.Fatalf("key %s errors: balance=%q usage=%q", key, e.Error, e.UsageError)
+		}
+		n := e.Normalized
+		if n == nil || n.Session == nil || n.Weekly == nil || n.Purchased == nil {
+			t.Fatalf("key %s normalized = %+v", key, n)
+		}
+		if n.Session.RemainingPercent != 100 || n.Session.UsedPercent != 0 {
+			t.Fatalf("key %s session window = %+v", key, n.Session)
+		}
+		if n.Weekly.RemainingPercent != 25 || n.Weekly.UsedPercent != 75 {
+			t.Fatalf("key %s weekly window = %+v", key, n.Weekly)
+		}
+		if n.Purchased.BalanceUSD != 0 {
+			t.Fatalf("key %s purchased = %+v (0 must render, not vanish)", key, n.Purchased)
+		}
+		u := e.Usage
+		if u == nil || u.RequestCount != 42 || len(u.Groups) != 2 || len(u.Buckets) != 2 {
+			t.Fatalf("key %s usage = %+v", key, u)
+		}
+		if u.Groups[0].Model != "m1" || u.Groups[0].RequestCount != 40 {
+			t.Fatalf("key %s usage groups = %+v", key, u.Groups)
+		}
+		if u.From != "2026-10-14T00:00:00Z" || u.Until != "2026-10-21T00:00:00Z" {
+			t.Fatalf("key %s usage range = %+v", key, u)
+		}
+	}
+	// Account-scoped: both keys got the same doc — nothing was summed
+	// (RequestCount is 42 for each entry, not 84).
+	for _, key := range inst.Keys {
+		if quota[key].Usage.RequestCount != 42 {
+			t.Fatalf("key %s aggregated usage: %+v", key, quota[key].Usage)
+		}
+	}
+	// Usage fetched once per key (same per-key call discipline as balance).
+	if got := up.seen("/api/usage"); len(got) != 2 {
+		t.Fatalf("usage calls = %v", got)
+	}
+	// The marshalled entry is the management view payload — it must
+	// carry normalized+usage keys for the UI to consume.
+	raw, err := json.Marshal(quota[inst.Keys[0]])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"normalized"`, `"session"`, `"used_percent"`, `"usage"`, `"groups"`, `"buckets"`} {
+		if !strings.Contains(string(raw), k) {
+			t.Fatalf("entry JSON missing %s: %s", k, raw)
+		}
+	}
+}
+
+// TestInstanceQuotaUsageErrorKeepsBalance: a failing /api/usage reports
+// UsageError only — the balance read (raw + normalized) stays intact
+// and the entry's Error is untouched.
+func TestInstanceQuotaUsageErrorKeepsBalance(t *testing.T) {
+	up := &balanceUpstream{usageStatus: 500}
+	d := NewDynamic(up, nil, nil)
+	defer d.Stop()
+	inst := &config.Instance{
+		ID: "nat", Adapter: config.AdapterOllamaCloud,
+		BaseURL: "http://quota-uerr.test", Keys: []string{"on-key-7"},
+	}
+	e := d.InstanceQuota(context.Background(), inst)["on-key-7"]
+	if e.UsageError == "" {
+		t.Fatalf("500 usage produced no usage_error: %+v", e)
+	}
+	if e.Usage != nil {
+		t.Fatalf("usage present despite 500: %+v", e.Usage)
+	}
+	if e.Error != "" {
+		t.Fatalf("usage failure leaked into balance error: %q", e.Error)
+	}
+	if e.Normalized == nil || e.Normalized.Session == nil {
+		t.Fatalf("normalized lost alongside usage error: %+v", e)
+	}
+	if len(e.Balance) == 0 {
+		t.Fatal("raw balance lost alongside usage error")
+	}
+}
+
+// TestParseUsageStats: the tolerant decoder maps totals+groups+buckets,
+// keeps absent token/cost fields absent (legacy plans), tolerates them
+// when present, and reduces buckets to from+request_count. Garbage → nil.
+func TestParseUsageStats(t *testing.T) {
+	// Legacy plan: no usage_usd/tokens anywhere.
+	legacy := parseUsageStats(json.RawMessage(`{
+		"from":"a","until":"b",
+		"totals":{"request_count":115,"groups":[{"model":"m1","request_count":94},{"model":"m5","request_count":18}]},
+		"buckets":[{"from":"d1","until":"d2","request_count":30,"partial":true}]
+	}`))
+	if legacy == nil || legacy.RequestCount != 115 || legacy.From != "a" || legacy.Until != "b" {
+		t.Fatalf("legacy = %+v", legacy)
+	}
+	if legacy.UsageUSD != nil || legacy.InputTokens != nil || legacy.OutputTokens != nil {
+		t.Fatalf("legacy fabricated cost/token fields: %+v", legacy)
+	}
+	if len(legacy.Groups) != 2 || legacy.Groups[0].Model != "m1" || legacy.Groups[0].UsageUSD != nil {
+		t.Fatalf("legacy groups = %+v", legacy.Groups)
+	}
+	if len(legacy.Buckets) != 1 || legacy.Buckets[0].From != "d1" || legacy.Buckets[0].RequestCount != 30 {
+		t.Fatalf("legacy buckets = %+v", legacy.Buckets)
+	}
+
+	// Paid plan: token/cost fields surface when present.
+	paid := parseUsageStats(json.RawMessage(`{
+		"totals":{"request_count":7,"usage_usd":1.5,"input_tokens":1200,"cached_input_tokens":99,"output_tokens":300,
+		          "groups":[{"model":"m1","request_count":7,"usage_usd":1.5}]},
+		"buckets":[]
+	}`))
+	if paid == nil || paid.UsageUSD == nil || *paid.UsageUSD != 1.5 ||
+		paid.InputTokens == nil || *paid.InputTokens != 1200 ||
+		paid.OutputTokens == nil || *paid.OutputTokens != 300 {
+		t.Fatalf("paid = %+v", paid)
+	}
+	if paid.Groups[0].UsageUSD == nil || *paid.Groups[0].UsageUSD != 1.5 {
+		t.Fatalf("group usage_usd = %+v", paid.Groups[0])
+	}
+
+	// Unknown extras (remainder, granularity, scope) are tolerated; a
+	// group without a model name is skipped; garbage yields nil.
+	full := parseUsageStats(json.RawMessage(`{"granularity":"day","scope":"self","totals":{"request_count":1,"groups":[{"request_count":5}],"remainder":{"request_count":3}},"extra":"x"}`))
+	if full == nil || full.RequestCount != 1 || len(full.Groups) != 0 {
+		t.Fatalf("tolerant parse = %+v", full)
+	}
+	if parseUsageStats(json.RawMessage(`{broken`)) != nil {
+		t.Fatal("garbage parsed")
 	}
 }
 

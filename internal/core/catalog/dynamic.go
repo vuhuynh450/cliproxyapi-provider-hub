@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -234,10 +235,12 @@ func (d *Dynamic) Status(instID string) Status {
 }
 
 // InstanceQuota returns per-key balance snapshots for instances whose
-// adapter implements providers.Balancer (e.g. ollamacloud /api/balance).
-// Unknown adapters and missing transports yield a nil map (the caller
-// simply omits the quota field). Individual key failures are reported
-// per entry; the call never fails wholesale.
+// adapter implements providers.Balancer (e.g. ollamacloud /api/balance),
+// enriched with the adapter's normalized view (BalanceNormalizer) and
+// account usage (UsageReporter) when available. Unknown adapters and
+// missing transports yield a nil map (the caller simply omits the quota
+// field). Individual key failures are reported per entry; the call
+// never fails wholesale.
 func (d *Dynamic) InstanceQuota(ctx context.Context, inst *config.Instance) map[string]QuotaEntry {
 	if d == nil || d.Upstream == nil || inst == nil {
 		return nil
@@ -246,12 +249,30 @@ func (d *Dynamic) InstanceQuota(ctx context.Context, inst *config.Instance) map[
 	if !ok || adapter == nil {
 		return nil
 	}
+	normalizer, _ := providers.Lookup(inst.Adapter).(providers.BalanceNormalizer)
+	reporter, _ := providers.Lookup(inst.Adapter).(providers.UsageReporter)
 	out := make(map[string]QuotaEntry, len(inst.Keys))
 	for _, key := range inst.Keys {
 		raw, err := adapter.Balance(ctx, d.Upstream, inst, key)
 		entry := QuotaEntry{Balance: raw}
 		if err != nil {
 			entry.Error = err.Error()
+		}
+		if normalizer != nil && len(raw) > 0 {
+			// Normalization is best-effort: a document the adapter cannot
+			// shape simply leaves Normalized empty — the raw Balance still
+			// carries the diagnostic payload.
+			entry.Normalized = normalizer.NormalizeBalance(raw)
+		}
+		if reporter != nil {
+			// Usage is account-scoped and supplementary: a fetch failure
+			// lands on UsageError only — it must not mark the entry's
+			// balance read as failed.
+			if uraw, uerr := reporter.Usage(ctx, d.Upstream, inst, key); uerr != nil {
+				entry.UsageError = uerr.Error()
+			} else if stats := parseUsageStats(uraw); stats != nil {
+				entry.Usage = stats
+			}
 		}
 		out[key] = entry
 	}
@@ -272,10 +293,96 @@ func (d *Dynamic) InvalidateInstanceQuota(inst *config.Instance) {
 }
 
 // QuotaEntry is one credential's balance snapshot for /status. Balance
-// carries the adapter's raw document (e.g. the /api/balance JSON).
+// carries the adapter's raw document (e.g. the /api/balance JSON) for
+// diagnostics; Normalized is the UI-facing view derived from it.
+// Usage/UsageError report the adapter's account-usage surface — a usage
+// failure never flips Error (the balance read itself succeeded).
 type QuotaEntry struct {
-	Balance json.RawMessage `json:"balance,omitempty"`
-	Error   string          `json:"error,omitempty"`
+	Balance    json.RawMessage              `json:"balance,omitempty"`
+	Error      string                       `json:"error,omitempty"`
+	Normalized *providers.NormalizedBalance `json:"normalized,omitempty"`
+	Usage      *providers.UsageStats        `json:"usage,omitempty"`
+	UsageError string                       `json:"usage_error,omitempty"`
+}
+
+// usageDoc mirrors the account-usage document adapters currently expose
+// (Ollama Cloud GET /api/usage): totals + optional per-model groups +
+// time buckets. Token/cost fields are pointers — legacy plans omit them
+// entirely and absent must stay distinguishable from 0.
+type usageDoc struct {
+	From   string `json:"from"`
+	Until  string `json:"until"`
+	Totals struct {
+		RequestCount int             `json:"request_count"`
+		UsageUSD     *float64        `json:"usage_usd"`
+		InputTokens  *json.Number    `json:"input_tokens"`
+		OutputTokens *json.Number    `json:"output_tokens"`
+		Groups       []usageGroupDoc `json:"groups"`
+	}
+	Buckets []struct {
+		From         string `json:"from"`
+		RequestCount int    `json:"request_count"`
+		Partial      bool   `json:"partial"`
+	} `json:"buckets"`
+}
+
+type usageGroupDoc struct {
+	Model        string   `json:"model"`
+	RequestCount int      `json:"request_count"`
+	UsageUSD     *float64 `json:"usage_usd"`
+}
+
+// parseUsageStats decodes a raw account-usage document into the
+// normalized UsageStats view: totals plus the model groups (verbatim,
+// never aggregated — the document is already account-scoped) and the
+// time buckets reduced to their start + request count. Unparseable
+// input returns nil (the caller skips the field).
+func parseUsageStats(raw json.RawMessage) *providers.UsageStats {
+	var doc usageDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	out := &providers.UsageStats{
+		RequestCount: doc.Totals.RequestCount,
+		UsageUSD:     doc.Totals.UsageUSD,
+		InputTokens:  numberToInt64(doc.Totals.InputTokens),
+		OutputTokens: numberToInt64(doc.Totals.OutputTokens),
+		From:         doc.From,
+		Until:        doc.Until,
+	}
+	for _, g := range doc.Totals.Groups {
+		if strings.TrimSpace(g.Model) == "" {
+			continue
+		}
+		out.Groups = append(out.Groups, providers.UsageModelStat{
+			Model:        g.Model,
+			RequestCount: g.RequestCount,
+			UsageUSD:     g.UsageUSD,
+		})
+	}
+	for _, b := range doc.Buckets {
+		out.Buckets = append(out.Buckets, providers.UsageBucket{
+			From:         b.From,
+			RequestCount: b.RequestCount,
+		})
+	}
+	return out
+}
+
+// numberToInt64 tolerantly converts a JSON numeric token count to int64;
+// non-integral or absent values yield nil (absent stays absent).
+func numberToInt64(n *json.Number) *int64 {
+	if n == nil {
+		return nil
+	}
+	if v, err := n.Int64(); err == nil {
+		return &v
+	}
+	if f, err := n.Float64(); err == nil {
+		v := int64(f)
+		return &v
+	}
+	return nil
 }
 
 // Sync implements Source: starts loops for new instances, restarts loops
