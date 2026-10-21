@@ -3,8 +3,23 @@
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
 **v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5**,
-**v0.1.5 → v0.1.6** (và rollback ngược lại — đã verify `staging.sh` S3/S4
-và hot-swap live trên production).
+**v0.1.5 → v0.1.6**, **v0.1.6 → v0.1.7** (và rollback ngược lại — đã
+verify `staging.sh` S3/S4 và hot-swap live trên production).
+
+## v0.1.6 → v0.1.7
+
+- **Không có breaking change**: instance view thêm `served_at`;
+  `usage` thêm `weekly{}` + per-bucket `groups` — additive, client cũ
+  bỏ qua.
+- **Fix hiển thị**: countdown không còn làm tròn lên ("4d19h" thay
+  "~5d") và countdown dùng `served_at` thay vì đồng hồ client.
+- **Usage semantics**: mục "Models used this quota week" = dữ liệu suy ra
+  từ `resets_at−7d` (flag `assumed_start`, `approximate` khi boundary
+  không canh ngày) — không phải số liệu upstream trực tiếp; block
+  "Last 7 days activity" giữ dữ liệu lịch sử như cũ.
+- **Hot-swap giống 0.1.6**: copy `provider-hub-v0.1.7.so` → touch config
+  → verify `active_version=0.1.7` → rồi mới xoá `.so` cũ.
+- **Rollback**: `.so` v0.1.6 + trigger reload.
 
 ## v0.1.5 → v0.1.6
 

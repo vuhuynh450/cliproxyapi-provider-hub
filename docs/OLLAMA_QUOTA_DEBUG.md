@@ -126,3 +126,21 @@ Rate limit giống balance: 10/phút/user, `Retry-After`.
 - 429/`Retry-After` tôn trọng trong adapter error-cache.
 - Không hardcode bất kỳ giá trị nào; absent field → không render, không
   suy diễn 0; `balance_usd: 0` hiển thị `$0.00` đúng nghĩa.
+
+## Addendum 2026-10-21 — weekly window & countdown (v0.1.7)
+
+- **Countdown bug**: `Math.round(m/1440)` làm 4d20h → "~5 ngày"; fixed bằng
+  floor + compound units + `served_at` (server clock) thay client clock.
+- **Weekly window semantics**: upstream chỉ document `resets_at` = "next
+  reset". Anchor Monday 00:00 UTC suy ra từ: docs example
+  `"resets_at":"2026-10-05T00:00:00Z"` (Monday), live value
+  `2026-10-26T00:00:00Z` (Monday), payload công khai `2026-06-01`
+  (Monday), HA community "Monday 00:00 UTC". Confidence medium-high,
+  undocumented → window đánh dấu `assumed_start`/`approximate`.
+- **`beam` = model thật** (Reflection Beam, ollama.com/blog/reflection-beam)
+  — không phải nhãn tool usage. Live: 18 reqs in-window + :1017 3 = 21.
+  Dashboard Ollama hiển thị "3" cho :1017 = phần in-window đúng của model
+  đó; không ép khớp tổng khi không chứng minh được beam bị loại khỏi
+  quota-week của dashboard.
+- Session window length **undocumented** (5h theo nhiều nguồn bên thứ ba,
+  1 counter-report 6h — không derive gì từ nó).

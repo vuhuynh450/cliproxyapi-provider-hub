@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-10-21
+
+Reset-countdown precision + honest "models used this quota week" section.
+**No breaking changes** — additive fields only.
+
+### Fixed
+
+- **Reset countdown rounding**: `resets_at` deltas were `Math.round`-ed —
+  "4 ngày 19 giờ" rendered as "~5 ngày" while Ollama's dashboard said ~4
+  days. Countdown is now floored, computed against server `served_at`
+  (client clock skew no longer distorts it), and renders compound units:
+  "4 ngày 19 giờ" / "2 giờ 59 phút" / "45 phút".
+
+### Added
+
+- **`served_at`** on every instance view (RFC3339 UTC) — reference clock
+  for countdowns.
+- **`usage.weekly`** (derived): per-bucket `groups` are now parsed, and
+  when `normalized.weekly.resets_at` is present the backend sums
+  in-window buckets (`resets_at − 7d` start — inferred, flagged
+  `assumed_start`; `approximate` when the boundary isn't day-aligned).
+  UI shows it first as "Models used this quota week" with the derived-
+  window caveat, then the trailing-7d block relabeled "Last 7 days
+  activity" — historical totals are never presented as the quota week.
+  Verified live: window Oct 19–26 → 21 requests (beam 18 +
+  deepseek-v4.1-flash:1017 3) vs trailing-7d 115 — the dashboard's "3"
+  counts the in-window portion only for that model; `beam` is a real
+  model (Reflection Beam) so its 18 in-window requests are kept, not
+  forced to match.
+
 ## [0.1.6] - 2026-10-21
 
 Ollama Cloud quota & usage dashboard — fixes the "Không có dữ liệu hạn
