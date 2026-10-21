@@ -641,6 +641,9 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 		"keys":             keys,
 		"models":           s.publishedIDs(inst),
 		"refresh_interval": inst.RefreshInterval.String(),
+		// Server clock at render time — the UI computes reset countdowns
+		// against this instead of the client's clock.
+		"served_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	if inst.AllowPrivateUpstream {
 		entry["allow_private_upstream"] = true

@@ -271,6 +271,14 @@ func (d *Dynamic) InstanceQuota(ctx context.Context, inst *config.Instance) map[
 			if uraw, uerr := reporter.Usage(ctx, d.Upstream, inst, key); uerr != nil {
 				entry.UsageError = uerr.Error()
 			} else if stats := parseUsageStats(uraw); stats != nil {
+				// The quota week is derived, not upstream: anchor it on
+				// the balance document's weekly reset instant (absent →
+				// no weekly surface at all).
+				var resetsAt string
+				if entry.Normalized != nil && entry.Normalized.Weekly != nil {
+					resetsAt = entry.Normalized.Weekly.ResetsAt
+				}
+				stats.Weekly = deriveWeeklyWindow(stats, resetsAt)
 				entry.Usage = stats
 			}
 		}
@@ -320,9 +328,10 @@ type usageDoc struct {
 		Groups       []usageGroupDoc `json:"groups"`
 	}
 	Buckets []struct {
-		From         string `json:"from"`
-		RequestCount int    `json:"request_count"`
-		Partial      bool   `json:"partial"`
+		From         string          `json:"from"`
+		RequestCount int             `json:"request_count"`
+		Partial      bool            `json:"partial"`
+		Groups       []usageGroupDoc `json:"groups"`
 	} `json:"buckets"`
 }
 
@@ -361,12 +370,81 @@ func parseUsageStats(raw json.RawMessage) *providers.UsageStats {
 		})
 	}
 	for _, b := range doc.Buckets {
-		out.Buckets = append(out.Buckets, providers.UsageBucket{
+		bucket := providers.UsageBucket{
 			From:         b.From,
 			RequestCount: b.RequestCount,
-		})
+		}
+		for _, g := range b.Groups {
+			if strings.TrimSpace(g.Model) == "" {
+				continue
+			}
+			bucket.Groups = append(bucket.Groups, providers.UsageModelStat{
+				Model:        g.Model,
+				RequestCount: g.RequestCount,
+				UsageUSD:     g.UsageUSD,
+			})
+		}
+		out.Buckets = append(out.Buckets, bucket)
 	}
 	return out
+}
+
+// deriveWeeklyWindow computes the current quota-week usage window for a
+// parsed usage report: the 7 days ending at the account's weekly quota
+// reset instant (weekly.resets_at from the balance document — the only
+// window boundary upstream publishes, and an undocumented-but-observed
+// Monday 00:00 UTC). Buckets whose day starts inside [resetsAt−7d,
+// resetsAt) contribute their request_count and per-model groups.
+// A missing/invalid resetsAt returns nil — the window is never guessed
+// (no Monday-by-convention fallback).
+func deriveWeeklyWindow(stats *providers.UsageStats, resetsAt string) *providers.UsageWindow {
+	if stats == nil {
+		return nil
+	}
+	end, err := time.Parse(time.RFC3339, strings.TrimSpace(resetsAt))
+	if err != nil {
+		return nil
+	}
+	end = end.UTC()
+	start := end.Add(-7 * 24 * time.Hour)
+	window := &providers.UsageWindow{
+		From:         start.Format(time.RFC3339),
+		Until:        end.Format(time.RFC3339),
+		AssumedStart: true,
+	}
+	if end.Hour() != 0 || end.Minute() != 0 || end.Second() != 0 || end.Nanosecond() != 0 {
+		// The reset is not bucket-aligned: the day bucket containing the
+		// window start straddles the boundary and is excluded, so the sum
+		// undercounts — the UI must mark the figure approximate.
+		window.Approximate = true
+	}
+	perModel := map[string]int{}
+	for _, b := range stats.Buckets {
+		from, err := time.Parse(time.RFC3339, b.From)
+		if err != nil || from.Before(start) || !from.Before(end) {
+			continue
+		}
+		window.RequestCount += b.RequestCount
+		for _, g := range b.Groups {
+			if strings.TrimSpace(g.Model) == "" {
+				continue
+			}
+			perModel[g.Model] += g.RequestCount
+		}
+	}
+	for m, n := range perModel {
+		window.Groups = append(window.Groups, providers.UsageModelStat{
+			Model:        m,
+			RequestCount: n,
+		})
+	}
+	sort.Slice(window.Groups, func(i, j int) bool {
+		if window.Groups[i].RequestCount != window.Groups[j].RequestCount {
+			return window.Groups[i].RequestCount > window.Groups[j].RequestCount
+		}
+		return window.Groups[i].Model < window.Groups[j].Model
+	})
+	return window
 }
 
 // numberToInt64 tolerantly converts a JSON numeric token count to int64;

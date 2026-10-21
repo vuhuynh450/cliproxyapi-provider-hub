@@ -142,6 +142,29 @@ type UsageStats struct {
 	Until        string           `json:"until,omitempty"`
 	Groups       []UsageModelStat `json:"groups,omitempty"`
 	Buckets      []UsageBucket    `json:"buckets,omitempty"`
+	// Weekly is the current quota-week window derived from the balance
+	// document's weekly.resets_at plus this report's per-bucket groups.
+	// Unlike the report range (a trailing span), it answers "usage in the
+	// quota window that resets at Until". It is absent unless a parseable
+	// weekly reset timestamp accompanied the report — the hub never
+	// guesses window boundaries.
+	Weekly *UsageWindow `json:"weekly,omitempty"`
+}
+
+// UsageWindow is the derived current quota-week view: the 7-day window
+// ending at the upstream reset time, recomputed from the usage report's
+// per-bucket model groups. Because upstream exposes only the reset
+// instant (never the window start), AssumedStart is always true and
+// Approximate marks resets_at values that are not exactly 00:00:00 UTC
+// (the containing day bucket then straddles the window boundary and is
+// excluded — the sum undercounts by that bucket's out-of-window share).
+type UsageWindow struct {
+	From         string           `json:"from"`          // Until − 7d (RFC3339)
+	Until        string           `json:"until"`         // the weekly resets_at, verbatim
+	AssumedStart bool             `json:"assumed_start"` // always true — derived, not upstream
+	Approximate  bool             `json:"approximate,omitempty"`
+	RequestCount int              `json:"request_count"`
+	Groups       []UsageModelStat `json:"groups,omitempty"`
 }
 
 // UsageModelStat is one model's share of the account usage.
@@ -151,10 +174,14 @@ type UsageModelStat struct {
 	UsageUSD     *float64 `json:"usage_usd,omitempty"`
 }
 
-// UsageBucket is one time slice of the usage report.
+// UsageBucket is one time slice of the usage report. Groups carries the
+// upstream per-bucket model breakdown verbatim (present when the report
+// was requested with group_by=model); sum(Groups) can be smaller than
+// RequestCount — the remainder went to models the report does not name.
 type UsageBucket struct {
-	From         string `json:"from"`
-	RequestCount int    `json:"request_count"`
+	From         string           `json:"from"`
+	RequestCount int              `json:"request_count"`
+	Groups       []UsageModelStat `json:"groups,omitempty"`
 }
 
 // BalanceNormalizer is an optional adapter hook translating the raw

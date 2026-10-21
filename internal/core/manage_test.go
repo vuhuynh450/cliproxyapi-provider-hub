@@ -479,6 +479,28 @@ func TestMgmtQuotaForceRefreshDynamic(t *testing.T) {
 	}
 }
 
+// TestMgmtServedAt: every instance view entry carries a served_at
+// timestamp (RFC3339 UTC) so the UI can compute quota-reset countdowns
+// against the server clock instead of the client's.
+func TestMgmtServedAt(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	views, _ := s.ListInstances()["instances"].([]map[string]any)
+	if len(views) == 0 {
+		t.Fatal("no instance views")
+	}
+	for _, v := range views {
+		raw, _ := v["served_at"].(string)
+		ts, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			t.Fatalf("instance %v served_at %q: %v", v["id"], raw, err)
+		}
+		if d := time.Since(ts); d < 0 || d > time.Minute {
+			t.Fatalf("instance %v served_at skew: %v", v["id"], d)
+		}
+	}
+}
+
 // TestMgmtKeyMasking: instance views must never carry raw keys.
 func TestMgmtKeyMasking(t *testing.T) {
 	host := newFakeHost(t)

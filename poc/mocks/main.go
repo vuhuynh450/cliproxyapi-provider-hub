@@ -328,12 +328,18 @@ func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if g := q.Get("group_by"); g != "" && g != "model" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter value: group_by=" + g})
+		return
+	}
+	groupByModel := q.Get("group_by") == "model"
 	rangeP := q.Get("range")
 	if rangeP == "" {
 		rangeP = "7d"
 	}
 	var from, until, granularity string
 	var buckets []map[string]any
+	var bucketGroups [][]map[string]any
 	switch rangeP {
 	case "24h":
 		from, until, granularity = "2026-10-20T00:00:00Z", "2026-10-21T00:00:00Z", "hour"
@@ -341,26 +347,59 @@ func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			{"from": "2026-10-20T00:00:00Z", "until": "2026-10-20T06:00:00Z", "request_count": 40},
 			{"from": "2026-10-20T06:00:00Z", "until": "2026-10-20T12:00:00Z", "request_count": 75, "partial": true},
 		}
+		bucketGroups = [][]map[string]any{
+			{{"model": "m1", "request_count": 30}, {"model": "m5", "request_count": 10}},
+			{{"model": "m1", "request_count": 54}, {"model": "m5", "request_count": 21}},
+		}
 	case "7d", "30d":
 		from, until, granularity = "2026-10-14T00:00:00Z", "2026-10-21T00:00:00Z", "day"
+		// Daily buckets span the trailing week. The mock balance resets
+		// Mondays 00:00Z (weekly.resets_at 2026-10-27) so the derived
+		// quota-week window [2026-10-20, 2026-10-27) contains only the
+		// Oct 20 bucket — weekly-window derivation is exercised
+		// end-to-end (in-window 4 of 136 total).
 		buckets = []map[string]any{
 			{"from": "2026-10-14T00:00:00Z", "until": "2026-10-15T00:00:00Z", "request_count": 55},
 			{"from": "2026-10-15T00:00:00Z", "until": "2026-10-16T00:00:00Z", "request_count": 60},
+			{"from": "2026-10-16T00:00:00Z", "until": "2026-10-17T00:00:00Z", "request_count": 9},
+			{"from": "2026-10-19T00:00:00Z", "until": "2026-10-20T00:00:00Z", "request_count": 8},
+			{"from": "2026-10-20T00:00:00Z", "until": "2026-10-21T00:00:00Z", "request_count": 4},
+		}
+		bucketGroups = [][]map[string]any{
+			{{"model": "m1", "request_count": 50}, {"model": "m5", "request_count": 5}},
+			{{"model": "m1", "request_count": 52}, {"model": "m5", "request_count": 8}},
+			{{"model": "m1", "request_count": 9}},
+			{{"model": "m1", "request_count": 7}, {"model": "m5", "request_count": 1}},
+			{{"model": "m1", "request_count": 1}, {"model": "m5", "request_count": 3}},
 		}
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter value: range=" + rangeP})
 		return
 	}
-	if g := q.Get("group_by"); g != "" && g != "model" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported parameter value: group_by=" + g})
-		return
-	}
 	groups := []map[string]any{}
-	if q.Get("group_by") == "model" {
-		groups = []map[string]any{
-			{"model": "m1", "request_count": 84},
-			{"model": "m5", "request_count": 31},
+	if groupByModel {
+		perModel := map[string]int{}
+		var order []string
+		for i, gs := range bucketGroups {
+			if len(gs) == 0 {
+				continue
+			}
+			buckets[i]["groups"] = gs
+			for _, g := range gs {
+				m, _ := g["model"].(string)
+				if _, seen := perModel[m]; !seen {
+					order = append(order, m)
+				}
+				perModel[m] += g["request_count"].(int)
+			}
 		}
+		for _, m := range order {
+			groups = append(groups, map[string]any{"model": m, "request_count": perModel[m]})
+		}
+	}
+	total := 0
+	for _, b := range buckets {
+		total += b["request_count"].(int)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"range":       rangeP,
@@ -369,7 +408,7 @@ func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		"from":        from,
 		"until":       until,
 		"totals": map[string]any{
-			"request_count": 115,
+			"request_count": total,
 			"groups":        groups,
 		},
 		"buckets": buckets,

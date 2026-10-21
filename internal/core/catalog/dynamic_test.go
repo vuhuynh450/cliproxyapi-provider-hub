@@ -100,12 +100,16 @@ func (b *balanceUpstream) Do(_ context.Context, req upstream.Request) (upstream.
 			return upstream.Response{StatusCode: usageStatus, Body: []byte(`{"error":"x"}`)}, nil
 		}
 		// Account-scoped: identical for every key — callers must not sum.
+		// Per-bucket groups exercise the weekly-window derivation: the
+		// balance doc below resets 2026-10-27T00:00Z → window
+		// [2026-10-20, 2026-10-27) holds only the Oct-20 bucket (21).
 		return upstream.Response{StatusCode: 200, Body: []byte(`{
 			"range":"7d","scope":"self","granularity":"day",
 			"from":"2026-10-14T00:00:00Z","until":"2026-10-21T00:00:00Z",
 			"totals":{"request_count":42,"groups":[{"model":"m1","request_count":40},{"model":"m5","request_count":2}]},
-			"buckets":[{"from":"2026-10-14T00:00:00Z","until":"2026-10-15T00:00:00Z","request_count":30},
-			           {"from":"2026-10-15T00:00:00Z","until":"2026-10-16T00:00:00Z","request_count":12,"partial":true}]
+			"buckets":[{"from":"2026-10-14T00:00:00Z","until":"2026-10-15T00:00:00Z","request_count":18,"groups":[{"model":"m1","request_count":17},{"model":"m5","request_count":1}]},
+			           {"from":"2026-10-15T00:00:00Z","until":"2026-10-16T00:00:00Z","request_count":3,"partial":true,"groups":[{"model":"m1","request_count":3}]},
+			           {"from":"2026-10-20T00:00:00Z","until":"2026-10-21T00:00:00Z","request_count":21,"groups":[{"model":"m1","request_count":20},{"model":"m5","request_count":1}]}]
 		}`)}, nil
 	}
 	if status != 0 {
@@ -231,7 +235,7 @@ func TestInstanceQuotaNormalizedAndUsage(t *testing.T) {
 			t.Fatalf("key %s purchased = %+v (0 must render, not vanish)", key, n.Purchased)
 		}
 		u := e.Usage
-		if u == nil || u.RequestCount != 42 || len(u.Groups) != 2 || len(u.Buckets) != 2 {
+		if u == nil || u.RequestCount != 42 || len(u.Groups) != 2 || len(u.Buckets) != 3 {
 			t.Fatalf("key %s usage = %+v", key, u)
 		}
 		if u.Groups[0].Model != "m1" || u.Groups[0].RequestCount != 40 {
@@ -239,6 +243,20 @@ func TestInstanceQuotaNormalizedAndUsage(t *testing.T) {
 		}
 		if u.From != "2026-10-14T00:00:00Z" || u.Until != "2026-10-21T00:00:00Z" {
 			t.Fatalf("key %s usage range = %+v", key, u)
+		}
+		// Weekly window anchored on normalized.weekly.resets_at
+		// (2026-10-27T00:00Z → start 2026-10-20T00:00Z): only the Oct-20
+		// bucket contributes — count 21, groups m1:20 + m5:1.
+		if u.Weekly == nil || !u.Weekly.AssumedStart || u.Weekly.Approximate {
+			t.Fatalf("key %s weekly = %+v", key, u.Weekly)
+		}
+		if u.Weekly.From != "2026-10-20T00:00:00Z" || u.Weekly.Until != "2026-10-27T00:00:00Z" {
+			t.Fatalf("key %s weekly bounds = %+v", key, u.Weekly)
+		}
+		if u.Weekly.RequestCount != 21 || len(u.Weekly.Groups) != 2 ||
+			u.Weekly.Groups[0].Model != "m1" || u.Weekly.Groups[0].RequestCount != 20 ||
+			u.Weekly.Groups[1].Model != "m5" || u.Weekly.Groups[1].RequestCount != 1 {
+			t.Fatalf("key %s weekly = %+v", key, u.Weekly)
 		}
 	}
 	// Account-scoped: both keys got the same doc — nothing was summed
@@ -258,7 +276,7 @@ func TestInstanceQuotaNormalizedAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"normalized"`, `"session"`, `"used_percent"`, `"usage"`, `"groups"`, `"buckets"`} {
+	for _, k := range []string{`"normalized"`, `"session"`, `"used_percent"`, `"usage"`, `"groups"`, `"buckets"`, `"weekly"`, `"assumed_start"`} {
 		if !strings.Contains(string(raw), k) {
 			t.Fatalf("entry JSON missing %s: %s", k, raw)
 		}
@@ -340,6 +358,99 @@ func TestParseUsageStats(t *testing.T) {
 	}
 	if parseUsageStats(json.RawMessage(`{broken`)) != nil {
 		t.Fatal("garbage parsed")
+	}
+
+	// Per-bucket groups parse verbatim; a nameless group is skipped.
+	withGroups := parseUsageStats(json.RawMessage(`{
+		"totals":{"request_count":9},
+		"buckets":[{"from":"2026-10-20T00:00:00Z","request_count":9,"groups":[{"model":"m1","request_count":7,"usage_usd":0.5},{"request_count":2}]}]
+	}`))
+	if withGroups == nil || len(withGroups.Buckets) != 1 || len(withGroups.Buckets[0].Groups) != 1 {
+		t.Fatalf("bucket groups = %+v", withGroups)
+	}
+	g := withGroups.Buckets[0].Groups[0]
+	if g.Model != "m1" || g.RequestCount != 7 || g.UsageUSD == nil || *g.UsageUSD != 0.5 {
+		t.Fatalf("bucket group = %+v", g)
+	}
+}
+
+// TestDeriveWeeklyWindow: the derived quota-week window is [resets_at−7d,
+// resets_at). Only buckets whose start falls inside contribute — totals
+// sum the whole bucket (including unnamed remainder models), groups merge
+// per model across buckets. Boundary mid-range drops the earlier half; a
+// non-midnight reset marks the window approximate; missing/invalid resets
+// produce no window at all (never a Monday guess).
+func TestDeriveWeeklyWindow(t *testing.T) {
+	stats := func() *providers.UsageStats {
+		return &providers.UsageStats{Buckets: []providers.UsageBucket{
+			// Sunday — outside any window ending Monday.
+			{From: "2026-10-18T00:00:00Z", RequestCount: 10,
+				Groups: []providers.UsageModelStat{{Model: "m1", RequestCount: 10}}},
+			// Monday — exactly the window start when reset is 10-26.
+			{From: "2026-10-19T00:00:00Z", RequestCount: 5,
+				Groups: []providers.UsageModelStat{{Model: "m1", RequestCount: 4}, {Model: "m5", RequestCount: 1}}},
+			// Tuesday — in-window for the Monday reset only; group-less
+			// requests (remainder models) still count toward the total.
+			{From: "2026-10-20T00:00:00Z", RequestCount: 8,
+				Groups: []providers.UsageModelStat{{Model: "m5", RequestCount: 6}}},
+			// Wednesday — the exact start of the mid-range window
+			// (inclusive boundary).
+			{From: "2026-10-21T00:00:00Z", RequestCount: 4,
+				Groups: []providers.UsageModelStat{{Model: "m2", RequestCount: 4}}},
+			// Unparseable bucket start — skipped, never fatal.
+			{From: "not-a-time", RequestCount: 100,
+				Groups: []providers.UsageModelStat{{Model: "m1", RequestCount: 100}}},
+		}}
+	}
+
+	// Reset exactly Monday 00:00 UTC: window [10-19, 10-26).
+	w := deriveWeeklyWindow(stats(), "2026-10-26T00:00:00Z")
+	if w == nil || !w.AssumedStart || w.Approximate {
+		t.Fatalf("weekly = %+v", w)
+	}
+	if w.From != "2026-10-19T00:00:00Z" || w.Until != "2026-10-26T00:00:00Z" {
+		t.Fatalf("weekly bounds = %+v", w)
+	}
+	if w.RequestCount != 17 { // 5 + 8 + 4 (bucket remainders included)
+		t.Fatalf("weekly request_count = %d", w.RequestCount)
+	}
+	if len(w.Groups) != 3 || w.Groups[0].Model != "m5" || w.Groups[0].RequestCount != 7 ||
+		w.Groups[1].Model != "m1" || w.Groups[1].RequestCount != 4 ||
+		w.Groups[2].Model != "m2" || w.Groups[2].RequestCount != 4 {
+		t.Fatalf("weekly groups = %+v", w.Groups)
+	}
+
+	// Reset mid-range (Wednesday 10-28): the window start lands 10-21 —
+	// all earlier buckets drop out, the 10-21 boundary bucket is in.
+	w = deriveWeeklyWindow(stats(), "2026-10-28T00:00:00Z")
+	if w == nil || w.From != "2026-10-21T00:00:00Z" || w.RequestCount != 4 ||
+		len(w.Groups) != 1 || w.Groups[0].Model != "m2" {
+		t.Fatalf("mid-range weekly = %+v", w)
+	}
+
+	// Reset at 13:37 UTC: window not bucket-aligned → approximate; the
+	// straddling 10-22 bucket's start is outside and contributes nothing.
+	w = deriveWeeklyWindow(stats(), "2026-10-29T13:37:00Z")
+	if w == nil || !w.Approximate || w.RequestCount != 0 || len(w.Groups) != 0 {
+		t.Fatalf("approximate weekly = %+v", w)
+	}
+	if w.From != "2026-10-22T13:37:00Z" || w.Until != "2026-10-29T13:37:00Z" {
+		t.Fatalf("approximate bounds = %+v", w)
+	}
+
+	// Missing/invalid resets → no weekly surface at all.
+	for _, bad := range []string{"", "  ", "next-monday", "2026-10-26"} {
+		if got := deriveWeeklyWindow(stats(), bad); got != nil {
+			t.Fatalf("resets_at %q derived %+v", bad, got)
+		}
+	}
+	if got := deriveWeeklyWindow(nil, "2026-10-26T00:00:00Z"); got != nil {
+		t.Fatalf("nil stats derived %+v", got)
+	}
+	// A usage report without any buckets still yields an (empty) window.
+	w = deriveWeeklyWindow(&providers.UsageStats{}, "2026-10-26T00:00:00Z")
+	if w == nil || w.RequestCount != 0 || len(w.Groups) != 0 {
+		t.Fatalf("bucketless weekly = %+v", w)
 	}
 }
 
