@@ -36,6 +36,14 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Serialize POC runs: parallel runs share runtime/ and fixed ports and
+# corrupt each other (observed mid-flight during CC lanes).
+exec 9>"$POC_ROOT/.run_poc.lock"
+flock -w 600 9 || { echo "[poc] another run_poc.sh holds the lock (600s timeout)" >&2; exit 3; }
+
+# Clean slate: stale auth/plugins/plugins-shadow files from earlier runs
+# caused false failures (zombie auth files shadowed new instances).
+rm -rf "$RUNTIME"
 mkdir -p "$RUNTIME" "$MOCK_BIN_DIR"
 [ -f "$RUNTIME/.gitignore" ] || printf '*\n!.gitignore\n' > "$RUNTIME/.gitignore"
 
