@@ -727,6 +727,27 @@ func sendChunk(w http.ResponseWriter, flusher http.Flusher, model string, delta 
 	}
 }
 
+// sendChoiceChunk writes a chunk whose fields live at the choice level
+// (finish_reason, not delta) — the canonical OpenAI streaming shape.
+func sendChoiceChunk(w http.ResponseWriter, flusher http.Flusher, model string, choice map[string]any) {
+	chunk := map[string]any{
+		"id":      "chatcmpl-x",
+		"object":  "chat.completion.chunk",
+		"created": time.Now().Unix(),
+		"model":   model,
+	}
+	c := map[string]any{"index": 0}
+	for k, v := range choice {
+		c[k] = v
+	}
+	chunk["choices"] = []map[string]any{c}
+	b, _ := json.Marshal(chunk)
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
 func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest, keyLabel string) {
 	s.openStreams.Add(1)
 	defer s.openStreams.Add(-1)
@@ -1360,7 +1381,7 @@ func (s *server) providerChatCompletions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	sendChunk(w, flusher, model, deltaFor(0, content))
-	sendChunk(w, flusher, model, map[string]any{"finish_reason": finishReason})
+	sendChoiceChunk(w, flusher, model, map[string]any{"finish_reason": finishReason})
 	// Usage rides the trailing choices:[] chunk (OpenAI streaming shape).
 	b, _ := json.Marshal(map[string]any{
 		"id": "chatcmpl-cc", "object": "chat.completion.chunk",
