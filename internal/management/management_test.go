@@ -59,6 +59,18 @@ func (f *fakeBackend) InstanceModels(id string) (map[string]any, error) {
 	f.calls = append(f.calls, "models:"+id)
 	return f.view, f.err
 }
+func (f *fakeBackend) ConnectInstance(ctx context.Context, id string) (map[string]any, error) {
+	f.calls = append(f.calls, "connect:"+id)
+	return f.view, f.err
+}
+func (f *fakeBackend) DisconnectInstance(id string) (map[string]any, error) {
+	f.calls = append(f.calls, "disconnect:"+id)
+	return f.view, f.err
+}
+func (f *fakeBackend) ConnectInstanceStatus(id string) (map[string]any, error) {
+	f.calls = append(f.calls, "connect-status:"+id)
+	return f.view, f.err
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -74,18 +86,21 @@ func TestRoutesRegistration(t *testing.T) {
 		t.Fatalf("resources = %+v (Menu feeds the CPAMC sidebar)", reg.Resources)
 	}
 	want := map[string]string{
-		"GET " + StatusPath:           "",
-		"GET " + InstancesPath:        "",
-		"POST " + InstancesPath:       "",
-		"PUT " + InstancesPath:        "",
-		"DELETE " + InstancesPath:     "",
-		"POST " + InstanceDisablePath: "",
-		"POST " + InstanceEnablePath:  "",
-		"POST " + InstanceRefreshPath: "",
-		"POST " + InstanceQuotaPath:   "",
-		"GET " + InstanceModelsPath:   "",
-		"POST " + InstanceKeysPath:    "",
-		"DELETE " + InstanceKeysPath:  "",
+		"GET " + StatusPath:                "",
+		"GET " + InstancesPath:             "",
+		"POST " + InstancesPath:            "",
+		"PUT " + InstancesPath:             "",
+		"DELETE " + InstancesPath:          "",
+		"POST " + InstanceDisablePath:      "",
+		"POST " + InstanceEnablePath:       "",
+		"POST " + InstanceRefreshPath:      "",
+		"POST " + InstanceQuotaPath:        "",
+		"GET " + InstanceModelsPath:        "",
+		"POST " + InstanceKeysPath:         "",
+		"DELETE " + InstanceKeysPath:       "",
+		"POST " + InstanceConnectPath:      "",
+		"GET " + InstanceConnectStatusPath: "",
+		"POST " + InstanceDisconnectPath:   "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -534,6 +549,91 @@ func TestHandleBackendError(t *testing.T) {
 	e, _ := got["error"].(map[string]any)
 	if e["code"] != "config_owned" {
 		t.Fatalf("body = %s", resp.Body)
+	}
+}
+
+// TestConnectEndpoints covers the browser-connect trio added for the
+// commandcode adapter (CC-2): POST /instances/connect returns the
+// backend's {authorize_url, expires_at} doc, GET /instances/connect-status
+// polls the session state, POST /instances/disconnect removes the ad-hoc
+// credential. Id resolution (?id= or body "id") matches the other
+// instance-scoped routes; connect-status must be dispatched before the
+// /instances/connect suffix ("connect-status" ends with neither — but the
+// suffix list orders it before "/instances/connect" so the longer suffix
+// wins).
+func TestConnectEndpoints(t *testing.T) {
+	base := "/v0/management"
+
+	// POST connect with ?id= → backend called, doc returned verbatim.
+	b := newBackend()
+	b.view = map[string]any{"authorize_url": "https://commandcode.ai/studio/auth/cli?callback=http://127.0.0.1:5959/callback&state=abc", "expires_at": "2026-01-01T00:05:00Z"}
+	resp := Handle(context.Background(), http.MethodPost, base+InstanceConnectPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "connect:cc-1" {
+		t.Fatalf("connect: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil || doc["authorize_url"] == "" {
+		t.Fatalf("connect body: %s", resp.Body)
+	}
+
+	// connect via body id also resolves.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceConnectPath, nil, []byte(`{"id":"cc-2"}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "connect:cc-2" {
+		t.Fatalf("connect body-id: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// GET connect → 405; POST connect-status → 405; GET disconnect → 405.
+	b = newBackend()
+	for _, tc := range []struct {
+		m, p string
+	}{{http.MethodGet, InstanceConnectPath}, {http.MethodPost, InstanceConnectStatusPath}, {http.MethodGet, InstanceDisconnectPath}} {
+		if resp := Handle(context.Background(), tc.m, base+tc.p, url.Values{"id": {"x"}}, nil, b); resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s: status = %d", tc.m, tc.p, resp.StatusCode)
+		}
+	}
+	if len(b.calls) != 0 {
+		t.Fatalf("405 reached backend: %v", b.calls)
+	}
+
+	// GET connect-status?id= → {state:...} doc.
+	b = newBackend()
+	b.view = map[string]any{"state": "waiting"}
+	resp = Handle(context.Background(), http.MethodGet, base+InstanceConnectStatusPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "connect-status:cc-1" {
+		t.Fatalf("status: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if doc["state"] != "waiting" {
+		t.Fatalf("status body: %s", resp.Body)
+	}
+
+	// The longer suffix wins: /instances/connect-status must NOT be
+	// routed as a connect on instance "status".
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+"/instances/connect-status", url.Values{"id": {"z"}}, nil, b)
+	if len(b.calls) != 1 || b.calls[0] != "connect-status:z" {
+		t.Fatalf("suffix order: calls=%v", b.calls)
+	}
+
+	// POST disconnect → backend, missing id → missing_id.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceDisconnectPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "disconnect:cc-1" {
+		t.Fatalf("disconnect: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceDisconnectPath, nil, nil, b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("disconnect missing id: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// Backend errors surface unchanged (404 no_credential on disconnect).
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "no_credential", "no connect credential")
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceDisconnectPath, url.Values{"id": {"cc-9"}}, nil, b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("disconnect 404: status = %d", resp.StatusCode)
 	}
 }
 

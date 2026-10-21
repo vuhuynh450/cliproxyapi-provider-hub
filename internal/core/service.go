@@ -105,17 +105,24 @@ type Service struct {
 	// re-registration event that unregisters/re-registers auths on plugin
 	// swaps. A time seed keeps every stamp unique across reloads.
 	catalogRev atomic.Uint64
+
+	// connMu guards connections: instance id -> browser connect session
+	// (task CC-2 loopback callback listener). Finished sessions stay
+	// recorded so connect-status can report connected/expired/error.
+	connMu      sync.Mutex
+	connections map[string]*ccSession
 }
 
 // New constructs the service singleton.
 func New(host Host, version string, opts Options) *Service {
 	s := &Service{
-		host:     host,
-		version:  version,
-		catalog:  opts.Catalog,
-		started:  time.Now().UTC(),
-		skipMint: opts.SkipMint,
-		noPush:   opts.SkipCatalogPush,
+		host:        host,
+		version:     version,
+		catalog:     opts.Catalog,
+		started:     time.Now().UTC(),
+		skipMint:    opts.SkipMint,
+		noPush:      opts.SkipCatalogPush,
+		connections: map[string]*ccSession{},
 	}
 	if opts.Secrets != nil {
 		s.sec = opts.Secrets
@@ -224,6 +231,7 @@ func (s *Service) applyEffective(cfg config.Config, baseYAML []byte, issues []Is
 	// retracted so discovery results would publish nothing.
 	s.catalog.Sync(activeConfig(cfg))
 	s.syncDisabledFiles(cfg)
+	s.cancelConnectSessions(cfg)
 
 	s.logf("info", "provider-hub: configured %d instance(s): %s", len(cfg.Instances), instanceIDs(cfg))
 	if !s.skipMint {

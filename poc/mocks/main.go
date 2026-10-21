@@ -102,6 +102,15 @@ type server struct {
 	// /__debug/open_streams endpoint reports it so tests can verify a
 	// client disconnect actually closed the upstream connection.
 	openStreams atomic.Int64
+	// pausedThreads remembers /alpha/generate threadIds that already
+	// reported pause_turn (the cc-pause fixture pauses once per thread;
+	// the transport's identical re-POST continues it).
+	pausedThreads map[string]bool
+	// ccPlan is the planId the billing endpoints report (default
+	// "individual-pro-v1"). /__debug/cc_plan flips it; a "go"-family plan
+	// makes /provider/v1/* answer the documented 403 upgrade gate the
+	// transport falls back off (reference issue #56/#175).
+	ccPlan string
 }
 
 // listed returns the /v1/models-advertised names (sorted for
@@ -622,6 +631,38 @@ func (s *server) throttleStatus(key string) int {
 	return s.throttleAll
 }
 
+// handleDebugCCPlan reads/sets the planId the Command Code billing
+// endpoints report ({plan} or {"plan":id}); a "go"-family value turns on
+// the /provider/v1/* plan gate.
+func (s *server) handleDebugCCPlan(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		s.mu.Lock()
+		writeJSON(w, http.StatusOK, map[string]any{"plan": s.ccPlan})
+		s.mu.Unlock()
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Plan string `json:"plan"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	plan := strings.TrimSpace(req.Plan)
+	if plan == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "plan required"})
+		return
+	}
+	s.mu.Lock()
+	s.ccPlan = plan
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"plan": plan})
+}
+
 func (s *server) handleDebugReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -1017,6 +1058,543 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ---------------------------------------------------------------------------
+// Command Code surface (CC-2): legacy /alpha/generate + provider/v1/*
+// transports + the alpha billing/identity reads the commandcode adapter's
+// plan/quota path performs. Contract: opencode-cmd-provider stream.ts /
+// plan-summary.ts — events are `data:` frames; the legacy finish carries
+// finishReason + rawFinishReason + totalUsage; "abort" ends a stream
+// without a finish; plan-gate 403s arrive per-envelope.
+// ---------------------------------------------------------------------------
+
+// ccModelTrigger covers the model-name fixtures unique to the Command Code
+// endpoints. The mock serves ANY model name on these endpoints (a real
+// provider exposes its whole catalog, not a discovery list); cc-unknown is
+// the not-found sentinel.
+const ccModelUnknown = "cc-unknown"
+
+// ccReqKey resolves the Bearer credential and enforces the checks a real
+// gateway applies first — auth, then the debug throttle. On failure it
+// writes the response and returns the status to record; 0 means proceed.
+func (s *server) ccReqKey(w http.ResponseWriter, r *http.Request) (key, label string, status int) {
+	key = strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+	if _, ok := s.keys[key]; !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{
+			"type": "authentication_error", "message": "invalid api key"}})
+		return "", "", http.StatusUnauthorized
+	}
+	if st := s.throttleStatus(key); st != 0 {
+		if st == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
+		writeJSON(w, st, map[string]any{"error": map[string]any{
+			"type": "server_error", "message": fmt.Sprintf("mock forced status %d", st)}})
+		return "", "", st
+	}
+	return key, s.keys[key], 0
+}
+
+func readReqBody(r *http.Request) []byte {
+	raw := make([]byte, 0, 16<<10)
+	buf := make([]byte, 16<<10)
+	for {
+		n, err := r.Body.Read(buf)
+		raw = append(raw, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	return raw
+}
+
+// ccEvent writes one legacy/provider SSE data frame.
+func ccEvent(w http.ResponseWriter, flusher http.Flusher, v any) {
+	b, _ := json.Marshal(v)
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func sseHeaders(w http.ResponseWriter) http.Flusher {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	return flusher
+}
+
+// ccHasPausedAssistant reports whether a provider-API request already
+// carries the assistant turn a pause emitted — the PAUSED_PART marker the
+// continuation re-sends (reference resume.ts withResumedAssistantTurn).
+// Covers OpenAI string content and Anthropic content-block lists.
+func ccHasPausedAssistant(raw json.RawMessage) bool {
+	var msgs []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &msgs) != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Role == "assistant" && strings.Contains(string(m.Content), "PAUSED_PART") {
+			return true
+		}
+	}
+	return false
+}
+
+// alphaGenerate serves POST /alpha/generate — the legacy CLI transport.
+// Body: {params:{model,messages,...}, threadId} (model may also sit at the
+// top level in leaner clients). Events: text-start/-delta/-end, finish,
+// plus the finish-less {"type":"abort"} terminal.
+//
+// Model triggers: cc-pause (finish rawFinishReason=pause_turn once per
+// threadId; the identical re-POST continues), cc-abort, cc-500,
+// cc-version-gate (403 upgrade_required + minVersion), cc-unknown (404).
+func (s *server) alphaGenerate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	raw := readReqBody(r)
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, raw) }()
+
+	_, label, st := s.ccReqKey(w, r)
+	if st != 0 {
+		status = st
+		return
+	}
+	var body struct {
+		Model    string `json:"model"`
+		ThreadID string `json:"threadId"`
+		Params   struct {
+			Model string `json:"model"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	model := body.Params.Model
+	if model == "" {
+		model = body.Model
+	}
+	switch model {
+	case ccModelUnknown, "":
+		status = http.StatusNotFound
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"type": "not_found_error", "message": "model not found: " + model}})
+		return
+	case "cc-500":
+		status = http.StatusInternalServerError
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"type": "server_error", "message": "upstream boom"}})
+		return
+	case "cc-version-gate":
+		status = http.StatusForbidden
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"code": "upgrade_required", "message": "client out of date", "minVersion": "9.9.9"}})
+		return
+	}
+
+	s.openStreams.Add(1)
+	defer s.openStreams.Add(-1)
+	flusher := sseHeaders(w)
+	usage := map[string]any{"inputTokens": 12, "outputTokens": 5}
+
+	switch model {
+	case "cc-abort":
+		ccEvent(w, flusher, map[string]any{"type": "text-start", "id": "text"})
+		ccEvent(w, flusher, map[string]any{"type": "text-delta", "id": "text", "text": "PARTIAL_OK"})
+		ccEvent(w, flusher, map[string]any{"type": "abort"})
+		return
+	case "cc-pause":
+		// Pause once per threadId: the same bytes re-POSTed by the
+		// transport land on the already-paused thread and complete.
+		thread := body.ThreadID
+		if thread == "" {
+			thread = string(raw)
+		}
+		s.mu.Lock()
+		paused := s.pausedThreads[thread]
+		s.pausedThreads[thread] = true
+		s.mu.Unlock()
+		ccEvent(w, flusher, map[string]any{"type": "text-start", "id": "text"})
+		if !paused {
+			ccEvent(w, flusher, map[string]any{"type": "text-delta", "id": "text", "text": "PAUSED_PART"})
+			ccEvent(w, flusher, map[string]any{"type": "text-end", "id": "text"})
+			ccEvent(w, flusher, map[string]any{
+				"type":            "finish",
+				"finishReason":    "pause_turn",
+				"rawFinishReason": "pause_turn",
+				"totalUsage":      usage,
+			})
+			return
+		}
+		ccEvent(w, flusher, map[string]any{"type": "text-delta", "id": "text", "text": "CONTINUED_OK"})
+		ccEvent(w, flusher, map[string]any{"type": "text-end", "id": "text"})
+		ccEvent(w, flusher, map[string]any{
+			"type":         "finish",
+			"finishReason": "stop",
+			"totalUsage":   usage,
+		})
+		return
+	}
+
+	parts := []string{"UPSTREAM=" + s.name + " ", "KEY=" + label + " ", "MARKER_OK"}
+	ccEvent(w, flusher, map[string]any{"type": "text-start", "id": "text"})
+	for _, p := range parts {
+		ccEvent(w, flusher, map[string]any{"type": "text-delta", "id": "text", "text": p})
+	}
+	ccEvent(w, flusher, map[string]any{"type": "text-end", "id": "text"})
+	ccEvent(w, flusher, map[string]any{
+		"type":         "finish",
+		"finishReason": "stop",
+		"totalUsage":   usage,
+	})
+}
+
+// ccGoPlan reports whether the mock's current plan is the "go" family —
+// Go accounts have no Provider API access (the real plan gate).
+func (s *server) ccGoPlan() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ccPlan == "go" || s.ccPlan == "individual-go"
+}
+
+// ccUpgradeGate writes the plan-gate 403 in the calling endpoint's own
+// envelope (issue #175 in the reference: chat/completions carries
+// error.code, messages carries the Anthropic permission_error shape).
+func ccUpgradeGate(w http.ResponseWriter, anthropic bool) {
+	if anthropic {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    "permission_error",
+				"message": "Your Go plan doesn't include API access. Upgrade to Provider or higher.",
+			},
+		})
+		return
+	}
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error": map[string]any{
+			"code":    "upgrade_required",
+			"message": "Your plan doesn't include API access. Upgrade to Provider or higher.",
+			"type":    "permission_error",
+		},
+	})
+}
+
+// providerChatCompletions serves POST /provider/v1/chat/completions —
+// standard OpenAI chat.completion chunks (usage rides a trailing
+// choices:[] chunk) plus the plan-gate/pause/abort fixtures.
+func (s *server) providerChatCompletions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	raw := readReqBody(r)
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, raw) }()
+
+	_, label, st := s.ccReqKey(w, r)
+	if st != 0 {
+		status = st
+		return
+	}
+	var req chatRequest
+	_ = json.Unmarshal(raw, &req)
+	model := req.Model
+	if model == "cc-gated" || s.ccGoPlan() {
+		status = http.StatusForbidden
+		ccUpgradeGate(w, false)
+		return
+	}
+	switch model {
+	case ccModelUnknown, "":
+		status = http.StatusNotFound
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"type": "invalid_request_error", "message": "model not found: " + model}})
+		return
+	case "cc-500":
+		status = http.StatusInternalServerError
+		writeJSON(w, status, map[string]any{"error": map[string]any{
+			"type": "server_error", "message": "upstream boom"}})
+		return
+	}
+
+	s.openStreams.Add(1)
+	defer s.openStreams.Add(-1)
+
+	content := "UPSTREAM=" + s.name + " KEY=" + label + " MARKER_OK"
+	finishReason := "stop"
+	if model == "cc-pause" && !ccHasPausedAssistant(mustMarshal(req.Messages)) {
+		content = "PAUSED_PART"
+		finishReason = "pause_turn"
+	} else if model == "cc-pause" {
+		content = "CONTINUED_OK"
+	}
+
+	if !req.Stream {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": "chatcmpl-cc", "object": "chat.completion",
+			"created": time.Now().Unix(), "model": model,
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": content},
+				"finish_reason": finishReason,
+			}},
+			"usage": map[string]any{"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+		})
+		return
+	}
+
+	flusher := sseHeaders(w)
+	if model == "cc-abort" {
+		sendChunk(w, flusher, model, deltaFor(0, "PARTIAL_OK"))
+		fmt.Fprint(w, `data: {"error":{"message":"upstream aborted","type":"server_error"}}`+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	}
+	sendChunk(w, flusher, model, deltaFor(0, content))
+	sendChunk(w, flusher, model, map[string]any{"finish_reason": finishReason})
+	// Usage rides the trailing choices:[] chunk (OpenAI streaming shape).
+	b, _ := json.Marshal(map[string]any{
+		"id": "chatcmpl-cc", "object": "chat.completion.chunk",
+		"created": time.Now().Unix(), "model": model,
+		"choices": []any{},
+		"usage":   map[string]any{"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+	})
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	fmt.Fprint(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+// providerMessages serves POST /provider/v1/messages — Anthropic SSE
+// (event: lines + content_block lifecycle) and the non-stream message
+// document. cc-pause reports stop_reason=pause_turn until the request
+// carries the PAUSED_PART assistant turn.
+func (s *server) providerMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	raw := readReqBody(r)
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, raw) }()
+
+	_, label, st := s.ccReqKey(w, r)
+	if st != 0 {
+		status = st
+		return
+	}
+	var body struct {
+		Model    string          `json:"model"`
+		Stream   bool            `json:"stream"`
+		Messages json.RawMessage `json:"messages"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	model := body.Model
+	if model == "cc-gated" || s.ccGoPlan() {
+		status = http.StatusForbidden
+		ccUpgradeGate(w, true)
+		return
+	}
+	switch model {
+	case ccModelUnknown, "":
+		status = http.StatusNotFound
+		writeJSON(w, status, map[string]any{"type": "error", "error": map[string]any{
+			"type": "not_found_error", "message": "model not found: " + model}})
+		return
+	case "cc-500":
+		status = http.StatusInternalServerError
+		writeJSON(w, status, map[string]any{"type": "error", "error": map[string]any{
+			"type": "api_error", "message": "upstream boom"}})
+		return
+	}
+
+	s.openStreams.Add(1)
+	defer s.openStreams.Add(-1)
+
+	content := "UPSTREAM=" + s.name + " KEY=" + label + " MARKER_OK"
+	stopReason := "end_turn"
+	if model == "cc-pause" && !ccHasPausedAssistant(body.Messages) {
+		content = "PAUSED_PART"
+		stopReason = "pause_turn"
+	} else if model == "cc-pause" {
+		content = "CONTINUED_OK"
+	}
+
+	if !body.Stream {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id": "msg_cc", "type": "message", "role": "assistant",
+			"model":       model,
+			"content":     []map[string]any{{"type": "text", "text": content}},
+			"stop_reason": stopReason,
+			"usage":       map[string]any{"input_tokens": 4, "output_tokens": 2},
+		})
+		return
+	}
+
+	flusher := sseHeaders(w)
+	emit := func(event string, v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	emit("message_start", map[string]any{
+		"type": "message_start",
+		"message": map[string]any{
+			"id": "msg_cc", "type": "message", "role": "assistant", "model": model,
+			"content": []any{}, "usage": map[string]any{"input_tokens": 4, "output_tokens": 0},
+		},
+	})
+	emit("content_block_start", map[string]any{
+		"type":          "content_block_start",
+		"index":         0,
+		"content_block": map[string]any{"type": "text", "text": ""},
+	})
+	if model == "cc-abort" {
+		emit("content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": "PARTIAL_OK"},
+		})
+		emit("error", map[string]any{"type": "error", "error": map[string]any{
+			"type": "api_error", "message": "upstream aborted"}})
+		return
+	}
+	emit("content_block_delta", map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "text_delta", "text": content},
+	})
+	emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	emit("message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]any{"stop_reason": stopReason},
+		"usage": map[string]any{"output_tokens": 2},
+	})
+	emit("message_stop", map[string]any{"type": "message_stop"})
+}
+
+func mustMarshal(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// ---- Command Code alpha account/billing reads --------------------------------
+
+// alphaWhoami serves GET /alpha/whoami[?limits=1]: user + org identity;
+// planId deliberately absent (upstream stopped returning it — the plan
+// comes from billing subscriptions).
+func (s *server) alphaWhoami(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, nil) }()
+	if _, _, st := s.ccReqKey(w, r); st != 0 {
+		status = st
+		return
+	}
+	doc := map[string]any{
+		"success": true,
+		"user":    map[string]any{"id": "u_mock_1", "userName": "poc-cc-user"},
+		"org":     map[string]any{"id": "org_mock_1"},
+	}
+	if r.URL.Query().Get("limits") == "1" {
+		doc["limits"] = map[string]any{
+			"limited":  false,
+			"fiveHour": map[string]any{"used": 1.5, "cap": 50, "resetAt": s.started.Add(5 * time.Hour).UnixMilli()},
+			"weekly":   map[string]any{"used": 6, "cap": 300, "resetAt": s.started.Add(6 * 24 * time.Hour).UnixMilli()},
+		}
+	}
+	writeJSON(w, status, doc)
+}
+
+// alphaBillingSubscriptions serves GET /alpha/billing/subscriptions in the
+// CLI envelope: {data:{planId,status,currentPeriodStart,currentPeriodEnd}}.
+func (s *server) alphaBillingSubscriptions(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, nil) }()
+	if _, _, st := s.ccReqKey(w, r); st != 0 {
+		status = st
+		return
+	}
+	s.mu.Lock()
+	plan := s.ccPlan
+	s.mu.Unlock()
+	writeJSON(w, status, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"planId":             plan,
+			"status":             "active",
+			"currentPeriodStart": "2026-10-01T00:00:00Z",
+			"currentPeriodEnd":   "2026-11-01T00:00:00Z",
+		},
+	})
+}
+
+// alphaBillingCredits serves GET /alpha/billing/credits: the nested
+// credits record (planId fallback + monthly/purchased pools) plus
+// windowLimits in the {used,cap,resetAt} window shape.
+func (s *server) alphaBillingCredits(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, nil) }()
+	if _, _, st := s.ccReqKey(w, r); st != 0 {
+		status = st
+		return
+	}
+	s.mu.Lock()
+	plan := s.ccPlan
+	s.mu.Unlock()
+	writeJSON(w, status, map[string]any{
+		"success": true,
+		"credits": map[string]any{
+			"planId":           plan,
+			"monthlyCredits":   400,
+			"remainingMonthly": 317.5,
+			"extraCredits":     0,
+			"purchasedCredits": 0,
+		},
+		"windowLimits": map[string]any{
+			"limited":  false,
+			"fiveHour": map[string]any{"used": 1.5, "cap": 50, "resetAt": s.started.Add(5 * time.Hour).UnixMilli()},
+			"weekly":   map[string]any{"used": 6, "cap": 300, "resetAt": s.started.Add(6 * 24 * time.Hour).UnixMilli()},
+		},
+	})
+}
+
+// alphaUsageSummary serves GET /alpha/usage/summary: cycle totals in the
+// flat shape parseTotals reads (success flag present; totals optional
+// upstream but always populated here).
+func (s *server) alphaUsageSummary(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	auth := r.Header.Get("Authorization")
+	defer func() { s.record(r.URL.Path, auth, status, nil) }()
+	if _, _, st := s.ccReqKey(w, r); st != 0 {
+		status = st
+		return
+	}
+	writeJSON(w, status, map[string]any{
+		"success":             true,
+		"periodBasis":         "billing-period",
+		"totalCount":          137,
+		"totalTokensIn":       550000,
+		"totalTokensOut":      89000,
+		"totalTokens":         639000,
+		"totalCost":           12.34,
+		"totalMonthlyCredits": 82.5,
+	})
+}
+
 func splitCSV(s string) []string {
 	var out []string
 	for _, p := range strings.Split(s, ",") {
@@ -1046,17 +1624,19 @@ func main() {
 	}
 
 	s := &server{
-		name:         *name,
-		keys:         map[string]string{},
-		models:       map[string]bool{},
-		hidden:       map[string]bool{},
-		caps:         map[string][]string{},
-		fired:        map[string]bool{},
-		throttle:     map[string]int{},
-		balanceCalls: map[string]int{},
-		v1Only:       map[string]bool{},
-		tagOnly:      map[string]bool{},
-		started:      time.Now(),
+		name:          *name,
+		keys:          map[string]string{},
+		models:        map[string]bool{},
+		hidden:        map[string]bool{},
+		caps:          map[string][]string{},
+		fired:         map[string]bool{},
+		throttle:      map[string]int{},
+		balanceCalls:  map[string]int{},
+		v1Only:        map[string]bool{},
+		tagOnly:       map[string]bool{},
+		pausedThreads: map[string]bool{},
+		ccPlan:        "individual-pro-v1",
+		started:       time.Now(),
 	}
 	for _, k := range splitCSV(*keysCSV) {
 		s.keys[k] = maskKey(k)
@@ -1081,6 +1661,15 @@ func main() {
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
 	mux.HandleFunc("/v1/models", s.handleModels)
+	// Command Code surfaces (CC-2): legacy alpha transport + provider
+	// API + billing/identity reads.
+	mux.HandleFunc("/alpha/generate", s.alphaGenerate)
+	mux.HandleFunc("/alpha/whoami", s.alphaWhoami)
+	mux.HandleFunc("/alpha/billing/subscriptions", s.alphaBillingSubscriptions)
+	mux.HandleFunc("/alpha/billing/credits", s.alphaBillingCredits)
+	mux.HandleFunc("/alpha/usage/summary", s.alphaUsageSummary)
+	mux.HandleFunc("/provider/v1/chat/completions", s.providerChatCompletions)
+	mux.HandleFunc("/provider/v1/messages", s.providerMessages)
 	mux.HandleFunc("/api/tags", s.handleTags)
 	mux.HandleFunc("/api/show", s.handleShow)
 	mux.HandleFunc("/api/balance", s.handleBalance)
@@ -1094,6 +1683,7 @@ func main() {
 	mux.HandleFunc("/__debug/balance_calls", s.handleDebugBalanceCalls)
 	mux.HandleFunc("/__debug/throttle", s.handleDebugThrottle)
 	mux.HandleFunc("/__debug/v1_models", s.handleDebugV1Models)
+	mux.HandleFunc("/__debug/cc_plan", s.handleDebugCCPlan)
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

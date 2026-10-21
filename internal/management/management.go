@@ -83,6 +83,15 @@ const (
 	// instance spec — the UI never sees raw keys, so whole-list PUT
 	// cannot express key edits safely.
 	InstanceKeysPath = InstancesPath + "/keys"
+	// InstanceConnectPath starts the browser connect flow for account-key
+	// adapters (commandcode): POST ?id= -> {authorize_url, expires_at}.
+	InstanceConnectPath = InstancesPath + "/connect"
+	// InstanceConnectStatusPath polls the connect session state (GET ?id=):
+	// {state: idle|waiting|connected|expired|error, detail?}.
+	InstanceConnectStatusPath = InstancesPath + "/connect-status"
+	// InstanceDisconnectPath removes the ad-hoc account credential of an
+	// instance (POST ?id=) — config-listed keys are never touched.
+	InstanceDisconnectPath = InstancesPath + "/disconnect"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -231,6 +240,14 @@ type Backend interface {
 	RefreshInstanceQuota(ctx context.Context, id string) (map[string]any, error)
 	// InstanceModels renders the published model set for one instance.
 	InstanceModels(id string) (map[string]any, error)
+	// ConnectInstance starts (or returns the live) browser connect
+	// session for an account-credential adapter instance, returning
+	// {authorize_url, expires_at}.
+	ConnectInstance(ctx context.Context, id string) (map[string]any, error)
+	// DisconnectInstance removes the instance's ad-hoc account credential.
+	DisconnectInstance(id string) (map[string]any, error)
+	// ConnectInstanceStatus reports the current connect session state.
+	ConnectInstanceStatus(id string) (map[string]any, error)
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -251,6 +268,9 @@ func Routes() Registration {
 			{Method: http.MethodGet, Path: InstanceModelsPath, Description: "published model set for one instance (?id=)"},
 			{Method: http.MethodPost, Path: InstanceKeysPath, Description: "append upstream keys to an instance (?id=)"},
 			{Method: http.MethodDelete, Path: InstanceKeysPath, Description: "remove one upstream key by index (?id=&index=)"},
+			{Method: http.MethodPost, Path: InstanceConnectPath, Description: "start browser connect flow (?id=)"},
+			{Method: http.MethodGet, Path: InstanceConnectStatusPath, Description: "connect session state (?id=)"},
+			{Method: http.MethodPost, Path: InstanceDisconnectPath, Description: "remove the ad-hoc account credential (?id=)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -273,6 +293,7 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	for _, cand := range []string{
 		"/instances/disable", "/instances/enable", "/instances/refresh",
 		"/instances/quota", "/instances/models", "/instances/keys",
+		"/instances/connect-status", "/instances/connect", "/instances/disconnect",
 		"/instances", "/status",
 	} {
 		if strings.HasSuffix(path, cand) {
@@ -442,6 +463,48 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return JSON(http.StatusOK, view)
 		}
 		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST/DELETE only"))
+
+	case suffix == "/instances/connect":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.ConnectInstance(ctx, id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/disconnect":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.DisconnectInstance(id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/connect-status":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.ConnectInstanceStatus(id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
 	}
 	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
 }

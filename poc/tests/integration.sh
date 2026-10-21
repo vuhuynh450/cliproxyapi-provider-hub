@@ -1295,6 +1295,240 @@ EOF
 		curl -sS --max-time 15 -o /dev/null -X POST "$MGMT/instances/refresh?id=ollama-native" \
 			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null || true
 	fi
+
+	# ---------- T17 Command Code connect (CC-2) -------------------------------
+	# Browser connect flow against mock-commandcode :9903: loopback
+	# callback -> unsigned ad-hoc credential -> account view + models +
+	# serving + plan-gate fallback -> disconnect. Gated on the commandcode
+	# adapter being registered (status.adapters) + the Task-5 management
+	# API; the read-only POC plugin skips cleanly.
+	MOCK_C="${MOCK_C:-http://127.0.0.1:9903}"
+
+	# Mock-level fixture checks (T0-style): the Command Code surface works
+	# regardless of the loaded plugin. cc-pause must report pause_turn once
+	# per threadId then continue the identical re-POST.
+	if curl -fsS --max-time 5 "$MOCK_C/healthz" >/dev/null 2>&1; then
+		P1=$(curl -sS --max-time 10 -X POST "$MOCK_C/alpha/generate" \
+			-H 'Authorization: Bearer cc-key-1' -H 'Content-Type: application/json' \
+			-d '{"threadId":"t17-pause","params":{"model":"cc-pause","messages":[]}}' 2>/dev/null)
+		P2=$(curl -sS --max-time 10 -X POST "$MOCK_C/alpha/generate" \
+			-H 'Authorization: Bearer cc-key-1' -H 'Content-Type: application/json' \
+			-d '{"threadId":"t17-pause","params":{"model":"cc-pause","messages":[]}}' 2>/dev/null)
+		if echo "$P1" | grep -q 'pause_turn' && echo "$P2" | grep -q 'CONTINUED_OK'; then
+			ok "T17m1 mock /alpha/generate pause_turn -> re-POST continues"
+		else
+			bad "T17m1 cc-pause fixture" "p1=$(echo "$P1" | tail -2 | head -1) p2=$(echo "$P2" | tail -2 | head -1)"
+		fi
+		W401=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 \
+			"$MOCK_C/alpha/whoami" -H 'Authorization: Bearer bogus' 2>/dev/null)
+		[ "$W401" = "401" ] \
+			&& ok "T17m2 mock billing auth -> 401 on bad key" \
+			|| bad "T17m2 mock billing auth" "http=$W401 want 401"
+	else
+		skip "T17m mock-commandcode fixtures" ":9903 unreachable"
+	fi
+
+	STATUS_JSON=$(curl -sS --max-time 10 "$MGMT/status" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	CC_ADAPT=0
+	echo "$STATUS_JSON" | jq -e '.adapters? // [] | index("commandcode") != null' >/dev/null 2>&1 && CC_ADAPT=1
+	if [ "$CC_ADAPT" != 1 ] || [ "$MGMT_GATE" != "200" ]; then
+		skip "T17 commandcode connect" "commandcode adapter or management API absent"
+	else
+		cc_get() { curl -sS --max-time 10 "$MGMT/instances?id=cc-poc" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null; }
+
+		# T17a: clean slate + create the commandcode instance (config key
+		# only; the connect credential arrives via the callback).
+		curl -sS --max-time 10 -o /dev/null -X DELETE "$MGMT/instances?id=cc-poc" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null || true
+		sleep 1
+		DCODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+			-X POST "$MGMT/instances/disconnect?id=cc-poc" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+		if [ "$DCODE" = "404" ]; then
+			ok "T17a0 disconnect before connect -> 404"
+		else
+			bad "T17a0 pre-connect disconnect" "http=$DCODE want 404"
+		fi
+		CODE=$(curl -sS -o /tmp/opencode/poc-t17-inst.json -w '%{http_code}' --max-time 15 \
+			-X POST "$MGMT/instances" -H "Authorization: Bearer $MGMT_KEY" \
+			-H 'Content-Type: application/json' \
+			-d '{"id":"cc-poc","adapter":"commandcode","base-url":"http://127.0.0.1:9903","keys":["cc-key-1"],"allow-private-upstream":true,"refresh-interval":"90s"}' 2>/dev/null)
+		if [ "$CODE" != "201" ]; then
+			bad "T17a create cc-poc" "http=$CODE body=$(head -c 160 /tmp/opencode/poc-t17-inst.json)"
+			skip "T17 remainder" "instance not creatable"
+		else
+			ok "T17a create cc-poc (adapter=commandcode) -> 201"
+
+			# T17b: connect -> {authorize_url, expires_at} + state waiting.
+			CST=$(curl -sS --max-time 10 "$MGMT/instances/connect-status?id=cc-poc" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+			[ "$(echo "$CST" | jq -r '.state // ""' 2>/dev/null)" = "idle" ] \
+				&& ok "T17b0 connect-status idle before connect" \
+				|| bad "T17b0 pre-connect status" "$CST"
+			CDOC=$(curl -sS --max-time 10 -X POST "$MGMT/instances/connect?id=cc-poc" \
+				-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+			AURL=$(echo "$CDOC" | jq -r '.authorize_url // ""' 2>/dev/null)
+			AEXP=$(echo "$CDOC" | jq -r '.expires_at // ""' 2>/dev/null)
+			if echo "$AURL" | grep -q '^https://commandcode\.ai/' \
+				&& echo "$AURL" | grep -qE 'callback=(http%3A%2F%2F|http://)127\.0\.0\.1' \
+				&& echo "$AEXP" | grep -qE '^[0-9]{4}-'; then
+				ok "T17b connect -> authorize_url + expires_at"
+			else
+				bad "T17b connect response" "$(echo "$CDOC" | head -c 200)"
+			fi
+			# Adapter gating: non-commandcode instance cannot connect.
+			PCODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+				-X POST "$MGMT/instances/connect?id=provider-b" \
+				-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+			[ "$PCODE" = "400" ] \
+				&& ok "T17b2 connect on openai-compat instance -> 400 unsupported_adapter" \
+				|| bad "T17b2 adapter gating" "provider-b connect -> http=$PCODE want 400"
+			CST=$(curl -sS --max-time 10 "$MGMT/instances/connect-status?id=cc-poc" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+			[ "$(echo "$CST" | jq -r '.state // ""' 2>/dev/null)" = "waiting" ] \
+				&& ok "T17b3 connect-status waiting" \
+				|| bad "T17b3 waiting status" "$CST"
+
+			# T17c: simulate the browser callback against the loopback
+			# listener — wrong state is refused and leaves the session
+			# alive, then the real credential lands.
+			CB_URL=$(echo "$AURL" | sed 's/.*callback=\([^&]*\).*/\1/')
+			CB_URL=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$CB_URL" 2>/dev/null \
+				|| echo "$CB_URL" | sed 's/%3A/:/g; s/%2F/\//g')
+			CB_STATE=$(echo "$AURL" | sed 's/.*state=\([^&]*\).*/\1/')
+			[ -n "$CB_URL" ] && [ -n "$CB_STATE" ] || bad "T17c setup" "cannot parse callback/state from $AURL"
+			BCODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$CB_URL" \
+				-H 'Content-Type: application/json' -H 'Origin: https://commandcode.ai' \
+				-d '{"apiKey":"user_poc_key","state":"wrong-state","userId":"u-77","userName":"Poc User","keyName":"poc"}' 2>/dev/null)
+			[ "$BCODE" = "400" ] \
+				&& ok "T17c0 callback with wrong state -> 400 (session survives)" \
+				|| bad "T17c0 wrong-state callback" "http=$BCODE want 400"
+			CCODE=$(curl -sS -o /tmp/opencode/poc-t17-cb.json -w '%{http_code}' --max-time 15 -X POST "$CB_URL" \
+				-H 'Content-Type: application/json' -H 'Origin: https://commandcode.ai' \
+				-d "$(jq -nc --arg s "$CB_STATE" '{apiKey:"user_poc_key",state:$s,userId:"u-77",userName:"Poc User",keyName:"poc"}')" 2>/dev/null)
+			if [ "$CCODE" != "200" ]; then
+				bad "T17c callback" "http=$CCODE body=$(head -c 160 /tmp/opencode/poc-t17-cb.json)"
+				skip "T17d/e/f" "no credential saved"
+			else
+				echo "$CDOC" | grep -q 'user_poc_key' \
+					&& bad "T17c1 connect response leaks api key" || true
+				grep -q 'user_poc_key' /tmp/opencode/poc-t17-cb.json \
+					&& bad "T17c1 callback response leaks api key" \
+					|| ok "T17c callback -> 200 {success:true}, no key material echoed"
+
+				CONNECTED=0
+				for i in $(seq 1 15); do
+					CST=$(curl -sS --max-time 10 "$MGMT/instances/connect-status?id=cc-poc" \
+						-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+					[ "$(echo "$CST" | jq -r '.state // ""' 2>/dev/null)" = "connected" ] && { CONNECTED=1; break; }
+					sleep 1
+				done
+				[ "$CONNECTED" = 1 ] \
+					&& ok "T17d connect-status -> connected" \
+					|| bad "T17d connect-status" "$CST"
+
+				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
+				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
+				if echo "$ACC" | jq -e '.connected == true' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.key_masked == "user***y"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.plan == "pro"' >/dev/null 2>&1 \
+					&& ! echo "$ACC" | grep -q 'user_poc_key\|Poc User'; then
+					ok "T17e account view: connected + masked key/identity + plan=pro"
+				else
+					bad "T17e account view" "$(echo "$ACC" | head -c 200)"
+				fi
+
+				# T17f: serving — models publish under the instance prefix
+				# and a streamed call lands on mock-commandcode. Prefer the
+				# connect credential's key (round-robin across two keys
+				# means it may take two calls to see it).
+				CCPUB=0
+				for i in $(seq 1 60); do
+					MODELS_JSON=$(models_list)
+					if echo "$MODELS_JSON" | jq -e '[.. | objects | select(has("id")) | .id] | map(select(startswith("cc-poc/"))) | length > 0' >/dev/null 2>&1; then
+						CCPUB=1; break
+					fi
+					sleep 1
+				done
+				CC_MODEL=$(echo "$MODELS_JSON" | jq -r '[.. | objects | select(has("id")) | .id] | map(select(startswith("cc-poc/"))) | .[0]' 2>/dev/null)
+				if [ "$CCPUB" != 1 ] || [ -z "$CC_MODEL" ] || [ "$CC_MODEL" = "null" ]; then
+					bad "T17f model publish" "no cc-poc/* models after 60s"
+				else
+					ok "T17f cc-poc models published (e.g. $CC_MODEL)"
+					dreset "$MOCK_C"
+					RESP=$(chat_headers "$CC_MODEL" '{"stream":true}')
+					if echo "$RESP" | grep -q 'MARKER_OK' && echo "$RESP" | grep -q 'data: \[DONE\]'; then
+						ok "T17f2 streamed chat through cc-poc -> MARKER_OK + [DONE]"
+					else
+						bad "T17f2 cc-poc chat" "$(echo "$RESP" | head -c 200)"
+					fi
+					# Round-robin spreads across config + connect keys —
+					# call until the connect credential shows up.
+					SEEN_U=""
+					for _ in 1 2 3 4; do
+						chat "$CC_MODEL" >/dev/null
+						sleep 0.2
+						if dkeys "$MOCK_C" | grep -q 'user\*\*\*y'; then SEEN_U=1; break; fi
+					done
+					[ -n "$SEEN_U" ] \
+						&& ok "T17f3 connect credential served upstream (user***y seen)" \
+						|| bad "T17f3 connect credential" "user***y not in mock debug-requests: $(dkeys "$MOCK_C" | sort -u | tr '\n' ' ')"
+
+					# T17g: plan gate — flipping the account to a go plan
+					# must 403 the Provider API; the adapter falls back to
+					# /alpha/generate and the call still completes.
+					curl -fsS --max-time 5 -X POST "$MOCK_C/__debug/cc_plan" \
+						-H 'Content-Type: application/json' -d '{"plan":"individual-go"}' >/dev/null 2>&1
+					dreset "$MOCK_C"
+					B=$(chat "$CC_MODEL")
+					sleep 0.3
+					if echo "$B" | grep -q 'MARKER_OK'; then
+						ok "T17g go-plan: request completed (legacy fallback)"
+					else
+						bad "T17g plan-gate fallback" "$(echo "$B" | head -c 160)"
+					fi
+					PATHS=$(dkeys "$MOCK_C" >/dev/null; curl -fsS --max-time 5 "$MOCK_C/__debug/requests" 2>/dev/null | jq -r '.[].path' 2>/dev/null | cut -d? -f1 | sort -u | tr '\n' ' ')
+					if echo "$PATHS" | grep -q '/alpha/generate'; then
+						ok "T17g2 fallback evidence: /alpha/generate hit (paths: $PATHS)"
+					else
+						bad "T17g2 fallback evidence" "paths seen: $PATHS"
+					fi
+					curl -fsS --max-time 5 -X POST "$MOCK_C/__debug/cc_plan" \
+						-H 'Content-Type: application/json' -d '{"plan":"individual-pro-v1"}' >/dev/null 2>&1
+				fi
+
+				# T17h: disconnect removes the ad-hoc credential only;
+				# second disconnect is 404; config-key file stays.
+				DOC=$(curl -sS --max-time 10 -X POST "$MGMT/instances/disconnect?id=cc-poc" \
+					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+				if echo "$DOC" | jq -e '.connected == false' >/dev/null 2>&1; then
+					ok "T17h disconnect -> {connected:false}"
+				else
+					bad "T17h disconnect" "$(echo "$DOC" | head -c 160)"
+				fi
+				DCODE2=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+					-X POST "$MGMT/instances/disconnect?id=cc-poc" \
+					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+				[ "$DCODE2" = "404" ] \
+					&& ok "T17h2 repeat disconnect -> 404" \
+					|| bad "T17h2 repeat disconnect" "http=$DCODE2 want 404"
+				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
+				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
+				echo "$ACC" | jq -e '.connected == false' >/dev/null 2>&1 \
+					&& ok "T17h3 account connected=false after disconnect" \
+					|| bad "T17h3 post-disconnect account" "$(echo "$ACC" | head -c 120)"
+				CST=$(curl -sS --max-time 10 "$MGMT/instances/connect-status?id=cc-poc" \
+					-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+				[ "$(echo "$CST" | jq -r '.state // ""' 2>/dev/null)" = "idle" ] \
+					&& ok "T17h4 connect-status idle after disconnect" \
+					|| bad "T17h4 post-disconnect status" "$CST"
+			fi
+			curl -sS --max-time 10 -o /dev/null -X DELETE "$MGMT/instances?id=cc-poc" \
+				-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null || true
+		fi
+	fi
 fi
 
 # ---------- summary -----------------------------------------------------------

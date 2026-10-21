@@ -108,12 +108,20 @@ STARTED_PIDS+=($!)
 "$MOCK_BIN_DIR/mock-upstream" -name mock-provider-b -port 9902 \
 	-keys pb-key-1 -models m1 > "$RUNTIME/mock-9902.log" 2>&1 &
 STARTED_PIDS+=($!)
+# mock-commandcode :9903 — Command Code surface (CC-2): /alpha/generate,
+# /provider/v1/{chat/completions,messages}, /alpha/{whoami,billing/*,
+# usage/summary}. cc-key-1 is the config key; user_* keys are what the
+# connect callback writes into ad-hoc credential files.
+"$MOCK_BIN_DIR/mock-upstream" -name mock-commandcode -port 9903 \
+	-keys cc-key-1,user_test_key,user_poc_key -models cc-main \
+	> "$RUNTIME/mock-9903.log" 2>&1 &
+STARTED_PIDS+=($!)
 sleep 0.5
-for u in http://127.0.0.1:9901 http://127.0.0.1:9902; do
+for u in http://127.0.0.1:9901 http://127.0.0.1:9902 http://127.0.0.1:9903; do
 	curl -fsS --max-time 3 "$u/healthz" >/dev/null \
 		&& say "mock up: $u" || { echo "mock $u failed to start" >&2; exit 1; }
 done
-echo "- mocks start: OK (9901, 9902)" >> "$RESULTS"
+echo "- mocks start: OK (9901, 9902, 9903)" >> "$RESULTS"
 
 # ---- start host ----------------------------------------------------------------
 note "start host (mode=$MODE)"

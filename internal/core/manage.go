@@ -535,16 +535,30 @@ func (s *Service) RefreshInstanceQuota(ctx context.Context, id string) (map[stri
 
 // instanceQuota renders the masked per-key quota map of an instance, or
 // nil when the catalog source does not expose quota / the instance has
-// no keys. Upstream calls are bounded by a 10s timeout.
+// no keys. Command Code connect credentials (ad-hoc, unsigned files for
+// keys outside the config keyset) count as key presence: the instance is
+// cloned with those keys appended so the Balancer path sees them.
+// Upstream calls are bounded by a 10s timeout.
 func (s *Service) instanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry {
 	q, ok := s.catalog.(interface {
 		InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry
 	})
-	if !ok || len(inst.Keys) == 0 {
+	if !ok {
+		return nil
+	}
+	eff := inst
+	if inst.Adapter == config.AdapterCommandCode {
+		if adhoc := s.ccAdHocKeys(inst); len(adhoc) > 0 {
+			clone := *inst
+			clone.Keys = append(append([]string{}, inst.Keys...), adhoc...)
+			eff = &clone
+		}
+	}
+	if len(eff.Keys) == 0 {
 		return nil
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	quota := q.InstanceQuota(callCtx, inst)
+	quota := q.InstanceQuota(callCtx, eff)
 	cancel()
 	if len(quota) == 0 {
 		return nil
@@ -658,6 +672,11 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 	}
 	if len(inst.Exclude) > 0 {
 		entry["exclude_models"] = inst.Exclude
+	}
+	if inst.Adapter == config.AdapterCommandCode {
+		// Command Code account surface: connected/identity/plan derived
+		// from the ad-hoc connect credential on disk (CC-2).
+		entry["account"] = s.ccAccountView(inst)
 	}
 	if !inst.Disabled {
 		if dyn, ok := s.catalog.(interface {

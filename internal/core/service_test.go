@@ -25,6 +25,7 @@ type fakeHost struct {
 	authDir string
 	logs    []string
 	saves   int
+	saveErr error // when set, AuthSave fails (connect retry-path tests)
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
@@ -52,6 +53,9 @@ func (h *fakeHost) AuthList() ([]auth.FileEntry, error) {
 func (h *fakeHost) AuthSave(name string, doc json.RawMessage) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.saveErr != nil {
+		return "", h.saveErr
+	}
 	h.saves++
 	path := filepath.Join(h.authDir, name)
 	if err := os.WriteFile(path, doc, 0o600); err != nil {
