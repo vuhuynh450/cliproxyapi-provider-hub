@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-10-21
+
+### Fixed
+
+- Drawer chi tiết: hàng tabs không còn scrollbar ngang thừa khi tabs vừa
+  khung — `.tab` giờ co + ellipsis; scrollbar dọc `.drawer-body` mảnh theo
+  theme (`--border-primary`, track transparent) thay bản mặc định.
+
 ## [0.2.3] - 2026-10-21
 
 ### Fixed
