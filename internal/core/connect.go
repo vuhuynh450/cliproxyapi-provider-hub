@@ -10,6 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +38,20 @@ const (
 	ccLabelMax         = 32
 	ccStateBytes       = 32
 	ccPlanTimeout      = 10 * time.Second
+	// ccPlanCacheTTL bounds the account-view plan cache: the view re-reads
+	// the live plan at most this often per key (the adapter's own balance
+	// cache dedupes the upstream calls underneath).
+	ccPlanCacheTTL = 60 * time.Second
+	// ccPlanCacheMaxAge is the lazy eviction horizon for cache entries of
+	// keys whose credentials were removed.
+	ccPlanCacheMaxAge = 10 * time.Minute
+	// ccMetaPrefix names the connect-meta sidecar files:
+	// <auth-dir>/provider-hub.ccmeta-<keyshortid>. Deliberately NOT *.json
+	// — the host watcher only ingests *.json auth files (see the overlay
+	// comment in manage.go) — and it does not match mintedNameRe /
+	// "provider-hub-*.json" sweeps either (the rune after "hub" is '.'),
+	// so credential scans, reconcile and push paths all ignore it.
+	ccMetaPrefix = auth.ProviderID + ".ccmeta-"
 )
 
 // ccConnectTTL is the connect-window lifetime. A var so tests can shorten
@@ -171,7 +188,11 @@ func (s *Service) ConnectInstance(ctx context.Context, id string) (map[string]an
 // DisconnectInstance removes the instance's ad-hoc (unsigned, key not in
 // the config keyset) credential files — config-keyed files are never
 // touched — and cancels a waiting session. 404 when no connect credential
-// exists.
+// exists: "no_credential" when the instance holds no accepted credential
+// at all, "no_adhoc_credential" (still 404 — the UI treats it as the
+// desired end state) when only signed/configured credentials remain,
+// since those belong to the instance keys and must be removed via the
+// key settings instead.
 func (s *Service) DisconnectInstance(id string) (map[string]any, error) {
 	inst := s.current().Config.Instances[id]
 	if inst == nil {
@@ -199,6 +220,10 @@ func (s *Service) DisconnectInstance(id string) (map[string]any, error) {
 
 	removed := s.removeAdHocAuthsForInstance(inst)
 	if removed == 0 {
+		if len(s.ccCredentialFiles(inst)) > 0 {
+			return nil, management.Err(http.StatusNotFound, "no_adhoc_credential",
+				"credential configured via instance keys — remove via instance settings")
+		}
 		return nil, management.Err(http.StatusNotFound, "no_credential", "no connect credential for instance "+id)
 	}
 	// The credential is gone — drop the session record so connect-status
@@ -248,7 +273,7 @@ func (s *Service) ConnectInstanceStatus(id string) (map[string]any, error) {
 
 	// No session on record: a still-present ad-hoc credential (e.g. after
 	// a plugin restart) still means connected.
-	if s.ccCredentialDocs(inst) != nil {
+	if len(s.ccAdHocFiles(inst)) > 0 {
 		return map[string]any{"state": "connected"}, nil
 	}
 	return map[string]any{"state": "idle"}, nil
@@ -425,10 +450,13 @@ func ccValidKey(key string) bool {
 }
 
 // ccSaveCredential persists the connect credential unsigned (ad-hoc trust
-// channel) as a raw map so commandcode extras survive the re-save paths
-// (pushSweep/rewriteInstanceFiles preserve unknown fields). Saves through
-// host.auth.save like minted credentials, then pushes the catalog so the
-// host re-runs model.for_auth for the new key's models.
+// channel) through host.auth.save like minted credentials, then pushes
+// the catalog so the host re-runs model.for_auth for the new key's
+// models. The document carries ONLY canonical credential fields: the
+// production host canonicalizes auth files on save — every field outside
+// the credential schema is dropped on the first write (verified on host
+// v8.0.35: cc_* extras never survived a single save). Account metadata
+// therefore lives in a ccmeta sidecar next to the credential instead.
 func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, cb ccCallbackBody) error {
 	label := strings.TrimSpace(cb.KeyName)
 	if len(label) > ccLabelMax {
@@ -442,21 +470,11 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 	plan, planErr := s.ccPlanLookup(ctx, inst, cb.APIKey)
 
 	doc := map[string]any{
-		"type":            auth.ProviderID,
-		"kind":            auth.ProviderID,
-		"instance":        inst.ID,
-		"upstream_key":    cb.APIKey,
-		"name":            name,
-		"cc_user_id":      strings.TrimSpace(cb.UserID),
-		"cc_user_name":    strings.TrimSpace(cb.UserName),
-		"cc_key_name":     label,
-		"cc_connected_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	if plan != "" {
-		doc["cc_plan"] = plan
-	}
-	if planErr != "" {
-		doc["cc_plan_error"] = planErr
+		"type":         auth.ProviderID,
+		"kind":         auth.ProviderID,
+		"instance":     inst.ID,
+		"upstream_key": cb.APIKey,
+		"name":         name,
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -467,6 +485,25 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 		return err
 	}
 	s.sec.NoteAuthDir(savedPath)
+
+	// Sidecar meta — the fields canonicalization strips. Written 0600 via
+	// tmp+rename; a failure is logged, not fatal (the credential already
+	// saved — failing here would strand it while the session reports an
+	// error and invites a duplicate retry).
+	meta := ccMeta{
+		Instance:      inst.ID,
+		KeyFP:         auth.KeyShortID(cb.APIKey),
+		CCUserID:      strings.TrimSpace(cb.UserID),
+		CCUserName:    strings.TrimSpace(cb.UserName),
+		CCKeyName:     label,
+		CCConnectedAt: time.Now().UTC().Format(time.RFC3339),
+		CCPlan:        plan,
+		CCPlanError:   planErr,
+		CCPlanChecked: time.Now().UTC().Format(time.RFC3339),
+	}
+	if werr := s.writeCCMeta(filepath.Dir(savedPath), meta); werr != nil {
+		s.logf("warn", "provider-hub: connect meta write for %s failed: %v", inst.ID, werr)
+	}
 	s.pushCatalogModels(inst.ID)
 	return nil
 }
@@ -579,16 +616,28 @@ func ccPlanIDFromSubObject(v any) string {
 	return ""
 }
 
-// ---- ad-hoc credential files ------------------------------------------------
+// ---- credential files --------------------------------------------------------
 
-// ccAdHocFiles lists the instance's connect credential files: provider-hub
-// docs that are unsigned AND whose key is not bound to ANY configured
-// instance's keyset — i.e. exactly what Classify reports as TrustAdHoc.
-// The guards re-apply the save/load contract (auth.IsOurs marker + the
-// cross-instance foreign-key check from Classify), so a foreign file that
-// merely claims this instance is neither counted nor deleted — disconnect
-// then answers the safe 404 "no_credential" (M2 fix-back).
-func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
+// ccCredFile is one on-disk provider-hub credential claiming the instance,
+// together with the trust Classify assigns it.
+type ccCredFile struct {
+	name, path, key string
+	doc             map[string]any
+	trust           auth.Trust
+}
+
+// ccCredentialFiles lists every accepted provider-hub credential file
+// claiming inst — signed/minted and unsigned ad-hoc alike (the account
+// view counts both: a minted config-key credential IS a connected
+// account). The same guards reconcile applies are re-applied by content:
+// auth.IsOurs marker, structural instance/key fields, and Classify — so a
+// foreign file that merely claims this instance, a bad sig and a
+// cross-bound key are neither counted nor deletable (M2 fix-back).
+//
+// Order is deterministic: ad-hoc (connect) credentials first — the view
+// describes the account the user signed in, not the configured key —
+// then higher trust ranks, then file name.
+func (s *Service) ccCredentialFiles(inst *config.Instance) []ccCredFile {
 	if s.host == nil {
 		return nil
 	}
@@ -596,7 +645,6 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 	if err != nil {
 		return nil
 	}
-	instances := s.current().Config.Instances
 	var out []ccCredFile
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
@@ -615,57 +663,48 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 		if json.Unmarshal(raw, &doc) != nil {
 			continue
 		}
-		if strOf(doc["instance"]) != inst.ID || strOf(doc["sig"]) != "" {
+		if strOf(doc["instance"]) != inst.ID {
 			continue
 		}
 		key := strOf(doc["upstream_key"])
 		if key == "" {
 			continue
 		}
-		if _, configured := inst.KeySet[key]; configured {
+		sig := strOf(doc["sig"])
+		trust := s.Classify(inst.ID, key, sig)
+		if !trust.Accepted() {
 			continue
 		}
-		// A key bound to another configured instance classifies as
-		// TrustForeignKey in Classify (inert, never serves) — the file is
-		// a cross-bound credential, not this instance's ad-hoc connect
-		// credential, so it is skipped here too.
-		foreign := false
-		for id, other := range instances {
-			if id == inst.ID || other == nil {
-				continue
-			}
-			if _, ok := other.KeySet[key]; ok {
-				foreign = true
-				break
-			}
+		out = append(out, ccCredFile{name: e.Name, path: e.Path, key: key, doc: doc, trust: trust})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if (out[i].trust == auth.TrustAdHoc) != (out[j].trust == auth.TrustAdHoc) {
+			return out[i].trust == auth.TrustAdHoc // ad-hoc first
 		}
-		if foreign {
-			continue
+		if out[i].trust.Rank() != out[j].trust.Rank() {
+			return out[i].trust.Rank() > out[j].trust.Rank()
 		}
-		out = append(out, ccCredFile{name: e.Name, path: e.Path, key: key, doc: doc})
+		return out[i].name < out[j].name
+	})
+	return out
+}
+
+// ccAdHocFiles is ccCredentialFiles filtered to the ad-hoc trust class —
+// exactly the files disconnect may remove.
+func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
+	var out []ccCredFile
+	for _, f := range s.ccCredentialFiles(inst) {
+		if f.trust == auth.TrustAdHoc {
+			out = append(out, f)
+		}
 	}
 	return out
 }
 
-// ccCredFile is one on-disk ad-hoc credential for the account view and
-// disconnect path.
-type ccCredFile struct {
-	name, path, key string
-	doc             map[string]any
-}
-
-// ccCredentialDocs is ccAdHocFiles for callers that only need the docs.
-func (s *Service) ccCredentialDocs(inst *config.Instance) []ccCredFile {
-	files := s.ccAdHocFiles(inst)
-	if len(files) == 0 {
-		return nil
-	}
-	return files
-}
-
 // removeAdHocAuthsForInstance deletes only the instance's ad-hoc connect
-// credential files (unsigned + key outside the config keyset) and returns
-// how many were removed. Signed/configured credentials are left alone.
+// credential files (unsigned + key outside the config keyset) plus their
+// ccmeta sidecars, and returns how many credentials were removed.
+// Signed/configured credentials are left alone.
 func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance) int {
 	removed := 0
 	for _, f := range s.ccAdHocFiles(inst) {
@@ -674,51 +713,282 @@ func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance) int {
 			continue
 		}
 		removed++
+		if err := s.removeCCMeta(filepath.Dir(f.path), auth.KeyShortID(f.key)); err != nil {
+			s.logf("warn", "provider-hub: disconnect %s: remove meta for %s: %v", inst.ID, f.name, err)
+		}
 	}
 	return removed
 }
 
-// ---- account view + quota ---------------------------------------------------
+// ---- connect meta sidecar ----------------------------------------------------
 
-// ccAccountView builds inst.account for commandcode instances. Connected
-// is derived from the presence of an ad-hoc credential FILE (honest
-// across restarts); identity/key are always masked; optional fields are
-// omitted when absent.
-func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
-	files := s.ccAdHocFiles(inst)
-	view := map[string]any{"connected": len(files) > 0}
-	if len(files) == 0 {
-		s.connMu.Lock()
-		if sess := s.connections[inst.ID]; sess != nil {
-			if st, _, exp := sess.snapshot(); st == "waiting" && time.Now().Before(exp) {
-				view["connect_state"] = "waiting"
+// ccMeta is the connect-time account record persisted beside the
+// credential file. It exists because host.auth.save canonicalizes the
+// credential document — the cc_* fields would be dropped there on the
+// very first write (production-verified). Field names keep the cc_
+// prefix so a meta never masquerades as a credential document.
+type ccMeta struct {
+	Instance      string `json:"instance"`
+	KeyFP         string `json:"key_fp"` // auth.KeyShortID(key)
+	CCUserID      string `json:"cc_user_id,omitempty"`
+	CCUserName    string `json:"cc_user_name,omitempty"`
+	CCKeyName     string `json:"cc_key_name,omitempty"`
+	CCConnectedAt string `json:"cc_connected_at,omitempty"`
+	CCPlan        string `json:"cc_plan,omitempty"`
+	CCPlanError   string `json:"cc_plan_error,omitempty"`
+	CCPlanChecked string `json:"cc_plan_checked_at,omitempty"`
+}
+
+// ccMetaPath returns the sidecar location for one key fingerprint.
+// "" means the auth dir is unknown.
+func ccMetaPath(dir, keyFP string) string {
+	if dir == "" || keyFP == "" {
+		return ""
+	}
+	return filepath.Join(dir, ccMetaPrefix+keyFP)
+}
+
+// writeCCMeta persists meta atomically (tmp+rename, 0600) — same write
+// discipline as the overlay and the secret ring.
+func (s *Service) writeCCMeta(dir string, meta ccMeta) error {
+	path := ccMetaPath(dir, meta.KeyFP)
+	if path == "" {
+		return errors.New("auth-dir undiscoverable — meta not persisted")
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("write %s: %v", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("rename %s: %v", path, err)
+	}
+	return nil
+}
+
+// readCCMeta loads the sidecar for one credential file. A missing or
+// unparseable file yields (nil, false) — meta is optional by design; the
+// instance/keyFP binding is also verified so a stale or foreign meta
+// never leaks onto another credential's view.
+func (s *Service) readCCMeta(dir string, inst *config.Instance, key string) (*ccMeta, bool) {
+	path := ccMetaPath(dir, auth.KeyShortID(key))
+	if path == "" {
+		return nil, false
+	}
+	raw, err := readFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil, false
+	}
+	var meta ccMeta
+	if json.Unmarshal(raw, &meta) != nil || meta.Instance != inst.ID ||
+		meta.KeyFP != auth.KeyShortID(key) {
+		return nil, false
+	}
+	return &meta, true
+}
+
+// removeCCMeta deletes the sidecar for one key fingerprint; a missing
+// file is not an error.
+func (s *Service) removeCCMeta(dir, keyFP string) error {
+	path := ccMetaPath(dir, keyFP)
+	if path == "" {
+		return nil
+	}
+	if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// sweepStaleCCMeta removes this instance's sidecars whose credential no
+// longer exists. It is the single meta GC point (documented choice over
+// sweeping in the file scan): the account view renders on every /status
+// and /instances call, so orphans — a hand-deleted credential, an
+// external prune — are reclaimed promptly without a dedicated pass.
+// fingerprints must carry every live credential claiming inst (any
+// trust class — a meta survives as long as ITS key's file exists).
+func (s *Service) sweepStaleCCMeta(inst *config.Instance, dir string, files []ccCredFile) {
+	if dir == "" {
+		return
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, ccMetaPrefix+"*"))
+	if err != nil || len(matches) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(files))
+	for _, f := range files {
+		live[auth.KeyShortID(f.key)] = true
+	}
+	for _, path := range matches {
+		fp := strings.TrimPrefix(filepath.Base(path), ccMetaPrefix)
+		if fp == "" || live[fp] {
+			continue
+		}
+		// Only claim a sidecar as "ours" when its stored instance matches —
+		// metas are keyed by key fingerprint alone, and the same upstream
+		// key may legitimately serve another instance with its own meta.
+		raw, err := readFile(path)
+		var meta ccMeta
+		if err != nil || json.Unmarshal(raw, &meta) != nil || meta.Instance == inst.ID {
+			// Unparseable sidecars count as ours (garbage under our
+			// prefix); a mismatched instance is foreign and stays.
+			if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				s.logf("warn", "provider-hub: stale meta sweep %s: %v", filepath.Base(path), err)
 			}
 		}
-		s.connMu.Unlock()
+	}
+}
+
+// ---- account view + quota ---------------------------------------------------
+
+// ccPlanResult is one cached plan lookup for the account view.
+type ccPlanResult struct {
+	plan    string
+	planErr string
+	fetched time.Time
+}
+
+// ccPlanEntry is the single-flight cell in s.planCache: callers arriving
+// while a fetch is in flight wait on done instead of doubling upstream
+// calls. Caller-relevant fields are filled before done closes.
+type ccPlanEntry struct {
+	done chan struct{} // nil when complete; closed on fetch finish
+	res  ccPlanResult
+}
+
+// ccPlanFor resolves the account plan for one credential key: the live
+// Balancer read preferred (single-flight, cached for ccPlanCacheTTL per
+// key), meta.CCPlan as the documented fallback when the fetch fails.
+// Returns (plan, planErr, stale) — stale marks a fallback value whose
+// last successful check is older than the cache TTL.
+func (s *Service) ccPlanFor(inst *config.Instance, key string, meta *ccMeta) (plan, planErr string, stale bool) {
+	cacheKey := inst.ID + "\x00" + key
+	s.planMu.Lock()
+	// Lazy eviction of entries for removed credentials.
+	for k, e := range s.planCache {
+		if e.done == nil && time.Since(e.res.fetched) > ccPlanCacheMaxAge {
+			delete(s.planCache, k)
+		}
+	}
+	if e, ok := s.planCache[cacheKey]; ok {
+		if e.done == nil && time.Since(e.res.fetched) < ccPlanCacheTTL {
+			res := e.res
+			s.planMu.Unlock()
+			return res.plan, res.planErr, false
+		}
+		if e.done != nil {
+			s.planMu.Unlock()
+			<-e.done // res write happens-before close — see below
+			return e.res.plan, e.res.planErr, false
+		}
+	}
+	e := &ccPlanEntry{done: make(chan struct{})}
+	s.planCache[cacheKey] = e
+	s.planMu.Unlock()
+
+	plan, perr := s.ccPlanLookup(context.Background(), inst, key)
+
+	res := ccPlanResult{plan: plan, planErr: perr, fetched: time.Now()}
+	s.planMu.Lock()
+	s.planCache[cacheKey] = &ccPlanEntry{res: res}
+	s.planMu.Unlock()
+	e.res = res   // publish for waiters BEFORE close — the channel
+	close(e.done) // handoff carries the happens-before edge
+
+	if plan != "" {
+		// Persist the fresh plan back into the sidecar so a restart keeps
+		// the last-known plan even while the next fetch is still failing.
+		if meta != nil && meta.CCPlan != plan {
+			meta.CCPlan = plan
+			meta.CCPlanError = ""
+			meta.CCPlanChecked = time.Now().UTC().Format(time.RFC3339)
+			if werr := s.writeCCMeta(s.authDir(), *meta); werr != nil {
+				s.logf("warn", "provider-hub: meta plan refresh for %s: %v", inst.ID, werr)
+			}
+		}
+		return plan, "", false
+	}
+	if meta != nil && meta.CCPlan != "" {
+		// Fallback: the connect-time plan stands in while live reads fail
+		// (marked stale when its last successful check aged out).
+		stale = true
+		if meta.CCPlanChecked != "" {
+			if ts, err := time.Parse(time.RFC3339, meta.CCPlanChecked); err == nil {
+				stale = time.Since(ts) > ccPlanCacheTTL
+			}
+		}
+		return meta.CCPlan, perr, stale
+	}
+	return "", perr, false
+}
+
+// ccAccountView builds inst.account for commandcode instances. Connected
+// is derived from the presence of an accepted credential FILE — signed
+// (minted/configured) or unsigned ad-hoc alike, honest across restarts —
+// while identity/plan come from the ccmeta sidecar plus a live plan
+// read. key/credential source are always populated when connected;
+// optional fields are omitted when absent.
+func (s *Service) ccAccountView(inst *config.Instance) map[string]any {
+	files := s.ccCredentialFiles(inst)
+	view := map[string]any{"connected": len(files) > 0}
+	s.connMu.Lock()
+	if sess := s.connections[inst.ID]; sess != nil {
+		if st, _, exp := sess.snapshot(); st == "waiting" && time.Now().Before(exp) {
+			view["connect_state"] = "waiting"
+		}
+	}
+	s.connMu.Unlock()
+	if len(files) == 0 {
+		s.sweepStaleCCMeta(inst, s.authDir(), files)
 		return view
 	}
+	dir := filepath.Dir(files[0].path)
+	s.sweepStaleCCMeta(inst, dir, files)
 
-	doc := files[0].doc
-	view["key_masked"] = auth.MaskKey(files[0].key)
-	if v := strOf(doc["cc_user_name"]); v != "" {
-		view["identity"] = auth.MaskKey(v)
-	} else if v := strOf(doc["cc_user_id"]); v != "" {
-		view["identity"] = auth.MaskKey(v)
+	pick := files[0]
+	view["key_masked"] = auth.MaskKey(pick.key)
+	if pick.trust == auth.TrustAdHoc {
+		view["credential_source"] = "connect"
+	} else {
+		view["credential_source"] = "config"
 	}
-	if v := strOf(doc["cc_connected_at"]); v != "" {
-		view["connected_at"] = v
+
+	meta, hasMeta := s.readCCMeta(dir, inst, pick.key)
+	if hasMeta {
+		if meta.CCUserName != "" {
+			view["identity"] = auth.MaskKey(meta.CCUserName)
+		} else if meta.CCUserID != "" {
+			view["identity"] = auth.MaskKey(meta.CCUserID)
+		}
+		if meta.CCConnectedAt != "" {
+			view["connected_at"] = meta.CCConnectedAt
+		}
 	}
-	if v := strOf(doc["cc_plan"]); v != "" {
-		view["plan"] = v
+
+	var m *ccMeta
+	if hasMeta {
+		m = meta
 	}
-	if v := strOf(doc["cc_plan_error"]); v != "" {
-		view["plan_error"] = v
+	plan, planErr, stale := s.ccPlanFor(inst, pick.key, m)
+	if plan != "" {
+		view["plan"] = plan
+		if stale {
+			view["plan_stale"] = true
+		}
+	}
+	if planErr != "" {
+		view["plan_error"] = planErr
 	}
 	return view
 }
 
 // ccAdHocKeys returns the upstream keys of the instance's connect
 // credentials so the quota path can treat them like configured keys.
+// Configured keys already gate quota via inst.Keys — the ad-hoc keys are
+// appended so a signed-in account credential also gets a balance read.
 func (s *Service) ccAdHocKeys(inst *config.Instance) []string {
 	var keys []string
 	for _, f := range s.ccAdHocFiles(inst) {

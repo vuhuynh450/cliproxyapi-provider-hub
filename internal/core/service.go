@@ -111,6 +111,11 @@ type Service struct {
 	// recorded so connect-status can report connected/expired/error.
 	connMu      sync.Mutex
 	connections map[string]*ccSession
+
+	// planMu guards planCache: "inst\x00key" -> in-flight/cached account
+	// plan lookup for the account view (single-flight, 60 s TTL).
+	planMu    sync.Mutex
+	planCache map[string]*ccPlanEntry
 }
 
 // New constructs the service singleton.
@@ -123,6 +128,7 @@ func New(host Host, version string, opts Options) *Service {
 		skipMint:    opts.SkipMint,
 		noPush:      opts.SkipCatalogPush,
 		connections: map[string]*ccSession{},
+		planCache:   map[string]*ccPlanEntry{},
 	}
 	if opts.Secrets != nil {
 		s.sec = opts.Secrets

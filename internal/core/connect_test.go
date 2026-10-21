@@ -12,9 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"sync"
+
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
 
 // ccConfigYAML wires one commandcode instance (config key cfg-key-1) plus
@@ -94,8 +98,10 @@ func validCB(state, key string) map[string]any {
 }
 
 // TestConnectSessionLifecycle: connect → authorize_url → browser callback
-// → unsigned credential file saved (0600, no sig, cc_* extras) → listener
-// closed → connect-status reports connected. Logs must never carry the key.
+// → unsigned credential file saved (0600, no sig, canonical fields only —
+// the fake host strips extras like production) + account metadata in the
+// ccmeta sidecar → listener closed → connect-status reports connected.
+// Logs must never carry the key.
 func TestConnectSessionLifecycle(t *testing.T) {
 	host := newFakeHost(t)
 	s := newCCService(t, host)
@@ -126,7 +132,8 @@ func TestConnectSessionLifecycle(t *testing.T) {
 		t.Fatalf("callback ack = %v err=%v", ack, err)
 	}
 
-	// Credential file: minted name, unsigned, extras preserved, 0600.
+	// Credential file: minted name, unsigned, 0600, canonical fields only.
+	// Account extras must NOT be here — the host drops them on save.
 	name := auth.FileName("cc-1", "user_testkey_abcdef")
 	path := filepath.Join(host.authDir, name)
 	raw, err := os.ReadFile(path)
@@ -146,12 +153,40 @@ func TestConnectSessionLifecycle(t *testing.T) {
 	if cred["upstream_key"] != "user_testkey_abcdef" || cred["instance"] != "cc-1" {
 		t.Fatalf("credential doc = %s", raw)
 	}
-	if cred["cc_user_name"] != "Ada Lovelace" || cred["cc_key_name"] != "laptop" ||
-		cred["cc_connected_at"] == "" {
-		t.Fatalf("cc extras missing: %s", raw)
+	for k := range cred {
+		if strings.HasPrefix(k, "cc_") {
+			t.Fatalf("cc_* field survived canonicalization: %s", raw)
+		}
 	}
-	if cred["cc_plan_error"] == nil {
-		t.Fatalf("plan fetch against the stub upstream should report an error: %s", raw)
+
+	// Account metadata lives in the ccmeta sidecar (no .json suffix —
+	// the watcher and the credential scans must ignore it).
+	fp := auth.KeyShortID("user_testkey_abcdef")
+	metaName := "provider-hub.ccmeta-" + fp
+	metaPath := filepath.Join(host.authDir, metaName)
+	mraw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatalf("meta sidecar missing: %v", err)
+	}
+	if fi, _ := os.Stat(metaPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("meta mode = %o", fi.Mode().Perm())
+	}
+	var meta ccMeta
+	if err := json.Unmarshal(mraw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Instance != "cc-1" || meta.KeyFP != fp ||
+		meta.CCUserName != "Ada Lovelace" || meta.CCKeyName != "laptop" ||
+		meta.CCConnectedAt == "" {
+		t.Fatalf("meta = %s", mraw)
+	}
+	if meta.CCPlanError == "" {
+		t.Fatalf("plan fetch against the stub upstream should record an error: %s", mraw)
+	}
+	// Name/content guards: the sidecar must never look like a credential.
+	if strings.HasSuffix(metaName, ".json") || auth.IsMintedFileName(metaName) ||
+		strings.HasPrefix(metaName, auth.ProviderID+"-") || auth.IsOurs(mraw) {
+		t.Fatalf("meta file misidentified as a credential: %s", metaName)
 	}
 
 	// Status flips to connected; the listener is closed (second callback
@@ -297,9 +332,11 @@ func TestConnectSaveFailureRetry(t *testing.T) {
 	}
 }
 
-// TestDisconnectLifecycle: disconnect removes only the ad-hoc credential —
-// the config-keyed file stays — and reports 404 when none exists; a
-// second disconnect is also 404 (idempotent surface, no state to undo).
+// TestDisconnectLifecycle: disconnect removes only the ad-hoc credential
+// plus its ccmeta sidecar — the config-keyed file stays — and reports
+// 404 no_adhoc_credential once only signed/configured credentials remain
+// (a still-connected account cannot "disconnect" its config key); unknown
+// instances stay 404 not_found.
 func TestDisconnectLifecycle(t *testing.T) {
 	host := newFakeHost(t)
 	s := newCCService(t, host)
@@ -316,6 +353,10 @@ func TestDisconnectLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(host.authDir, adHoc)); err != nil {
 		t.Fatalf("ad-hoc file missing: %v", err)
 	}
+	metaPath := ccMetaPath(host.authDir, auth.KeyShortID("user_disc_1"))
+	if _, err := os.Stat(metaPath); err != nil {
+		t.Fatalf("meta sidecar missing: %v", err)
+	}
 	cfgFile := auth.FileName("cc-1", "cfg-key-1")
 	if _, err := os.Stat(filepath.Join(host.authDir, cfgFile)); err != nil {
 		t.Fatalf("config file missing: %v", err)
@@ -327,6 +368,9 @@ func TestDisconnectLifecycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(host.authDir, adHoc)); !os.IsNotExist(err) {
 		t.Fatalf("ad-hoc file survives disconnect: %v", err)
 	}
+	if _, err := os.Stat(metaPath); !os.IsNotExist(err) {
+		t.Fatalf("meta sidecar survives disconnect: %v", err)
+	}
 	if _, err := os.Stat(filepath.Join(host.authDir, cfgFile)); err != nil {
 		t.Fatalf("config-key file removed by disconnect: %v", err)
 	}
@@ -335,11 +379,16 @@ func TestDisconnectLifecycle(t *testing.T) {
 		t.Fatalf("post-disconnect status = %v", st)
 	}
 
-	// Second disconnect → 404 no_credential; unknown instance → 404.
+	// Second disconnect → 404 no_adhoc_credential: the minted config-key
+	// credential still connects the account and belongs to instance keys.
 	_, derr := s.DisconnectInstance("cc-1")
 	err = mustMgmtErr(t, nil, derr)
-	if err.(*management.Error).HTTPStatus != http.StatusNotFound || err.(*management.Error).Code != "no_credential" {
+	me := err.(*management.Error)
+	if me.HTTPStatus != http.StatusNotFound || me.Code != "no_adhoc_credential" {
 		t.Fatalf("second disconnect = %v", err)
+	}
+	if !strings.Contains(me.Message, "instance settings") {
+		t.Fatalf("no_adhoc_credential message unhelpful: %q", me.Message)
 	}
 	_, derr = s.DisconnectInstance("ghost")
 	err = mustMgmtErr(t, nil, derr)
@@ -386,19 +435,24 @@ func TestDisconnectSkipsForeignAndCrossBoundFiles(t *testing.T) {
 	cfg := write(auth.FileName("cc-1", "cfg-key-1"),
 		map[string]any{"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "cfg-key-1"})
 
-	// Only foreign/cross-bound files claim cc-1 → safe 404, nothing removed.
+	// Only foreign/cross-bound files claim cc-1 → safe 404, nothing
+	// removed. The instance's own minted credential keeps the account
+	// connected, so the code is no_adhoc_credential (not no_credential).
 	_, derr := s.DisconnectInstance("cc-1")
 	err := mustMgmtErr(t, nil, derr)
-	if e := err.(*management.Error); e.HTTPStatus != http.StatusNotFound || e.Code != "no_credential" {
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusNotFound || e.Code != "no_adhoc_credential" {
 		t.Fatalf("disconnect over foreign files = %v", err)
 	}
 	mustExist(foreign)
 	mustExist(cross)
 	mustExist(cfg)
 
-	// The same files must not count as "connected" either.
-	if v := s.ccAccountView(s.current().Config.Instances["cc-1"]); v["connected"] != false {
-		t.Fatalf("account connected over foreign files: %v", v)
+	// The same files must not count as connect credentials: the view
+	// picks the minted config key, not the foreign claimants.
+	v := s.ccAccountView(s.current().Config.Instances["cc-1"])
+	if v["connected"] != true || v["credential_source"] != "config" ||
+		v["key_masked"] != auth.MaskKey("cfg-key-1") {
+		t.Fatalf("account view over foreign files: %v", v)
 	}
 
 	// A genuine ad-hoc credential is removed; the guarded files survive.
@@ -475,22 +529,46 @@ func TestConnectAdapterGating(t *testing.T) {
 	}
 }
 
-// TestAccountView: inst.account reflects the on-disk connect credential —
-// connected/identity/key_masked/plan fields, omitted when absent — and
+// seedCCMeta writes a connect-meta sidecar directly (the shape
+// ccSaveCredential persists after a successful browser callback).
+func seedCCMeta(t *testing.T, host *fakeHost, meta ccMeta) {
+	t.Helper()
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(host.authDir, ccMetaPrefix+meta.KeyFP), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAccountView: inst.account reflects ANY accepted credential file —
+// the minted configured key alone already connects the account —
+// plus ccmeta sidecar identity/connected_at and a live/fallback plan.
 // connect_state:"waiting" surfaces while a session is in flight.
 func TestAccountView(t *testing.T) {
 	host := newFakeHost(t)
 	s := newCCService(t, host)
 	snap := s.current()
 
-	// Before connect: connected=false only.
+	// The minted config-key credential alone is a connected account
+	// (credential_source "config"); no meta → optional fields absent.
 	view := s.instanceViewWith(snap, nil, "cc-1")
 	acc, ok := view["account"].(map[string]any)
-	if !ok || acc["connected"] != false {
-		t.Fatalf("account view = %v", view["account"])
+	if !ok || acc["connected"] != true || acc["credential_source"] != "config" {
+		t.Fatalf("config-key account view = %v", view["account"])
 	}
-	if _, has := acc["key_masked"]; has {
-		t.Fatalf("key_masked on unconnected account: %v", acc)
+	if acc["key_masked"] != auth.MaskKey("cfg-key-1") {
+		t.Fatalf("config-key mask = %v", acc)
+	}
+	for _, f := range []string{"identity", "connected_at", "plan"} {
+		if _, has := acc[f]; has {
+			t.Fatalf("%s on meta-less config account: %v", f, acc)
+		}
+	}
+	// The stub upstream answers a bare 200 — live plan fails through.
+	if acc["plan_error"] == "" {
+		t.Fatalf("plan_error missing on stub upstream: %v", acc)
 	}
 
 	// Waiting session → connect_state.
@@ -503,26 +581,38 @@ func TestAccountView(t *testing.T) {
 		t.Fatalf("waiting account = %v", acc)
 	}
 
-	// Write a credential doc by hand (as a completed connect would) and
-	// re-render: connected + masked identity/key + plan fields.
-	doc := map[string]any{
+	// An ad-hoc credential takes view precedence (it is the signed-in
+	// account); identity/connected_at/plan come from its sidecar — the
+	// auth doc itself carries none of it after canonicalization.
+	raw, _ := json.Marshal(map[string]any{
 		"type": auth.ProviderID, "kind": auth.ProviderID,
-		"instance": "cc-1", "upstream_key": "user_view_1",
-		"name": "laptop", "cc_user_name": "Ada Lovelace",
-		"cc_key_name": "laptop", "cc_connected_at": "2026-01-01T00:00:00Z",
-		"cc_plan": "pro",
-	}
-	raw, _ := json.Marshal(doc)
+		"instance": "cc-1", "upstream_key": "user_view_1", "name": "laptop",
+		// These extras mirror what an OLD plugin wrote; canonicalization
+		// strips them on save, so the view must not depend on them.
+		"cc_user_name": "Ada Lovelace", "cc_connected_at": "2026-01-01T00:00:00Z",
+	})
 	if _, err := host.AuthSave(auth.FileName("cc-1", "user_view_1"), raw); err != nil {
 		t.Fatal(err)
 	}
+	seedCCMeta(t, host, ccMeta{
+		Instance: "cc-1", KeyFP: auth.KeyShortID("user_view_1"),
+		CCUserID: "u-1", CCUserName: "Ada Lovelace", CCKeyName: "laptop",
+		CCConnectedAt: "2026-01-01T00:00:00Z",
+		CCPlan:        "pro",
+	})
 	view = s.instanceViewWith(s.current(), nil, "cc-1")
 	acc = view["account"].(map[string]any)
-	if acc["connected"] != true || acc["plan"] != "pro" || acc["connected_at"] != "2026-01-01T00:00:00Z" {
-		t.Fatalf("connected account = %v", acc)
+	if acc["connected"] != true || acc["credential_source"] != "connect" ||
+		acc["connected_at"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("connect account = %v", acc)
 	}
 	if acc["key_masked"] != auth.MaskKey("user_view_1") || acc["identity"] != auth.MaskKey("Ada Lovelace") {
 		t.Fatalf("masking wrong: %v", acc)
+	}
+	// Live plan fails on the stub → meta plan is the fallback, flagged
+	// stale (its check timestamp is absent/aged) and error surfaced.
+	if acc["plan"] != "pro" || acc["plan_error"] == "" || acc["plan_stale"] != true {
+		t.Fatalf("fallback plan = %v", acc)
 	}
 	// No raw key/user material anywhere in the rendered view.
 	rawView, _ := json.Marshal(view)
@@ -651,6 +741,270 @@ instances:
 	}
 	if got, _, _ := sess.snapshot(); got != "cancelled" {
 		t.Fatalf("session status = %s", got)
+	}
+}
+
+// ccBillFixture serves the commandcode billing chain used by the
+// adapter's Balancer: whoami (no org → unscoped legs), subscriptions,
+// credits, usage. Mirrors the POC mock fixtures; setPlan flips the
+// reported planId so tests can exercise plan upgrades.
+type ccBillFixture struct {
+	mu     sync.Mutex
+	planID string
+	serve  *fakeUpstream
+}
+
+func newCCBillFixture(t *testing.T) *ccBillFixture {
+	t.Helper()
+	fx := &ccBillFixture{planID: "individual-pro-v1"}
+	fx.serve = &fakeUpstream{do: func(req upstream.Request) (upstream.Response, error) {
+		u, err := url.Parse(req.URL)
+		if err != nil {
+			return upstream.Response{StatusCode: 500}, nil
+		}
+		fx.mu.Lock()
+		plan := fx.planID
+		fx.mu.Unlock()
+		switch u.Path {
+		case "/alpha/whoami":
+			return upstream.Response{StatusCode: 200,
+				Body: []byte(`{"success":true,"user":{"id":"u-1","userName":"Ada"}}`)}, nil
+		case "/alpha/billing/subscriptions":
+			return upstream.Response{StatusCode: 200,
+				Body: []byte(`{"success":true,"data":{"planId":"` + plan + `","status":"active"}}`)}, nil
+		case "/alpha/billing/credits":
+			return upstream.Response{StatusCode: 200,
+				Body: []byte(`{"success":true,"credits":{"planId":"` + plan + `","monthlyCredits":400,"remainingMonthly":317.5}}`)}, nil
+		case "/alpha/usage/summary":
+			return upstream.Response{StatusCode: 200,
+				Body: []byte(`{"success":true,"totalCount":7,"totalCost":1.2}`)}, nil
+		}
+		return upstream.Response{StatusCode: 404, Body: []byte(`{"error":"no such endpoint"}`)}, nil
+	}}
+	return fx
+}
+
+func (f *ccBillFixture) setPlan(planID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.planID = planID
+}
+
+// TestAccountViewSignedAndConfiguredConnected: signed (minted) and
+// unsigned configured-key credentials both count as a connected account
+// with credential_source "config" — the production case where
+// host.canonicalized files carry no extras at all.
+func TestAccountViewSignedAndConfiguredConnected(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+	inst := s.current().Config.Instances["cc-1"]
+
+	// Minted file from Configure: signed, key in config → connected.
+	files := s.ccCredentialFiles(inst)
+	if len(files) != 1 || files[0].trust != auth.TrustSigned {
+		t.Fatalf("credential files = %+v", files)
+	}
+	acc := s.ccAccountView(inst)
+	if acc["connected"] != true || acc["credential_source"] != "config" ||
+		acc["key_masked"] != auth.MaskKey("cfg-key-1") {
+		t.Fatalf("signed credential account = %v", acc)
+	}
+
+	// A hand-dropped unsigned file for the SAME configured key classifies
+	// TrustConfigured — still "config" source, still connected.
+	raw, _ := json.Marshal(map[string]any{
+		"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "cfg-key-1",
+	})
+	if _, err := host.AuthSave("provider-hub-cc-1-drop.json", raw); err != nil {
+		t.Fatal(err)
+	}
+	files = s.ccCredentialFiles(inst)
+	var hasConfigured bool
+	for _, f := range files {
+		if f.trust == auth.TrustConfigured {
+			hasConfigured = true
+		}
+	}
+	if !hasConfigured || len(files) != 2 {
+		t.Fatalf("configured-key drop not classified: %+v", files)
+	}
+	acc = s.ccAccountView(inst)
+	if acc["connected"] != true || acc["credential_source"] != "config" {
+		t.Fatalf("configured credential account = %v", acc)
+	}
+}
+
+// TestAccountViewLivePlan: the account plan is fetched live through the
+// adapter's Balancer (covering configured keys that never passed through
+// ccSaveCredential), cached for the TTL, and refreshed afterwards — a
+// plan upgrade flips the view once both caches expire. The adapter's own
+// auxBalance singleton is invalidated first: its (BaseURL,key) cache key
+// collides with earlier tests that cached failures.
+func TestAccountViewLivePlan(t *testing.T) {
+	host := newFakeHost(t)
+	fx := newCCBillFixture(t)
+	up := fx.serve
+	s := New(host, "test", Options{Upstream: up, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(ccConfigYAML), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.current().Config.Instances["cc-1"]
+	invalidate := func() {
+		if inv, ok := providers.Lookup(inst.Adapter).(providers.BalanceInvalidator); ok {
+			inv.InvalidateBalance(inst)
+		}
+	}
+	invalidate()
+
+	// No meta at all — the configured key still resolves its plan live.
+	acc := s.ccAccountView(inst)
+	if acc["connected"] != true || acc["plan"] != "pro" {
+		t.Fatalf("live plan account = %v", acc)
+	}
+	if _, has := acc["plan_error"]; has {
+		t.Fatalf("plan_error on live success: %v", acc)
+	}
+	hits1 := up.hits
+	if hits1 == 0 {
+		t.Fatal("billing chain never called")
+	}
+
+	// Second render inside the TTL → cache hit, no further upstream call.
+	_ = s.ccAccountView(inst)
+	if up.hits != hits1 {
+		t.Fatalf("plan cache miss inside TTL: %d -> %d", hits1, up.hits)
+	}
+
+	// Upgrade the account plan, expire our cache + the adapter's balance
+	// cache, re-render → the live value lands (staleness fix).
+	fx.setPlan("individual-ultra")
+	s.planMu.Lock()
+	e := s.planCache["cc-1\x00cfg-key-1"]
+	if e == nil || e.done != nil {
+		s.planMu.Unlock()
+		t.Fatalf("cache entry missing/in-flight")
+	}
+	e.res.fetched = time.Now().Add(-2 * ccPlanCacheTTL)
+	s.planMu.Unlock()
+	invalidate()
+	acc = s.ccAccountView(inst)
+	if acc["plan"] != "max20" {
+		t.Fatalf("post-upgrade plan = %v", acc)
+	}
+	if up.hits <= hits1 {
+		t.Fatalf("expired cache did not refetch: %d -> %d", hits1, up.hits)
+	}
+
+	// Single-flight proof: concurrent renders collapse into one fetch.
+	s.planMu.Lock()
+	delete(s.planCache, "cc-1\x00cfg-key-1")
+	s.planMu.Unlock()
+	invalidate()
+	before := up.hits
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v := s.ccAccountView(inst)
+			if v["plan"] != "max20" {
+				t.Errorf("concurrent view plan = %v", v["plan"])
+			}
+		}()
+	}
+	wg.Wait()
+	if got := up.hits - before; got != 4 {
+		t.Fatalf("single-flight broken: %d upstream hits for 8 renders (want 4 billing legs)", got)
+	}
+}
+
+// TestCCMetaLifecycleStaleSweep: metas are created on connect, read back
+// through the view, and garbage-collected when their credential vanishes
+// — including corrupt sidecar garbage under our prefix — while metas of
+// other instances stay untouched.
+func TestCCMetaLifecycleStaleSweep(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+	inst := s.current().Config.Instances["cc-1"]
+
+	// Orphan sidecars: one claiming cc-1, one claiming a different
+	// instance (its credential must not be swept here), one corrupt blob.
+	seedCCMeta(t, host, ccMeta{Instance: "cc-1", KeyFP: "deadbeef01", CCUserName: "Ghost"})
+	seedCCMeta(t, host, ccMeta{Instance: "other-inst", KeyFP: "cafe0202", CCUserName: "Other"})
+	corruptPath := filepath.Join(host.authDir, ccMetaPrefix+"b1a2c3d4e5")
+	if err := os.WriteFile(corruptPath, []byte("{oops"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The view render runs the sweep: orphan meta files disappear except
+	// the foreign-instance one.
+	_ = s.ccAccountView(inst)
+	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+"deadbeef01")); !os.IsNotExist(err) {
+		t.Fatalf("orphan meta survived sweep: %v", err)
+	}
+	if _, err := os.Stat(corruptPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupt sidecar survived sweep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+"cafe0202")); err != nil {
+		t.Fatalf("foreign-instance meta swept: %v", err)
+	}
+
+	// A live credential's meta stays and is read by the view.
+	raw, _ := json.Marshal(map[string]any{
+		"type": auth.ProviderID, "instance": "cc-1", "upstream_key": "user_meta_1",
+	})
+	if _, err := host.AuthSave(auth.FileName("cc-1", "user_meta_1"), raw); err != nil {
+		t.Fatal(err)
+	}
+	seedCCMeta(t, host, ccMeta{
+		Instance: "cc-1", KeyFP: auth.KeyShortID("user_meta_1"),
+		CCUserID: "u-9", CCConnectedAt: "2026-02-02T00:00:00Z",
+	})
+	acc := s.ccAccountView(inst)
+	if acc["connected_at"] != "2026-02-02T00:00:00Z" || acc["identity"] != auth.MaskKey("u-9") {
+		t.Fatalf("live meta not read: %v", acc)
+	}
+	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+auth.KeyShortID("user_meta_1"))); err != nil {
+		t.Fatalf("live credential's meta swept: %v", err)
+	}
+
+	// Deleting the credential by hand (external prune) orphans its meta;
+	// the next view render reclaims it.
+	if err := os.Remove(filepath.Join(host.authDir, auth.FileName("cc-1", "user_meta_1"))); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.ccAccountView(inst)
+	if _, err := os.Stat(filepath.Join(host.authDir, ccMetaPrefix+auth.KeyShortID("user_meta_1"))); !os.IsNotExist(err) {
+		t.Fatalf("stale meta not swept after credential loss: %v", err)
+	}
+}
+
+// TestAuthSaveCanonicalizationMirror documents the fake host mirroring
+// the production canonical schema: plugin-side extras are dropped on
+// save while credential fields (incl. catalog_rev) survive.
+func TestAuthSaveCanonicalizationMirror(t *testing.T) {
+	host := newFakeHost(t)
+	raw := json.RawMessage(`{"type":"provider-hub","instance":"i","upstream_key":"k",
+		"sig":"s","catalog_rev":7,"cc_user_name":"x","cc_plan":"pro","bogus":1}`)
+	path, err := host.AuthSave("provider-hub-i-x.json", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	var doc map[string]any
+	if err := json.Unmarshal(got, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"type", "instance", "upstream_key", "sig", "catalog_rev"} {
+		if _, ok := doc[k]; !ok {
+			t.Fatalf("canonical field %s stripped: %s", k, got)
+		}
+	}
+	for _, k := range []string{"cc_user_name", "cc_plan", "bogus"} {
+		if _, ok := doc[k]; ok {
+			t.Fatalf("extra %s survived canonicalization: %s", k, got)
+		}
 	}
 }
 

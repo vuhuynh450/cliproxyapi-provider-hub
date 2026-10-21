@@ -1503,7 +1503,9 @@ EOF
 				fi
 
 				# T17h: disconnect removes the ad-hoc credential only;
-				# second disconnect is 404; config-key file stays.
+				# second disconnect is 404 (no_adhoc_credential — the
+				# minted config-key file stays and keeps the account
+				# connected via credential_source "config").
 				DOC=$(curl -sS --max-time 10 -X POST "$MGMT/instances/disconnect?id=cc-poc" \
 					-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
 				if echo "$DOC" | jq -e '.connected == false' >/dev/null 2>&1; then
@@ -1519,9 +1521,18 @@ EOF
 					|| bad "T17h2 repeat disconnect" "http=$DCODE2 want 404"
 				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
 				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
-				echo "$ACC" | jq -e '.connected == false' >/dev/null 2>&1 \
-					&& ok "T17h3 account connected=false after disconnect" \
-					|| bad "T17h3 post-disconnect account" "$(echo "$ACC" | head -c 120)"
+				# CC-2c: any accepted credential counts as connected —
+				# the minted config-key credential keeps the account
+				# connected (source "config", key masked, live plan read)
+				# after disconnect removed the ad-hoc connect credential.
+				if echo "$ACC" | jq -e '.connected == true' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.credential_source == "config"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.key_masked == "cc-k***1"' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.plan == "pro"' >/dev/null 2>&1; then
+					ok "T17h3 account connected via config credential after disconnect"
+				else
+					bad "T17h3 post-disconnect account" "$(echo "$ACC" | head -c 160)"
+				fi
 				CST=$(curl -sS --max-time 10 "$MGMT/instances/connect-status?id=cc-poc" \
 					-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
 				[ "$(echo "$CST" | jq -r '.state // ""' 2>/dev/null)" = "idle" ] \

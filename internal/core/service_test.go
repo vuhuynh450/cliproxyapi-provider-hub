@@ -26,11 +26,45 @@ type fakeHost struct {
 	logs    []string
 	saves   int
 	saveErr error // when set, AuthSave fails (connect retry-path tests)
+	// canonical mirrors the production host's auth.save behavior: fields
+	// outside the credential schema are dropped on write (verified on
+	// host v8.0.35 — cc_* extras never survive). Default true; tests
+	// needing raw-document storage disable it explicitly.
+	canonical bool
+}
+
+// canonicalAuthFields is the field set the production host preserves on
+// auth.save — the credential schema plus catalog_rev (verified on disk:
+// {disabled,instance,key_label,kind,name,sig,type,upstream_key,
+// catalog_rev?}; models stays because it is part of auth.Credential).
+var canonicalAuthFields = map[string]bool{
+	"type": true, "kind": true, "instance": true, "upstream_key": true,
+	"name": true, "disabled": true, "models": true, "sig": true,
+	"catalog_rev": true, "key_label": true,
+}
+
+// canonicalizeAuthDoc drops every field outside canonicalAuthFields —
+// the same filter the real host applies inside host.auth.save.
+func canonicalizeAuthDoc(doc json.RawMessage) json.RawMessage {
+	var fields map[string]any
+	if json.Unmarshal(doc, &fields) != nil {
+		return doc
+	}
+	for k := range fields {
+		if !canonicalAuthFields[k] {
+			delete(fields, k)
+		}
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return doc
+	}
+	return out
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
 	t.Helper()
-	return &fakeHost{authDir: t.TempDir()}
+	return &fakeHost{authDir: t.TempDir(), canonical: true}
 }
 
 func (h *fakeHost) EmitStream(_ string, _ []byte) error { return nil }
@@ -57,6 +91,9 @@ func (h *fakeHost) AuthSave(name string, doc json.RawMessage) (string, error) {
 		return "", h.saveErr
 	}
 	h.saves++
+	if h.canonical {
+		doc = canonicalizeAuthDoc(doc)
+	}
 	path := filepath.Join(h.authDir, name)
 	if err := os.WriteFile(path, doc, 0o600); err != nil {
 		return "", err
@@ -79,13 +116,21 @@ type fakeUpstream struct {
 	hits int
 	resp upstream.Response
 	err  error
+	// do, when set, answers each request — tests that need per-URL bodies
+	// (e.g. the commandcode billing chain) hook here.
+	do func(upstream.Request) (upstream.Response, error)
 }
 
-func (f *fakeUpstream) Do(_ context.Context, _ upstream.Request) (upstream.Response, error) {
+func (f *fakeUpstream) Do(_ context.Context, req upstream.Request) (upstream.Response, error) {
 	f.mu.Lock()
 	f.hits++
+	h := f.do
+	resp, err := f.resp, f.err
 	f.mu.Unlock()
-	return f.resp, f.err
+	if h != nil {
+		return h(req)
+	}
+	return resp, err
 }
 
 func (f *fakeUpstream) DoStream(_ context.Context, _ upstream.Request) (upstream.Stream, error) {
