@@ -120,3 +120,43 @@ Status: DONE.
 - `Balance`/`UsageReporter` không implement trong CC-1 — `connect.go`
   `ccPlanLookup` xử lý "adapter_unavailable" cleanly; nếu CC-2 muốn plan
   thật lúc connect cần adapter thêm `Balancer` (work tách riêng).
+
+## Addendum — amend binding 2 (catalog regen 1.86.3)
+
+- Owner xác nhận vendor approval (không còn ToS blocker) và yêu cầu catalog
+  generate từ `command-code@1.86.3` (npm dist-tags.latest, verify trực tiếp
+  registry) thay vì snapshot 1.84.0 của reference repo.
+- `x-command-code-version` giờ là `ccCompatVersion` — const tập trung cạnh
+  `commandCodeCatalogVersion` trong `commandcode_catalog.go`, alias
+  `= commandCodeCatalogVersion` (= `1.86.3`), comment provenance: "the
+  command-code CLI version this catalog + wire format is compatible with —
+  mirrors FACTS_PACKAGE_VERSION; CLI-identical, vendor-approved; bump khi
+  regen catalog". Không còn orphan literal.
+- Pipeline regen sống trong repo ta (preferred của owner):
+  `scripts/cccatalog/gen.py` được rework thành 2 mode — `--from-files`
+  (đọc `models.md` + `cli.mjs` của package, port `parse-facts.mjs` /
+  `parse-modalities.mjs` sang Python) và legacy `<ref-repo>`; thêm
+  `scripts/cccatalog/refresh.sh` (fetch registry dist-tags → unpkg
+  models.md + cli.mjs → gen.py `--prev` = catalog đang commit).
+- **Validation parser port**: `parse_input_modalities` Python cho output
+  byte-identical với `parse-modalities.mjs` (acorn) trên cli.mjs 1.86.3
+  (104 modelIds / 78 image / 100 contextWindows).
+- Kết quả catalog 1.86.3: **96 rows** (+5: `minimax/minimax-m3.1-flash`,
+  `...:free`, `ornith/ornith-1.5-122b`, `...:free`, `reflection/beam:free`;
+  −1: `stealth/cat-jam:free`), 74 image-capable, 94 reasoning entries
+  (13 false giữ nguyên), cost đầy đủ (0 missing cell).
+- **Ladder/port limits vs reference** (simplified rungs, đã ghi trong
+  docstring gen.py): RSC plan-pages rung không port (context: models.md →
+  cli contextWindow → carry-forward → loud fail); cost ladder = models.md
+  → carry-forward (chỉ id cũ, flag `costSource:"carried-forward"`) → nil
+  `"pending"`; models-page Caps Vision rung không port (modalities: cli.mjs
+  → carry-forward image flag → text-only). Classification = prev ∨ efforts
+  (any-true-wins), không qua RSC/Caps evidence.
+- **Carry-forward đã dùng**: context của `zai-org/GLM-5.1`,
+  `MiniMaxAI/MiniMax-M2.7`, `Qwen/Qwen3.6-Max-Preview`, `Qwen/Qwen3.6-Plus`
+  (1.86.3 models.md vẫn "—" + cli.mjs không có contextWindow) →
+  `contextSource:"carried-forward"`, giá trị 200000 từ catalog 1.84.0
+  (đúng rung LKG của reference ladder; 1.84.0 resolve qua RSC=200000).
+  Không field nào bị bịa: ornith pair không efforts → absent khỏi
+  reasoning map (pending), đúng contract.
+- Test cập nhật pin: 96/74/94 + `ccCompatVersion == "1.86.3"`.

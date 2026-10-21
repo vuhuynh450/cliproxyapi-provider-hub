@@ -187,14 +187,14 @@ func fastAdapter(t *testing.T) (*commandCode, *[]time.Duration) {
 // --- catalog ---------------------------------------------------------------
 
 func TestCCCatalogShape(t *testing.T) {
-	if len(commandCodeCatalog) != 92 {
-		t.Fatalf("catalog rows = %d, want 92", len(commandCodeCatalog))
+	if len(commandCodeCatalog) != 96 {
+		t.Fatalf("catalog rows = %d, want 96", len(commandCodeCatalog))
 	}
-	if len(ccImageModels) != 70 {
-		t.Fatalf("image models = %d, want 70", len(ccImageModels))
+	if len(ccImageModels) != 74 {
+		t.Fatalf("image models = %d, want 74", len(ccImageModels))
 	}
-	if len(ccReasoningCapability) != 92 {
-		t.Fatalf("reasoning rows = %d, want 92", len(ccReasoningCapability))
+	if len(ccReasoningCapability) != 94 {
+		t.Fatalf("reasoning rows = %d, want 94", len(ccReasoningCapability))
 	}
 	ids := map[string]bool{}
 	for _, e := range commandCodeCatalog {
@@ -206,8 +206,8 @@ func TestCCCatalogShape(t *testing.T) {
 		}
 		ids[e.id] = true
 	}
-	if ccCompatVersion != "1.84.0" {
-		t.Fatalf("ccCompatVersion = %q, want 1.84.0 (catalog build)", ccCompatVersion)
+	if ccCompatVersion != "1.86.3" {
+		t.Fatalf("ccCompatVersion = %q, want 1.86.3 (catalog build)", ccCompatVersion)
 	}
 }
 
@@ -216,8 +216,8 @@ func TestCCDiscoverModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverModels: %v", err)
 	}
-	if len(models) != 92 {
-		t.Fatalf("models = %d, want 92", len(models))
+	if len(models) != 96 {
+		t.Fatalf("models = %d, want 96", len(models))
 	}
 	byID := map[string]Model{}
 	for _, m := range models {
