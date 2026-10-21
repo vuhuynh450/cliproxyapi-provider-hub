@@ -1,0 +1,122 @@
+# Task CC-1 report — Command Code native adapter core
+
+Status: DONE.
+
+## Đã thực hiện
+
+### Seam / architecture
+- `providers.ExecutionDriver` (hook mới trong `providers.go`): `Drive` /
+  `DriveStream` — adapter sở hữu toàn bộ request path (transport selection,
+  retry, flip, pause_turn). Executor delegate sau `Prepare`:
+  `Prepared.driverFor()` + `Prepared.driverInput()` + `Prepared.classifyDriverError`
+  (`*providers.ExecError` → `StatusError` verbatim; lỗi khác → generic
+  `upstream_unavailable`). `RequestPreparer` bị skip khi adapter là driver.
+  `DriveStream` emit `chat.completion.chunk` frames (bare JSON hoặc
+  `data: `-prefixed theo `DriverInput.SSEPrefix`), kết thúc bằng `[DONE]`;
+  mid-stream failure → synthesized `{"error":{...,type:"upstream_error"}}`
+  doc + error close — mirror đúng semantics của `executor.pump`.
+- Chọn seam này vì 2/3 codec không OpenAI-shaped và legacy endpoint sống
+  ngoài `/v1/chat/completions` — đáp ứng "least executor surgery" của brief:
+  executor chỉ thêm ~70 dòng delegate, không sửa luồng passthrough cũ.
+
+### Transports (`commandcode.go`, `commandcode_transport.go`)
+- Provider API: `POST /provider/v1/chat/completions` (OpenAI dialect) và
+  `POST /provider/v1/messages` (Anthropic dialect, `claude-*`); legacy
+  `POST /alpha/generate`.
+- Sticky flip keyed `(inst.ID, model, sha256(key)[:8])` trên adapter —
+  `pinnedLegacy` map + mutex. `plan:"go"` pin upfront (`ccPlanAliases` đầy
+  đủ từ reference plans.ts). Version-gate 403 (minVersion / "out of date")
+  check trước plan-gate, fatal, không flip — `ccReadGate` exclusive.
+- Headers: legacy = Bearer + `x-command-code-version: 1.84.0` +
+  `x-cli-environment: production` + `x-project-slug` (slug từ instance ID —
+  hub không có cwd; stable + non-secret) + `x-taste-learning: true`.
+  Provider = Bearer + `x-cmd-zdr: 1` chỉ khi `zdr: true`. Không
+  User-Agent/x-session-id/traceparent.
+- Retry vocabulary port từ retry.ts: `ccClassifyHTTPFailure` (window-limit
+  trước → fatal; non-retryable status → fatal; Retry-After honoured ≤60s,
+  quá cap → `retry-after-cap` fatal; còn lại retryable-status),
+  `ccClassifyStreamError` (isRetryable flag > reported status > terminal
+  markers), ladder `max(1s, 500ms·2^attempt)` ≤10s, `maxRetries=2`.
+  Lỗi surface qua `ccToExecError` → `ExecError{Code,HTTPStatus,Retryable}`.
+- `pause_turn`: ≤5 continuations; legacy re-POST byte-identical body (đóng
+  băng 1 lần/call kể cả `threadId`); provider path append resumed assistant
+  turn (`ccCollectResumeBlocks` + signature/redacted_thinking/
+  reasoning_content rules; block không model được hoặc không resume được →
+  `resume-unsupported` 502 fatal). Held-finish / synthesized-usage /
+  `turnSettled` / `terminalEndsRead` semantics port đầy đủ.
+
+### Conversion (`commandcode_convert.go`, `commandcode_schema.go`)
+- `decodeChatRequest`: OpenAI client body → internal prompt; image parts
+  chỉ nhận `data:` URL, gate theo catalog `ccImageModels`, remote URL và
+  non-image MIME → `invalid_request`.
+- 3 body builders: `ccBuildOpenAIBody` (tools `{type:"function"}`, system
+  fold vào messages, `stream_options.include_usage`,
+  `reasoning_effort` snap theo efforts advertised), `ccBuildAnthropicBody`
+  (system `[{type:"text",cache_control:ephemeral}]`, `input_schema`),
+  `ccBuildLegacyBody` (frozen envelope: config stubs, `temperature` default
+  0.3, `max_tokens` cap 64000, `threadId` uuid). Unpaired tool call/result
+  drop (`ccPairedToolCallIDs`).
+- `toCCJSONSchema` port: `kind`/`variants`/`optional`/`nullable`/`literal`/
+  `enum`/`element` → clean JSON Schema; recursion bound thay cho
+  shared-reference set (input luôn là JSON tree).
+
+### Codecs (`commandcode_stream.go`)
+- Legacy parser stateless + finish guards ("other" không raw reason,
+  network-failure reason → raise). Finish-less terminal `{"type":"abort"}`.
+- OpenAI parser stateful: tool-call arg accumulation, `lastFinishReason`,
+  trailing `choices:[]` usage-only chunk chỉ terminal sau finish_reason.
+- Anthropic parser: content_block lifecycles, `partial_json` accumulate,
+  thinking `signature`/`redacted_thinking`, unmodelled-block tracking,
+  `message_delta`/`message_stop` terminal pair.
+- Usage mappers: legacy `totalUsage`, OpenAI cache-inclusive, Anthropic
+  cache-exclusive (input_total = input + cacheRead + cacheWrite).
+
+### Catalog + config
+- `scripts/cccatalog/gen.py` → `commandcode_catalog.go`: 92 entries, 70
+  image models, 92 reasoning rows; `commandCodeCatalogVersion =
+  ccCLIVersion = "1.84.0"`.
+- `config.Instance`/`Spec`/`rawInstance` += `Plan string`, `ZDR bool`
+  (YAML `plan`, `zdr`); `AdapterCommandCode` + default base URL
+  `https://api.commandcode.ai` + `NormalizeAdapter`.
+- `DiscoverModels` trả về toàn bộ catalog (availability do flip/403 quyết
+  định, không hide model).
+
+## File thay đổi
+
+- Mới: `internal/providers/commandcode.go`, `commandcode_transport.go`,
+  `commandcode_stream.go`, `commandcode_convert.go`,
+  `commandcode_schema.go`, `commandcode_gate.go`, `commandcode_emit.go`,
+  `commandcode_catalog.go` (generated), `scripts/cccatalog/gen.py`,
+  `internal/providers/commandcode{,_convert,_stream,_transport,_pause}_test.go`,
+  `.superpowers/sdd/commandcode/task-cc1-adapter-report.md`.
+- Sửa: `internal/providers/providers.go` (+ExecutionDriver types, registry,
+  callTimeout giữ nguyên), `internal/providers/providers_test.go` (adapter
+  count 2→3), `internal/core/executor/executor.go` (+delegate, errors
+  import), `internal/core/executor/stream.go` (+driverSink, driver
+  branch), `internal/core/config/config.go` (+Plan/ZDR).
+
+## Verify
+
+- `gofmt -l` clean; `go vet ./internal/...` clean;
+  `go test -race -count=1 ./internal/...` — tất cả package ok
+  (providers 9.3s: catalog/converter/codec/transport/flip/retry/pause/stream
+  fixtures, fakes only, không live network).
+
+## Còn lại / concerns
+
+- **Ngoài write-set, sửa tối thiểu trong WIP của lane CC-2** (untracked
+  `internal/core/connect.go` + `connect_test.go`) vì gate `go vet`/`go test`
+  yêu cầu xanh: (a) `srv.Close()` → graceful async `Shutdown` — `finish()`
+  chạy ngay trong `/callback` handler nên hard Close giết in-flight
+  response (EOF cho client) — bug thật; (b) drop session record khi
+  disconnect xóa credential — status treo "connected"; (c) 4 call-site test
+  `mustMgmtErr(t, f())` dùng multi-value trong arg list — không compile.
+  Không commit các file này; orchestrator cần merge tay nếu CC-2 cũng sửa.
+- `x-project-slug` derive từ instance ID thay vì cwd (hub không có project
+  path trên request path) — đã comment trong code.
+- Stream opens không đọc được response headers (host stream bridge drop) →
+  Retry-After trên stream path vẫn là documented gap, cùng giới hạn của
+  executor hiện hữu.
+- `Balance`/`UsageReporter` không implement trong CC-1 — `connect.go`
+  `ccPlanLookup` xử lý "adapter_unavailable" cleanly; nếu CC-2 muốn plan
+  thật lúc connect cần adapter thêm `Balancer` (work tách riêng).

@@ -23,6 +23,21 @@ type StreamSink interface {
 	Close(streamID, message string)
 }
 
+// driverSink adapts the executor's StreamSink (stream_id addressed) to the
+// providers.ChunkSink an ExecutionDriver consumes.
+type driverSink struct {
+	streamID string
+	sink     StreamSink
+}
+
+func (s *driverSink) Emit(payload []byte) error {
+	return s.sink.Emit(s.streamID, payload)
+}
+
+func (s *driverSink) Close(message string) {
+	s.sink.Close(s.streamID, message)
+}
+
 // ExecuteStream opens the upstream SSE stream synchronously (errors map to
 // http_status), then pumps chunks to the sink on the request's stream_id
 // and finishes with sink.Close.
@@ -44,6 +59,15 @@ func (e *Executor) ExecuteStream(ctx context.Context, req ExecRequest, streamID 
 		callCtx = context.Background()
 	}
 	callCtx = upstream.WithAllowPrivate(callCtx, p.Inst.AllowPrivateUpstream)
+	// Adapter-owned request path: the driver opens, decodes and pumps the
+	// stream itself (retries, transport flips, continuations included).
+	if d := p.driverFor(); d != nil {
+		sinkAdapter := &driverSink{streamID: streamID, sink: sink}
+		if err := d.DriveStream(callCtx, e.Upstream, p.driverInput(req, NeedsSSEPrefix(req)), sinkAdapter); err != nil {
+			return nil, p.classifyDriverError(err)
+		}
+		return http.Header{"Content-Type": []string{"text/event-stream"}}, nil
+	}
 	stream, err := e.Upstream.DoStream(callCtx, p.upstreamRequest(req.HostCallbackID))
 	if err != nil {
 		return nil, classifyTransportError(p, err)

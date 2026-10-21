@@ -203,12 +203,86 @@ type UsageReporter interface {
 	Usage(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
 }
 
+// --- Execution driver (adapter-owned request path) -------------------------
+
+// ExecError is an adapter's classified execution failure. The executor maps
+// it onto the RPC envelope error verbatim ({Code,Message,HTTPStatus,
+// Retryable}); adapters return it for failures whose classification the
+// generic upstreamStatusError table cannot express (plan gates, usage-window
+// limits, truncated streams). Any non-ExecError a driver returns falls back
+// to the generic mapping.
+type ExecError struct {
+	Code       string
+	Message    string
+	HTTPStatus int
+	Retryable  bool
+}
+
+func (e *ExecError) Error() string { return e.Message }
+
+// DriverInput carries the prepared request context an ExecutionDriver
+// needs. Body is the client's chat-completions JSON after model rewrite
+// and stream forcing (the same Prepared.Payload the generic path would
+// POST); the driver is responsible for converting it into the adapter's
+// own wire shape.
+type DriverInput struct {
+	Inst          *Instance
+	Key           string
+	UpstreamModel string
+	// PublicModel is the "<instance>/<model>" id stamped onto emitted
+	// chunks and the assembled non-stream response.
+	PublicModel string
+	Body        []byte
+	// HostCallbackID binds host-side cancellation (client disconnect) to
+	// the upstream call; propagated onto every request the driver sends.
+	HostCallbackID string
+	// SSEPrefix reports whether stream chunks keep their "data: " framing
+	// (translated client protocols) or go out as bare JSON (chat
+	// completions path — the host frames them itself).
+	SSEPrefix bool
+}
+
+// ExecResult is a completed non-streaming exchange: the assembled
+// chat.completion JSON the client receives.
+type ExecResult struct {
+	Payload []byte
+}
+
+// ChunkSink receives one downstream frame per call; a non-nil error means
+// the client is gone and the driver must stop the upstream work. Close is
+// exactly-once, message "" on success or the failure wording on error.
+// Matches executor.StreamSink semantics.
+type ChunkSink interface {
+	Emit(payload []byte) error
+	Close(message string)
+}
+
+// ExecutionDriver is an optional adapter hook that owns the whole request
+// path for an instance: transport selection, request shaping, streaming
+// decode, retry and continuation policies. The executor delegates to it
+// instead of its own single-shot POST when the resolved adapter implements
+// it. Adapters with dialects the generic OpenAI passthrough cannot express
+// (Command Code's dual Provider-API/legacy transport) implement it; plain
+// OpenAI-compatible adapters never need it.
+type ExecutionDriver interface {
+	// Drive performs the request end-to-end and returns the assembled
+	// response. Retries and transport flips are the driver's own policy.
+	Drive(ctx context.Context, up upstream.Upstream, in DriverInput) (*ExecResult, error)
+	// DriveStream performs the streaming request end-to-end: it opens the
+	// upstream stream, decodes it, and emits client-shaped chunks to sink —
+	// including retries, transport flips and turn continuations — then
+	// closes the sink. It may return an error before the stream opens
+	// (envelope error); once open, failures are delivered through the sink
+	// instead. Implementation may spawn a goroutine for the pump.
+	DriveStream(ctx context.Context, up upstream.Upstream, in DriverInput, sink ChunkSink) error
+}
+
 // discoveryTimeout bounds one catalog fetch; discovery is a background
 // poll, never on the request path.
 const discoveryTimeout = 30 * time.Second
 
 // callTimeout bounds auxiliary adapter calls (/api/show enrich, balance)
-// so a slow endpoint cannot stall a discovery pass.
+// — never the request path.
 const callTimeout = 8 * time.Second
 
 // registry maps canonical adapter IDs to implementations. Registration is
@@ -217,6 +291,7 @@ const callTimeout = 8 * time.Second
 var registry = map[string]Adapter{
 	config.AdapterOpenAICompat: openAICompat{},
 	config.AdapterOllamaCloud:  newOllamaCloud(),
+	config.AdapterCommandCode:  newCommandCode(),
 }
 
 // Lookup returns the adapter for a canonical adapter ID (see

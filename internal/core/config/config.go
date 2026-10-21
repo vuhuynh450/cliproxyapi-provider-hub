@@ -42,7 +42,17 @@ type Instance struct {
 	// service re-saves its auth files with disabled:true so the host
 	// unregisters them.
 	Disabled bool
-	KeySet   map[string]struct{} // normalized keys, for status/dedup only
+	// Plan is an optional Command Code plan pin (adapter-specific). Only
+	// "go" (and its aliases) selects the legacy /alpha/generate transport
+	// upfront; every other value — or none — starts on the Provider API,
+	// where the plan-gate 403 fallback still applies. Ignored by other
+	// adapters.
+	Plan string
+	// ZDR opts the instance into Command Code zero data retention
+	// (adapter-specific): Provider API requests carry `x-cmd-zdr: 1`.
+	// Ignored by other adapters.
+	ZDR    bool
+	KeySet map[string]struct{} // normalized keys, for status/dedup only
 }
 
 // Config is the validated plugin configuration.
@@ -96,6 +106,12 @@ type rawInstance struct {
 	AllowPrivateUpstreamSnake bool `yaml:"allow_private_upstream"`
 	// Disabled keeps the config but retracts credentials/models.
 	Disabled bool `yaml:"disabled"`
+	// Plan pins the Command Code transport selection (adapter-specific,
+	// e.g. "go" selects the legacy gateway upfront).
+	Plan string `yaml:"plan"`
+	// ZDR opts the Command Code instance into zero data retention
+	// (adapter-specific; sends x-cmd-zdr: 1 on Provider API requests).
+	ZDR bool `yaml:"zdr"`
 }
 
 var knownTopLevelKeys = map[string]struct{}{
@@ -109,6 +125,9 @@ const (
 	AdapterOpenAICompat = "openai-compat"
 	AdapterOpenAIChat   = "openai-chat"
 	AdapterOllamaCloud  = "ollamacloud"
+	// AdapterCommandCode is the native Command Code adapter (dual
+	// Provider-API/legacy transport; see docs/COMMANDCODE_INTEGRATION_RESEARCH.md).
+	AdapterCommandCode = "commandcode"
 )
 
 // Model-discovery poll bounds.
@@ -124,6 +143,7 @@ const (
 // providers package) to avoid an import cycle.
 var DefaultBaseURLs = map[string]string{
 	AdapterOllamaCloud: "https://ollama.com",
+	AdapterCommandCode: "https://api.commandcode.ai",
 }
 
 // NormalizeAdapter maps a configured adapter name to its canonical form
@@ -134,6 +154,8 @@ func NormalizeAdapter(name string) (string, bool) {
 		return AdapterOpenAICompat, true
 	case AdapterOllamaCloud:
 		return AdapterOllamaCloud, true
+	case AdapterCommandCode:
+		return AdapterCommandCode, true
 	}
 	return "", false
 }
@@ -239,6 +261,10 @@ type Spec struct {
 	RefreshInterval      string // "30s", "5m" or seconds
 	AllowPrivateUpstream bool
 	Disabled             bool
+	// Plan and ZDR are adapter-specific knobs (Command Code); see the
+	// Instance field docs.
+	Plan string
+	ZDR  bool
 }
 
 func specFromRaw(id string, ri rawInstance) Spec {
@@ -268,6 +294,8 @@ func specFromRaw(id string, ri rawInstance) Spec {
 		RefreshInterval:      refresh,
 		AllowPrivateUpstream: ri.AllowPrivateUpstream || ri.AllowPrivateUpstreamSnake,
 		Disabled:             ri.Disabled,
+		Plan:                 strings.TrimSpace(ri.Plan),
+		ZDR:                  ri.ZDR,
 	}
 }
 
@@ -332,6 +360,8 @@ func BuildInstance(spec Spec, strict bool) (*Instance, []Issue, error) {
 		RefreshInterval:      interval,
 		AllowPrivateUpstream: allowPrivate,
 		Disabled:             spec.Disabled,
+		Plan:                 spec.Plan,
+		ZDR:                  spec.ZDR,
 	}
 	for _, k := range spec.Keys {
 		k = strings.TrimSpace(k)

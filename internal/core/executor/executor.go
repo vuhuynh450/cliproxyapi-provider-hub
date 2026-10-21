@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -169,7 +170,10 @@ func (e *Executor) Prepare(req ExecRequest, stream bool) (Prepared, error) {
 	// legacy aliases in hand-built (non-parsed) instances.
 	if adapterID, _ := config.NormalizeAdapter(inst.Adapter); adapterID != "" {
 		if adapter := providers.Lookup(adapterID); adapter != nil {
-			if prep, ok := adapter.(providers.RequestPreparer); ok {
+			// An adapter that owns its whole request path (ExecutionDriver)
+			// shapes the wire body itself — preparer rules do not apply.
+			_, drives := adapter.(providers.ExecutionDriver)
+			if prep, ok := adapter.(providers.RequestPreparer); ok && !drives {
 				if out, warnings := prep.PrepareChatRequest(body, stream); len(out) > 0 {
 					p.Payload = out
 					p.Warnings = warnings
@@ -210,6 +214,50 @@ func rewriteModelFieldOnly(body []byte, publicModel string) ([]byte, error) {
 	return json.Marshal(doc)
 }
 
+// driverFor resolves the adapter's ExecutionDriver hook, when the
+// instance's adapter owns its request path.
+func (p Prepared) driverFor() providers.ExecutionDriver {
+	adapterID, _ := config.NormalizeAdapter(p.Inst.Adapter)
+	if adapterID == "" {
+		return nil
+	}
+	if adapter := providers.Lookup(adapterID); adapter != nil {
+		if d, ok := adapter.(providers.ExecutionDriver); ok {
+			return d
+		}
+	}
+	return nil
+}
+
+// driverInput assembles the DriverInput for one resolved request.
+func (p Prepared) driverInput(req ExecRequest, ssePrefix bool) providers.DriverInput {
+	return providers.DriverInput{
+		Inst:           p.Inst,
+		Key:            p.UpstreamKey,
+		UpstreamModel:  p.UpstreamModel,
+		PublicModel:    req.Model,
+		Body:           p.Payload,
+		HostCallbackID: req.HostCallbackID,
+		SSEPrefix:      ssePrefix,
+	}
+}
+
+// classifyDriverError maps a driver's error onto the envelope. The
+// adapter's own ExecError carries its classification verbatim; anything
+// else falls back to the generic unreachable-upstream mapping (transport
+// errors are transient from the host's view).
+func (p Prepared) classifyDriverError(err error) *StatusError {
+	var ee *providers.ExecError
+	if errors.As(err, &ee) {
+		status := ee.HTTPStatus
+		if status <= 0 {
+			status = http.StatusBadGateway
+		}
+		return &StatusError{Code: ee.Code, Message: ee.Message, HTTPStatus: status, Retryable: ee.Retryable}
+	}
+	return classifyTransportError(p, err)
+}
+
 // upstreamRequest builds the transport-neutral upstream POST.
 func (p Prepared) upstreamRequest(callbackID string) upstream.Request {
 	return upstream.Request{
@@ -239,6 +287,18 @@ func (e *Executor) Execute(ctx context.Context, req ExecRequest) (ExecResponse, 
 	callCtx = upstream.WithAllowPrivate(callCtx, p.Inst.AllowPrivateUpstream)
 	callCtx, cancel := context.WithTimeout(callCtx, upstreamTimeout)
 	defer cancel()
+	// Adapter-owned request path: the driver performs the whole exchange
+	// (transport selection, retries) and returns the assembled document.
+	if d := p.driverFor(); d != nil {
+		res, err := d.Drive(callCtx, e.Upstream, p.driverInput(req, false))
+		if err != nil {
+			return ExecResponse{}, p.classifyDriverError(err)
+		}
+		return ExecResponse{
+			Payload: res.Payload,
+			Headers: http.Header{"Content-Type": []string{"application/json"}},
+		}, nil
+	}
 	resp, err := e.Upstream.Do(callCtx, p.upstreamRequest(req.HostCallbackID))
 	if err != nil {
 		return ExecResponse{}, classifyTransportError(p, err)

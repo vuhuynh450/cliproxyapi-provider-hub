@@ -126,10 +126,10 @@ func TestDiscoverUpstreamErrors(t *testing.T) {
 
 func TestAdaptersRegistered(t *testing.T) {
 	got := Adapters()
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("adapters = %v", got)
 	}
-	for _, name := range []string{config.AdapterOpenAICompat, config.AdapterOllamaCloud} {
+	for _, name := range []string{config.AdapterOpenAICompat, config.AdapterOllamaCloud, config.AdapterCommandCode} {
 		if Lookup(name) == nil {
 			t.Fatalf("adapter %q not registered", name)
 		}
