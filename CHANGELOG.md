@@ -4,6 +4,48 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-10-21
+
+### Fixed
+
+- **`no_plan` trên tài khoản Command Code Go** — root cause live-verified:
+  subscription thật trả `planId: "individual-go-v1"` (SKU mới, cùng pattern
+  pro→pro-v1 của reference issue #162) không có trong alias table. Thêm
+  `individual-go-v1`→`go` vào cả hai bảng `ccPlanAliases` kèm provenance.
+- **Plan không còn bị chặn bởi billing chain đầy đủ**: interface
+  `PlanReporter` mới — plan chain riêng `whoami → subscriptions → credits`
+  (fallback), `usage/summary` không bao giờ chặn resolve plan; per-leg
+  timeouts trong budget 30s thay cho cap 10s có thể cắt một subscriptions
+  leg ~7s. `whoami`-ok cache org scope per credential, `whoami`-fail retry
+  (reference #245).
+- **Error taxonomy thay `no_plan` chung chung**: `account` view có
+  `billing_status` (`ok|timeout|unauthorized|forbidden|rate_limited|
+  unavailable|error`), `plan_status` (`verified|stale|missing|unknown`),
+  `plan_error` + `plan_error_detail` — phân biệt subscription thiếu /
+  không active / planId lạ / lỗi mạng / credential bị từ chối.
+- **Cache plan trung thực hơn**: success TTL 60s / failure TTL 15s (lỗi
+  không đậu 1 phút), single-flight giữ nguyên; cache per-credential evict
+  qua `CredentialInvalidator` trên mọi removal path + lazy bound 30 phút
+  (không leak khi rotate/xoá credential). Fetch plan chạy detached để
+  client-cancel không poison cache cho waiter khác.
+
+### Added
+
+- `POST /instances/plan-refresh?id=` — force-refresh plan của một instance
+  commandcode (invalidate plan cache + balance cache adapter rồi resolve
+  lại), adapter-gated, idempotent, trả account view mới nhất.
+- UI: nút **Kiểm tra kết nối** gọi plan-refresh thật (không chỉ đọc
+  connect-status); lỗi plan hiển thị tiếng Việt theo nguyên nhân thay vì
+  mã kỹ thuật; plan stale gắn nhãn "(lần xác minh trước)"; pin
+  `plan:` trong config hiển thị "Gói cấu hình … (chưa xác minh)".
+
+### Verification
+
+- POC fixtures nay là shape THẬT của billing API (subscriptions
+  `data.planId:"individual-go-v1"`, credits không `planId`, whoami
+  `org:null`) — T17 assert `plan=="go"` trên planId thật; đây là
+  regression test bắt được đúng bug này.
+
 ## [0.2.2] - 2026-10-21
 
 ### Added

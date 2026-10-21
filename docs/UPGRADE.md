@@ -3,9 +3,26 @@
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
 **v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5**,
-**v0.1.5 → v0.1.6**, **v0.1.6 → v0.1.7**, **v0.1.7 → v0.2.0** (và
+**v0.1.5 → v0.1.6**, **v0.1.6 → v0.1.7**, **v0.1.7 → v0.2.0**,
+**v0.2.0 → v0.2.1**, **v0.2.1 → v0.2.2**, **v0.2.2 → v0.2.3** (và
 rollback ngược lại — đã verify `staging.sh` S3/S4 và hot-swap live trên
 production).
+
+## v0.2.2 → v0.2.3
+
+- **Không có breaking change**: fix `no_plan` + plan chain nội bộ;
+  `account` view thêm `billing_status`/`plan_status`/`plan_error_detail` —
+  additive, client cũ bỏ qua.
+- **Endpoint mới**: `POST /instances/plan-refresh?id=` (commandcode only);
+  nút "Kiểm tra kết nối" giờ refresh thật thay vì chỉ đọc trạng thái.
+- **Plan cũ trong ccmeta sidecar** vẫn là fallback `plan_stale` — sau
+  upgrade, plan đúng (`go`) sẽ ghi đè ở lần resolve đầu tiên; không cần
+  nhập lại credential.
+- **Hot-swap giống các bản trước**: copy `provider-hub-v0.2.3.so` → touch
+  config → verify `active_version=0.2.3` → rồi mới xoá `.so` cũ.
+- **Rollback**: `.so` v0.2.2 + trigger reload; dữ liệu tương thích ngược
+  hoàn toàn (alias/taxonomy chỉ ảnh hưởng cách resolve, không đổi format
+  lưu trữ).
 
 ## v0.1.7 → v0.2.0
 
