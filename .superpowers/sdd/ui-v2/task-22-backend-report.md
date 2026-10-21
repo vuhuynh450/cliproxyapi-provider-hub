@@ -56,3 +56,21 @@ Status: **DONE** · Date: 2026-10-21
 
 - Uncommitted WIP exists under `internal/management/assets/app.{js,css}` (frontend session) — left untouched per scope.
 - Mock `/api/usage` enforces strict param validation (400 on unknown params) mirroring upstream docs; if a test later needs `scope=team` support, extend `handleUsage`.
+
+## Review fix pass
+
+Review `.superpowers/sdd/ui-v2/review-22-backend.md` → APPROVE_WITH_NOTES (6 Minor).
+
+**Fixed:**
+
+- **#1** `resetOllamaCloud` now clears `a.usage` (`59186b7`) — prevents stale usage entries leaking between `-count=N` runs.
+
+**Skipped (with justification):**
+
+- **#2** per-key usage doubles upstream calls: spec-conformant — usage is account-scoped but keys may belong to different accounts; 1m cache + Retry-After honor + graceful `usage_error` already cover the 429 risk (document-only).
+- **#3** strict-type drop on malformed doc: verified upstream schema always sends correct types; atomic per-entry drop is safe.
+- **#4** `balance_usd:0`/`used_usd` omitempty artifacts: brief-specified tags; upstream always sends both fields.
+- **#5** HTTP-date Retry-After: upstream documents seconds only; unparseable falls back to default TTL (safe direction).
+- **#6** mock scope/throttle parity: POC fixture limitation only, no production impact.
+
+Verify: gofmt clean, `go vet ./...` clean, `go test -race -count=1 ./internal/...` all ok.
