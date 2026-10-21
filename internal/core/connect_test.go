@@ -505,6 +505,104 @@ func TestDisconnectCancelsWaitingSession(t *testing.T) {
 	}
 }
 
+// TestConnectCancelSession: connect-cancel is the server-side abort for
+// the browser flow — a waiting session finishes "cancelled" (status maps
+// to idle, account.connect_state clears, the loopback listener shuts down
+// so its port frees for the next connect), the call is idempotent on a
+// terminal session, never removes stored credentials, and reports
+// 404 no_session / 400 unsupported_adapter / 404 not_found appropriately.
+func TestConnectCancelSession(t *testing.T) {
+	host := newFakeHost(t)
+	s := newCCService(t, host)
+
+	// Never connected → 404 no_session.
+	_, cerr := s.ConnectCancelInstance("cc-1")
+	err := mustMgmtErr(t, nil, cerr)
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusNotFound || e.Code != "no_session" {
+		t.Fatalf("cancel with no session = %v", err)
+	}
+	// Adapter gating: non-commandcode → 400, unknown instance → 404 —
+	// both before any session lookup.
+	_, cerr = s.ConnectCancelInstance("plain")
+	err = mustMgmtErr(t, nil, cerr)
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusBadRequest || e.Code != "unsupported_adapter" {
+		t.Fatalf("non-cc cancel = %v", err)
+	}
+	_, cerr = s.ConnectCancelInstance("ghost")
+	err = mustMgmtErr(t, nil, cerr)
+	if e := err.(*management.Error); e.HTTPStatus != http.StatusNotFound || e.Code != "not_found" {
+		t.Fatalf("ghost cancel = %v", err)
+	}
+
+	// Cancel a waiting session.
+	doc, err := s.ConnectInstance(context.Background(), "cc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback, _ := ccCallbackParts(t, doc["authorize_url"].(string))
+	cdoc, err := s.ConnectCancelInstance("cc-1")
+	if err != nil || cdoc["state"] != "cancelled" {
+		t.Fatalf("cancel = %v err=%v", cdoc, err)
+	}
+	st, _ := s.ConnectInstanceStatus("cc-1")
+	if st["state"] != "idle" {
+		t.Fatalf("post-cancel status = %v (contract: cancelled → idle)", st)
+	}
+	if acc := s.ccAccountView(s.current().Config.Instances["cc-1"]); acc["connect_state"] != nil {
+		t.Fatalf("account still waiting after cancel: %v", acc)
+	}
+	// The loopback listener shut down — its port is free for the next
+	// connect attempt (session finish() also stops the TTL timer).
+	waitForCond(t, "listener close after cancel", func() bool {
+		_, err := http.Post(callback, "application/json", strings.NewReader(`{}`))
+		return err != nil
+	})
+
+	// Idempotent: a second cancel on the terminal session answers
+	// {state:"cancelled"} again, not an error.
+	cdoc, err = s.ConnectCancelInstance("cc-1")
+	if err != nil || cdoc["state"] != "cancelled" {
+		t.Fatalf("repeat cancel = %v err=%v", cdoc, err)
+	}
+
+	// A fresh connect afterwards gets a brand-new session (the cancelled
+	// record is never reused).
+	doc2, err := s.ConnectInstance(context.Background(), "cc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc2["authorize_url"] == doc["authorize_url"] {
+		t.Fatalf("connect after cancel reused the cancelled session: %v", doc2)
+	}
+	st, _ = s.ConnectInstanceStatus("cc-1")
+	if st["state"] != "waiting" {
+		t.Fatalf("post-reconnect status = %v", st)
+	}
+
+	// Cancel aborts the FLOW only — a stored credential survives. Complete
+	// the new session's callback, then cancel: the ad-hoc file stays and
+	// the account remains connected.
+	callback, state := ccCallbackParts(t, doc2["authorize_url"].(string))
+	resp := postCallback(t, callback, validCB(state, "user_cancel_keep"))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("callback status = %d", resp.StatusCode)
+	}
+	if _, err := s.ConnectCancelInstance("cc-1"); err != nil {
+		t.Fatalf("cancel on terminal session = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(host.authDir, auth.FileName("cc-1", "user_cancel_keep"))); err != nil {
+		t.Fatalf("cancel removed the ad-hoc credential: %v", err)
+	}
+	st, _ = s.ConnectInstanceStatus("cc-1")
+	if st["state"] != "connected" {
+		t.Fatalf("post-cancel status on connected session = %v", st)
+	}
+	if acc := s.ccAccountView(s.current().Config.Instances["cc-1"]); acc["connected"] != true {
+		t.Fatalf("account lost its credential after cancel: %v", acc)
+	}
+}
+
 // TestConnectAdapterGating: non-commandcode adapters cannot connect (400)
 // and report a bare idle status; unknown instances 404 on all three ops.
 func TestConnectAdapterGating(t *testing.T) {

@@ -71,6 +71,10 @@ func (f *fakeBackend) ConnectInstanceStatus(id string) (map[string]any, error) {
 	f.calls = append(f.calls, "connect-status:"+id)
 	return f.view, f.err
 }
+func (f *fakeBackend) ConnectCancelInstance(id string) (map[string]any, error) {
+	f.calls = append(f.calls, "connect-cancel:"+id)
+	return f.view, f.err
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -86,21 +90,22 @@ func TestRoutesRegistration(t *testing.T) {
 		t.Fatalf("resources = %+v (Menu feeds the CPAMC sidebar)", reg.Resources)
 	}
 	want := map[string]string{
-		"GET " + StatusPath:                "",
-		"GET " + InstancesPath:             "",
-		"POST " + InstancesPath:            "",
-		"PUT " + InstancesPath:             "",
-		"DELETE " + InstancesPath:          "",
-		"POST " + InstanceDisablePath:      "",
-		"POST " + InstanceEnablePath:       "",
-		"POST " + InstanceRefreshPath:      "",
-		"POST " + InstanceQuotaPath:        "",
-		"GET " + InstanceModelsPath:        "",
-		"POST " + InstanceKeysPath:         "",
-		"DELETE " + InstanceKeysPath:       "",
-		"POST " + InstanceConnectPath:      "",
-		"GET " + InstanceConnectStatusPath: "",
-		"POST " + InstanceDisconnectPath:   "",
+		"GET " + StatusPath:                 "",
+		"GET " + InstancesPath:              "",
+		"POST " + InstancesPath:             "",
+		"PUT " + InstancesPath:              "",
+		"DELETE " + InstancesPath:           "",
+		"POST " + InstanceDisablePath:       "",
+		"POST " + InstanceEnablePath:        "",
+		"POST " + InstanceRefreshPath:       "",
+		"POST " + InstanceQuotaPath:         "",
+		"GET " + InstanceModelsPath:         "",
+		"POST " + InstanceKeysPath:          "",
+		"DELETE " + InstanceKeysPath:        "",
+		"POST " + InstanceConnectPath:       "",
+		"GET " + InstanceConnectStatusPath:  "",
+		"POST " + InstanceDisconnectPath:    "",
+		"POST " + InstanceConnectCancelPath: "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -552,11 +557,11 @@ func TestHandleBackendError(t *testing.T) {
 	}
 }
 
-// TestConnectEndpoints covers the browser-connect trio added for the
+// TestConnectEndpoints covers the browser-connect routes added for the
 // commandcode adapter (CC-2): POST /instances/connect returns the
 // backend's {authorize_url, expires_at} doc, GET /instances/connect-status
 // polls the session state, POST /instances/disconnect removes the ad-hoc
-// credential. Id resolution (?id= or body "id") matches the other
+// credential, POST /instances/connect-cancel aborts the session. Id resolution (?id= or body "id") matches the other
 // instance-scoped routes; connect-status must be dispatched before the
 // /instances/connect suffix ("connect-status" ends with neither — but the
 // suffix list orders it before "/instances/connect" so the longer suffix
@@ -634,6 +639,40 @@ func TestConnectEndpoints(t *testing.T) {
 	resp = Handle(context.Background(), http.MethodPost, base+InstanceDisconnectPath, url.Values{"id": {"cc-9"}}, nil, b)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("disconnect 404: status = %d", resp.StatusCode)
+	}
+
+	// POST connect-cancel?id= → backend doc verbatim ({state:"cancelled"});
+	// other methods 405; missing id → missing_id; backend 404 passes
+	// through (no_session). Suffix check: connect-cancel must not route to
+	// connect, and connect must not match the cancel suffix.
+	b = newBackend()
+	b.view = map[string]any{"state": "cancelled"}
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceConnectCancelPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "connect-cancel:cc-1" {
+		t.Fatalf("connect-cancel: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	if err := json.Unmarshal(resp.Body, &doc); err != nil || doc["state"] != "cancelled" {
+		t.Fatalf("connect-cancel body: %s", resp.Body)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+InstanceConnectCancelPath, url.Values{"id": {"x"}}, nil, b)
+	if resp.StatusCode != http.StatusMethodNotAllowed || len(b.calls) != 0 {
+		t.Fatalf("GET connect-cancel: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceConnectCancelPath, nil, nil, b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("connect-cancel missing id: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "no_session", "no connect session")
+	resp = Handle(context.Background(), http.MethodPost, base+InstanceConnectCancelPath, url.Values{"id": {"cc-1"}}, nil, b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("connect-cancel no_session: status = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if e, _ := doc["error"].(map[string]any); e["code"] != "no_session" {
+		t.Fatalf("connect-cancel error = %s", resp.Body)
 	}
 }
 

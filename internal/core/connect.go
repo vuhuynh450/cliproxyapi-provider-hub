@@ -279,6 +279,44 @@ func (s *Service) ConnectInstanceStatus(id string) (map[string]any, error) {
 	return map[string]any{"state": "idle"}, nil
 }
 
+// ConnectCancelInstance aborts the in-flight browser connect session of a
+// commandcode instance — the server-side counterpart of the UI's cancel
+// button, which otherwise only stops the client poll and leaves the
+// loopback listener holding its port until the TTL fires. A waiting
+// session is finished as "cancelled" (listener shuts down, port frees,
+// connect-status reports idle); an already-terminal session (connected/
+// expired/error) answers the same {state:"cancelled"} so a double-click
+// stays harmless — matching disconnect's session handling but keeping
+// the session record (its terminal status remains truthful). 404
+// no_session when nothing was ever started. Stored credentials are
+// never touched — this only ends the browser flow; disconnect removes
+// credentials.
+func (s *Service) ConnectCancelInstance(id string) (map[string]any, error) {
+	inst := s.current().Config.Instances[id]
+	if inst == nil {
+		return nil, management.Err(http.StatusNotFound, "not_found", "instance "+id+" not found")
+	}
+	// Same adapter gate as ConnectInstance/DisconnectInstance.
+	if inst.Adapter != config.AdapterCommandCode {
+		return nil, management.Err(http.StatusBadRequest, "unsupported_adapter",
+			fmt.Sprintf("connect-cancel is only supported for the %s adapter", config.AdapterCommandCode))
+	}
+
+	s.connMu.Lock()
+	sess := s.connections[id]
+	if sess != nil {
+		if st, _, _ := sess.snapshot(); st == "waiting" {
+			sess.finish("cancelled", "")
+		}
+	}
+	s.connMu.Unlock()
+
+	if sess == nil {
+		return nil, management.Err(http.StatusNotFound, "no_session", "no connect session for instance "+id)
+	}
+	return map[string]any{"state": "cancelled"}, nil
+}
+
 // cancelConnectSessions finishes waiting sessions whose instance vanished
 // from the effective config or became disabled — a connect callback can
 // never save a credential for an instance that no longer exists.

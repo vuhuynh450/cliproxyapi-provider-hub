@@ -92,6 +92,10 @@ const (
 	// InstanceDisconnectPath removes the ad-hoc account credential of an
 	// instance (POST ?id=) — config-listed keys are never touched.
 	InstanceDisconnectPath = InstancesPath + "/disconnect"
+	// InstanceConnectCancelPath aborts the instance's in-flight browser
+	// connect session (POST ?id=) — frees the loopback listener port;
+	// stored credentials are never touched.
+	InstanceConnectCancelPath = InstancesPath + "/connect-cancel"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -248,6 +252,9 @@ type Backend interface {
 	DisconnectInstance(id string) (map[string]any, error)
 	// ConnectInstanceStatus reports the current connect session state.
 	ConnectInstanceStatus(id string) (map[string]any, error)
+	// ConnectCancelInstance aborts the instance's in-flight browser
+	// connect session (credentials are never removed).
+	ConnectCancelInstance(id string) (map[string]any, error)
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -271,6 +278,7 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: InstanceConnectPath, Description: "start browser connect flow (?id=)"},
 			{Method: http.MethodGet, Path: InstanceConnectStatusPath, Description: "connect session state (?id=)"},
 			{Method: http.MethodPost, Path: InstanceDisconnectPath, Description: "remove the ad-hoc account credential (?id=)"},
+			{Method: http.MethodPost, Path: InstanceConnectCancelPath, Description: "abort the in-flight browser connect session (?id=)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -293,7 +301,8 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	for _, cand := range []string{
 		"/instances/disable", "/instances/enable", "/instances/refresh",
 		"/instances/quota", "/instances/models", "/instances/keys",
-		"/instances/connect-status", "/instances/connect", "/instances/disconnect",
+		"/instances/connect-status", "/instances/connect-cancel",
+		"/instances/connect", "/instances/disconnect",
 		"/instances", "/status",
 	} {
 		if strings.HasSuffix(path, cand) {
@@ -487,6 +496,20 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		view, err := b.DisconnectInstance(id)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case suffix == "/instances/connect-cancel":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		id, err := instanceID(query, body)
+		if err != nil {
+			return errResp(err)
+		}
+		view, err := b.ConnectCancelInstance(id)
 		if err != nil {
 			return errResp(err)
 		}
