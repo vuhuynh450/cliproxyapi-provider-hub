@@ -4,6 +4,71 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-10-21
+
+New adapter: **Command Code** (`commandcode`) — `api.commandcode.ai`,
+API-key credential (`user_...`), ported from the verified
+`opencode-cmd-provider` reference (MIT, community plugin).
+**No breaking changes** — existing adapters unchanged.
+
+### Added
+
+- **Adapter `commandcode`**: dual upstream transport — Provider API
+  (`/provider/v1/messages` Anthropic dialect for `claude-*`,
+  `/provider/v1/chat/completions` for others) and legacy gateway
+  `POST /alpha/generate` (required for Go plan). Sticky transport flip on
+  403 `upgrade_required`; `plan:"go"` instance pin selects legacy
+  upfront; legacy 403 = fatal version-gate (never flips back).
+- **96-model embedded catalog** generated from `command-code@1.86.3`
+  (npm dist-tags.latest; self-contained `scripts/cccatalog/` pipeline —
+  `refresh.sh` re-fetches registry→unpkg when upstream bumps).
+  `ccCompatVersion` is a single pinned const tracking the CLI the wire
+  format targets.
+- **Three SSE codecs** (legacy CC `text-*`/`finish`/`abort`, OpenAI
+  deltas incl. non-terminal usage-only chunks, Anthropic
+  `content_block_*`/`message_stop`); `pause_turn` continuation ≤5
+  (legacy byte-identical re-POST; provider appended turn with
+  reasoning/thinking metadata preserved); retry classification per
+  reference (`Retry-After` honored, window-limit 429s fatal);
+  tool JSON-schema normalization; image data-URL inputs gated on
+  catalog modalities; `zdr` opt-in header.
+- **Browser connect flow**: `POST instances/connect?id=` spins a
+  one-shot loopback listener (127.0.0.1:5959+10, state-checked, 5min
+  cap); studio callback persists an ad-hoc credential via `TrustAdHoc`,
+  publishes `model.for_auth`, bumps `catalog_rev`. `POST .../disconnect`
+  deletes only provably-ad-hoc cc credentials (IsOurs + cross-instance
+  KeySet guards); `GET .../connect-status` drives the UI poll.
+  Manual `user_...` key entry still works via normal instance keys.
+- **`inst.account`** view block: connected/plan/identity(masked)/
+  key_masked/connect_state — plan resolved through the billing chain.
+- **Balancer + Normalizer + UsageReporter + Invalidator**:
+  `whoami?limits=1` → `billing/subscriptions` + `billing/credits` +
+  `usage/summary` (orgId-scoped, per-leg degrade, 1min cache,
+  Retry-After-aware) → existing `NormalizedBalance`/`UsageStats` →
+  quota tab works unchanged.
+- **Provider Manager UI**: Command Code adapter card + create form
+  (optional `user_...` key), "Tài khoản" tab with connect flow
+  (authorize_url → new tab, poll connect-status honoring expires_at),
+  connected card (plan/identity/key_masked), disconnect confirm,
+  disabled-state handling. i18n en+vi parity.
+
+### Fixed
+
+- `upstream.Stream` now exposes `Headers()` — host ABI v8.0.35 already
+  sent headers on `do_stream`; `Retry-After` on failed stream opens is
+  finally honored (previously dead code path).
+- `Service.Stop` finishes pending connect sessions — no loopback
+  listener leak.
+- `poc/run_poc.sh`: `flock` serialization + clean `runtime/` wipe —
+  stale auth/plugins from parallel runs caused false failures.
+
+### Security
+
+- Connect listener binds 127.0.0.1 only; state required; 64KB body cap;
+  `user_*` key-shape check; no tokens in logs/responses/URLs.
+- Disconnect can never remove config-keyed or foreign-claimed files
+  (adapter-gated to `commandcode`).
+
 ## [0.1.7] - 2026-10-21
 
 Reset-countdown precision + honest "models used this quota week" section.

@@ -3,8 +3,25 @@
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
 **v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5**,
-**v0.1.5 → v0.1.6**, **v0.1.6 → v0.1.7** (và rollback ngược lại — đã
-verify `staging.sh` S3/S4 và hot-swap live trên production).
+**v0.1.5 → v0.1.6**, **v0.1.6 → v0.1.7**, **v0.1.7 → v0.2.0** (và
+rollback ngược lại — đã verify `staging.sh` S3/S4 và hot-swap live trên
+production).
+
+## v0.1.7 → v0.2.0
+
+- **Không có breaking change**: thêm adapter `commandcode` (credential,
+  transports, catalog, billing, UI account tab) — additive; các adapter
+  cũ (ollamacloud, openaicompat) không đổi behavior.
+- **Quan trọng — instance mới**: connect flow yêu cầu browser chạy
+  cùng host với plugin (loopback 127.0.0.1). Deploy remote → dùng manual
+  API-key entry (create form).
+- `upstream.Stream` có `Headers()` mới — additive trên interface nội bộ,
+  không ảnh hưởng host ABI.
+- **Hot-swap giống 0.1.7**: copy `provider-hub-v0.2.0.so` → touch config
+  → verify `active_version=0.2.0` → rồi mới xoá `.so` cũ.
+- **Rollback**: `.so` v0.1.7 + trigger reload; commandcode instances
+  không được adapter registry v0.1.7 nhận diện — xoá instance
+  commandcode trước khi rollback, hoặc để nó inert (không crash).
 
 ## v0.1.6 → v0.1.7
 
