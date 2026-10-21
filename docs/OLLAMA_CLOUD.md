@@ -109,16 +109,36 @@ plugins:
   cuối + đóng stream **với error** (không `[DONE]` giả) — T13b.
 - Client disconnect → host cancel → upstream stream đóng ≤ ~5s (T14b).
 
-## 7. Quota (`/api/balance`)
+## 7. Quota (`/api/balance`) & Usage (`/api/usage`)
 
 - Adapter implement `Balancer`: `GET /api/balance` per key, **cache 60s**
-  (endpoint giới hạn 10 req/min/user [docs]).
+  (endpoint giới hạn 10 req/min/user [docs]); 429 kèm `Retry-After`
+  (giây) → error-cache TTL nới theo header (cap 5m).
+- Response `/api/balance` có **hai shape** (`included` là oneOf — verify
+  live + docs.ollama.com 2026-10-21):
+  - Legacy plan: `included.{session,weekly}.{remaining_percent,resets_at}`
+    (`remaining_percent` = **còn lại**, 0–100 float).
+  - Credits plan: `included.{balance_usd,allowance_usd,period{from,until}}`.
+  `purchased.balance_usd` luôn có thể có (0 là giá trị thật).
+- `BalanceNormalizer` (optional iface) map raw → `NormalizedBalance`
+  (`session/weekly{remaining_percent,used_percent,resets_at}`,
+  `credits{allowance_usd,balance_usd,used_usd,period_*}`,
+  `purchased{balance_usd}`); absent → không serialize (không fabricate 0).
+- `UsageReporter` (optional iface): `GET /api/usage?range=7d&group_by=model`
+  per key — scope **account** (không có per-key); `totals.request_count`
+  + `groups[]{model,request_count,usage_usd?}` (≤10, legacy chỉ có
+  request_count — token/usd omitted) + `buckets[]` ngày. Cache chung TTL
+  với balance; `InvalidateBalance` xóa cả hai.
 - Surface 1: `GET .../instances`/`/status` → `instances[].quota` —
-  `{ "<masked-key>": {"balance": <raw balance doc>} }`.
+  `{ "<masked-key>": {"balance": <raw>, "normalized": {...}, "usage": {...},
+  "error"|"usage_error": "..."} }`; `POST /instances/quota?id=` =
+  force-refresh (invalidate → view mới).
 - Surface 2: `quota.fetch` (capability `quota_provider`) → host
   `/v0/management/quota/fetch` → flatten document thành metrics:
   `included_balance_usd`, `included_allowance_usd`, `purchased_balance_usd`,
   … (`*_usd` → `format:currency` USD). `quota.reset` → 501 `not_supported`.
+- Root cause + verify đầy đủ của lỗi "Không có dữ liệu hạn mức"
+  (nested-vs-flat parser gap): `docs/OLLAMA_QUOTA_DEBUG.md`.
 
 ## 8. Error mapping
 

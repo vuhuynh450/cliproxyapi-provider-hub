@@ -2,9 +2,32 @@
 
 Quy trình nâng/hạ cấp plugin `.so` trên một host CLIProxyAPI đang chạy.
 Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → v0.1.2**,
-**v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5** (và rollback
-ngược lại — đã verify `staging.sh` S3/S4 và hot-swap live trên
-production).
+**v0.1.2 → v0.1.3**, **v0.1.3 → v0.1.4**, **v0.1.4 → v0.1.5**,
+**v0.1.5 → v0.1.6** (và rollback ngược lại — đã verify `staging.sh` S3/S4
+và hot-swap live trên production).
+
+## v0.1.5 → v0.1.6
+
+- **Không có breaking change**: ABI `schema_version: 6`, plugin id,
+  config schema, auth file, overlay, secret ring, mọi endpoint hiện có
+  không đổi. `quota.<masked>` trong instance view chỉ **thêm** trường
+  `normalized`/`usage`/`usage_error` (`balance`/`error` giữ nguyên) —
+  client cũ đọc `balance` vẫn đúng; UI mới có fallback flat-path cho
+  backend ≤0.1.5.
+- **Hot-swap giống 0.1.5**: copy `provider-hub-v0.1.6.so` vào
+  `plugins.dir`, xoá `.so` cũ, trigger config reload; host log
+  `plugin hot reloaded active_version=0.1.6`. Lưu ý: xoá `.so` đang
+  active TRƯỚC khi host reload đã quan sát gây shutdown trên một host —
+  luôn copy file mới (tên khác) trước, trigger reload, rồi mới xoá bản
+  cũ (v0.1.4→0.1.5 trên prod: copy → rm cũ → touch config, hoạt động
+  đúng; host POC có lần shutdown khi `.so` bị xoá khỏi dir giữa chừng —
+  restart nhanh, không mất dữ liệu).
+- Thay đổi chức năng: Quota tab hiển thị session/weekly/credits/purchased
+  + usage theo model (upstream: `/api/balance` + `/api/usage`, verify
+  live + docs.ollama.com). Không đổi request path/executor/discovery.
+- Rollback: `.so` v0.1.5 + trigger reload — UI cũ đọc `balance` raw như
+  trước (bug parse cũ sẽ hiện lại "Không có dữ liệu" trên quota tab; chỉ
+  ảnh hưởng hiển thị).
 
 ## v0.1.4 → v0.1.5
 

@@ -4,6 +4,43 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-10-21
+
+Ollama Cloud quota & usage dashboard — fixes the "Không có dữ liệu hạn
+mức" root cause (verified: fetch succeeded, but the nested real
+`/api/balance` document never matched the UI's flat-key parser) and adds
+per-model usage stats. **No breaking changes** — ABI `schema_version: 6`,
+plugin id, config schema, auth/overlay/secret formats, every existing
+endpoint unchanged; `quota.<key>` entries only gain fields.
+
+### Added
+
+- **Normalized quota DTO** (`BalanceNormalizer` optional adapter
+  interface): `quota.<masked>.normalized` carries
+  `session{remaining_percent,used_percent,resets_at?}` /
+  `weekly{…}` (legacy plans) and `credits{allowance_usd,balance_usd,
+  used_usd,period_from,period_until}` (credits plans) plus
+  `purchased{balance_usd}` — absent fields omitted, real zeros kept.
+- **Usage stats** (`UsageReporter` optional interface):
+  `quota.<masked>.usage` from `GET /api/usage?range=7d&group_by=model`
+  (verified official API): `request_count`, `groups[]` per-model counts,
+  `buckets[]` daily trend; token/USD fields appear only when the plan
+  reports them. Account-scoped — rendered per credential, never summed.
+  `usage_error` isolates usage failures from balance state.
+- **UI Quota tab** becomes a real dashboard: used-percentage progress
+  bars (the old bar painted *remaining* — fixed), reset countdowns from
+  `resets_at`, credits window with period, purchased `$0.00` renders
+  verbatim, "Models used this week" list + daily request strip; distinct
+  skeleton/error/stale/unsupported/empty states; pre-0.1.6 backends still
+  render via the legacy flat path.
+
+### Changed
+
+- 429 `Retry-After` honored: balance/usage error-cache TTL extends to the
+  advertised delay (cap 5m) instead of the default 1m.
+- Mock upstream emits the real nested balance shape + `/api/usage`
+  (tests updated — the old flat fixture was reproducing our own bug).
+
 ## [0.1.5] - 2026-10-20
 
 UI v2.1: polish & UX hardening — fixes the toolbar overlap when embedded

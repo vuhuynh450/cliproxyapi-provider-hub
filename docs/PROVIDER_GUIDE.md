@@ -134,6 +134,21 @@ type RequestPreparer interface {
 type Balancer interface {
     Balance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
 }
+
+// Tùy chọn — invalidate cache balance+usage của instance (v0.1.5+):
+type BalanceInvalidator interface {
+    InvalidateBalance(inst *Instance)
+}
+
+// Tùy chọn — map raw balance doc → normalized UI DTO (v0.1.6+):
+type BalanceNormalizer interface {
+    NormalizeBalance(raw json.RawMessage) *NormalizedBalance
+}
+
+// Tùy chọn — usage stats account-scoped per credential (v0.1.6+):
+type UsageReporter interface {
+    Usage(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
+}
 ```
 
 - `upstream.Upstream` = transport của plugin (`Do`, `DoStream`) —
