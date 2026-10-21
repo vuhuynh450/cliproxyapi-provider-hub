@@ -1431,14 +1431,14 @@ EOF
 
 				ACC=$(cc_get | jq -c '.instances[]? // empty | select(.id=="cc-poc") | .account' 2>/dev/null)
 				[ -z "$ACC" ] && ACC=$(cc_get | jq -c '.account' 2>/dev/null)
-				# plan source is the adapter's Balancer — CC-1 has not landed
-				# it yet, so "pro" is asserted when present while
-				# adapter_unavailable stands in until then.
+				# Plan comes from the adapter's Balancer (whoami →
+				# subscriptions/credits ladder); the mock reports
+				# individual-pro-v1 → "pro". No degraded fallback.
 				if echo "$ACC" | jq -e '.connected == true' >/dev/null 2>&1 \
 					&& echo "$ACC" | jq -e '.key_masked == "user***y"' >/dev/null 2>&1 \
-					&& echo "$ACC" | jq -e '(.plan == "pro") or (.plan_error == "adapter_unavailable")' >/dev/null 2>&1 \
+					&& echo "$ACC" | jq -e '.plan == "pro"' >/dev/null 2>&1 \
 					&& ! echo "$ACC" | grep -q 'user_poc_key\|Poc User'; then
-					ok "T17e account view: connected + masked key/identity (+plan or adapter_unavailable)"
+					ok "T17e account view: connected + masked key/identity + plan=pro"
 				else
 					bad "T17e account view" "$(echo "$ACC" | head -c 200)"
 				fi

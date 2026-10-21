@@ -160,3 +160,46 @@ Status: DONE.
   Không field nào bị bịa: ornith pair không efforts → absent khỏi
   reasoning map (pending), đúng contract.
 - Test cập nhật pin: 96/74/94 + `ccCompatVersion == "1.86.3"`.
+
+## Addendum — CC-1b Balancer (gap-fill sau khi CC-2 land)
+
+- `commandcode` giờ implement đủ `Balancer` + `BalanceNormalizer` +
+  `BalanceInvalidator` + `UsageReporter` (`commandcode_balance.go`).
+- **Chain** (reference `rates-usage/usage.ts`, port): `GET
+  /alpha/whoami?limits=1` trước → wave song song `billing/subscriptions`,
+  `billing/credits`, `usage/summary` — tất cả scope `?orgId=` khi whoami
+  trả org. **Chỉ Bearer** đi kèm (verified usage.ts getJson — spoof header
+  chỉ thuộc `/alpha/generate`). Per-leg timeout 25s (reference
+  REQUEST_TIMEOUT_MS); deadline caller (ccPlanTimeout 10s) vẫn thắng.
+- **Degrade theo leg** (ADR-0011): whoami fail = fail cả chain (identity);
+  leg khác fail → absent khỏi composite + `"errors"` sidecar; 0 leg thành
+  công = error. Composite `{"whoami","subscriptions","credits","usage"}`
+  khớp ladder `ccPlanIDFromBalance` của connect (subscriptions.status-
+  gated → credits.credits.planId fallback) — `account.plan` giờ resolve
+  "pro" qua đường CC-2 sẵn có, không cần method bổ sung.
+- **NormalizeBalance**: Session/Weekly từ `credits.windowLimits`
+  (fallback `whoami.limits`), `% = used/cap·100` (upstream không publish
+  remaining%), `resets_at` = resetAt epoch theo EPOCH_MS_FLOOR (giây <1e12
+  ≤ ms) → RFC3339. Credits = `credits.credits.monthlyCredits/
+  remainingMonthly` (+UsedUSD derive, cents-rounded), period từ
+  subscriptions.data.currentPeriod{Start,End}. Purchased =
+  `purchasedCredits` clamp ≥0.
+- **UsageReporter**: `/alpha/usage/summary` → canonical
+  `{totals:{request_count,usage_usd,input_tokens,output_tokens}}` mà
+  `parseUsageStats` đọc; upstream chỉ có cycle totals (không per-model
+  groups/buckets) → Groups/Buckets absent, Weekly-derived window không
+  materialize. `totalMonthlyCredits`/`periodBasis` thuộc billing, không
+  map.
+- **Cache**: `auxBalance`/`auxUsage` keyed `BaseURL\x00key`, TTL 1min
+  (ollamacloud convention), lỗi cũng cache; 429 → Retry-After TTL override
+  (cap 5min, reuse `retryAfterTTL`). `InvalidateBalance` xóa prefix
+  instance → nút quota refresh tái dùng được.
+- **Tests** (`commandcode_balance_test.go`, fixtures mirror POC mocks):
+  full chain + org-scoped wave + plan ladder compat + normalized windows/
+  credits/purchased; subscriptions 404 → credits fallback + errors sidecar;
+  whoami 401 → chain error, không wave; all-legs-failed → error; cache TTL
+  (2 vòng = 5 hits) + invalidator; 429 Retry-After pin cache; usage
+  canonical totals; interface assertions.
+- T17e siết lại: assert `.plan == "pro"` (comment + message cập nhật).
+  `connect_test.go` comment stale "pre-CC-1" sửa (kỳ vọng giữ nguyên —
+  stub upstream của test fail → `fetch_failed`).

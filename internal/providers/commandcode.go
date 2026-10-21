@@ -58,6 +58,13 @@ const (
 type commandCode struct {
 	mu           sync.Mutex
 	pinnedLegacy map[string]bool
+	// auxBalance/auxUsage cache the account-level billing reads
+	// (Balancer/UsageReporter) per BaseURL+"\x00"+key — same entry type
+	// and TTL rules as ollamacloud (balanceTTL default, 429 Retry-After
+	// override).
+	auxBalance map[string]balanceEntry
+	auxUsage   map[string]balanceEntry
+	balanceTTL time.Duration
 	// sleep is the retry-wait hook; tests replace it to keep the ladder
 	// instant.
 	sleep func(ctx context.Context, d time.Duration) error
@@ -66,6 +73,9 @@ type commandCode struct {
 func newCommandCode() *commandCode {
 	return &commandCode{
 		pinnedLegacy: map[string]bool{},
+		auxBalance:   map[string]balanceEntry{},
+		auxUsage:     map[string]balanceEntry{},
+		balanceTTL:   time.Minute,
 		sleep:        ccSleep,
 	}
 }

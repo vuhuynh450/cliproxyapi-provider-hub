@@ -151,7 +151,7 @@ func TestConnectSessionLifecycle(t *testing.T) {
 		t.Fatalf("cc extras missing: %s", raw)
 	}
 	if cred["cc_plan_error"] == nil {
-		t.Fatalf("plan fetch should report an error pre-CC-1: %s", raw)
+		t.Fatalf("plan fetch against the stub upstream should report an error: %s", raw)
 	}
 
 	// Status flips to connected; the listener is closed (second callback
