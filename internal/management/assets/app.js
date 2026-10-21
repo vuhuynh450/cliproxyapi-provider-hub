@@ -2550,6 +2550,7 @@ function ccConnect() {
   api("/instances/connect?id=" + encodeURIComponent(inst.id),
     { method: "POST", body: "{}" }).then(function(r) {
     if (!detail.conn || detail.conn.instId !== inst.id) return;
+    if (conn.cancelledFor === inst.id) return; // cancelled while POST in flight
     var url = (r && typeof r.authorize_url === "string") ? r.authorize_url : "";
     var exp = (r && typeof r.expires_at === "string") ? Date.parse(r.expires_at) : NaN;
     conn.expiresAt = isNaN(exp) ? null : exp;
@@ -2566,6 +2567,7 @@ function ccConnect() {
     renderAccountPanel();
   }).catch(function(e) {
     if (!detail.conn || detail.conn.instId !== inst.id) return;
+    if (conn.cancelledFor === inst.id) return; // cancelled while POST in flight
     if (isAuthErr(e)) { conn.phase = "idle"; renderAccountPanel(); return; }
     conn.phase = "error";
     conn.error = e && e.message ? String(e.message) : t("acc.error");
@@ -2580,6 +2582,13 @@ function ccCancelWait() {
   // user cancelled — do not auto-resume from a stale server "waiting" state
   conn.cancelledFor = conn.instId;
   renderAccountPanel();
+  // Best-effort: kill the in-flight backend session now instead of letting it
+  // run out the 5-minute TTL. Fire-and-forget — 404 (no_session) and any other
+  // failure are tolerated; the local cancel above is the source of truth.
+  if (conn.instId) {
+    api("/instances/connect-cancel?id=" + encodeURIComponent(conn.instId),
+      { method: "POST", body: "{}" }).catch(function() {});
+  }
 }
 function ccCheck(inst) {
   var conn = connState();
