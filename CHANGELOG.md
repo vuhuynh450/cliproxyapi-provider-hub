@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-10-21
+
+Hotfix — Command Code account view trên production host.
+
+### Fixed
+
+- **Host canonicalizes credential docs**: `host.auth.save` trên CLIProxyAPI
+  thật drop mọi field ngoài canonical schema → `cc_plan`/`cc_user_name`/
+  `cc_connected_at` trong auth file bị xoá ngay lúc save (unit/POC không
+  thấy vì fake host ghi raw JSON). Connect metadata giờ nằm trong sidecar
+  `provider-hub.ccmeta-<fp>` (non-.json, invisible to watcher + sweeps).
+- **`account.connected` cho minted credentials**: view chỉ đếm file
+  unsigned ad-hoc → instance có key trong config (signed credential) bị
+  báo "chưa kết nối" dù calls chạy được. Giờ `connected` = mọi accepted
+  credential + `credential_source` (`"connect"`/`"config"`).
+- **Plan live-fetch**: `cc_plan` không còn là chữa cháy lúc connect —
+  `ccPlanFor` fetch qua Balancer với single-flight 60s, meta sidecar làm
+  fallback (`plan_stale`); configured-key instances cũng lấy được plan.
+- **Plan flicker + GC races**: mọi path (cache-fail, waiters, fetch-fail)
+  qua một resolve point; ccmeta sweep fail-closed — lỗi `AuthList`/read
+  transient không xoá meta.
+- `disconnect` trên instance chỉ có configured key → `404
+  no_adhoc_credential` nói rõ lý do thay 404 trần.
+
 ## [0.2.0] - 2026-10-21
 
 New adapter: **Command Code** (`commandcode`) — `api.commandcode.ai`,
