@@ -94,6 +94,88 @@ type BalanceInvalidator interface {
 	InvalidateBalance(inst *Instance)
 }
 
+// NormalizedBalance is the UI-facing quota snapshot an adapter derives
+// from its raw balance document; optional fields stay absent (not zero)
+// when the upstream omits them, so the UI never renders fabricated data.
+type NormalizedBalance struct {
+	Session   *QuotaWindow  `json:"session,omitempty"`
+	Weekly    *QuotaWindow  `json:"weekly,omitempty"`
+	Credits   *CreditsQuota `json:"credits,omitempty"`
+	Purchased *MoneyQuota   `json:"purchased,omitempty"`
+}
+
+// QuotaWindow is one percent-based quota window (session/weekly).
+// RemainingPercent is the upstream remaining figure verbatim (0–100);
+// UsedPercent is 100-remaining, clamped — the UI must never guess.
+type QuotaWindow struct {
+	RemainingPercent float64 `json:"remaining_percent"`
+	UsedPercent      float64 `json:"used_percent"`
+	ResetsAt         string  `json:"resets_at,omitempty"`
+}
+
+// CreditsQuota is the allowance-based ("credits" plan) quota: the
+// period's remaining credit plus the computed usage when an allowance
+// is known. balance_usd 0 is a real value, not an absence.
+type CreditsQuota struct {
+	AllowanceUSD float64 `json:"allowance_usd,omitempty"`
+	BalanceUSD   float64 `json:"balance_usd"`
+	UsedUSD      float64 `json:"used_usd,omitempty"` // allowance-balance when allowance>0
+	PeriodFrom   string  `json:"period_from,omitempty"`
+	PeriodUntil  string  `json:"period_until,omitempty"`
+}
+
+// MoneyQuota is a plain credit balance (the "purchased" bucket).
+type MoneyQuota struct {
+	BalanceUSD float64 `json:"balance_usd"`
+}
+
+// UsageStats is the normalized view of an account-scoped usage report
+// (e.g. Ollama Cloud GET /api/usage?range=7d&group_by=model). Token/cost
+// figures are pointers: legacy plans omit them entirely and absent must
+// stay distinguishable from 0.
+type UsageStats struct {
+	RequestCount int              `json:"request_count"`
+	UsageUSD     *float64         `json:"usage_usd,omitempty"`
+	InputTokens  *int64           `json:"input_tokens,omitempty"`
+	OutputTokens *int64           `json:"output_tokens,omitempty"`
+	From         string           `json:"from,omitempty"`
+	Until        string           `json:"until,omitempty"`
+	Groups       []UsageModelStat `json:"groups,omitempty"`
+	Buckets      []UsageBucket    `json:"buckets,omitempty"`
+}
+
+// UsageModelStat is one model's share of the account usage.
+type UsageModelStat struct {
+	Model        string   `json:"model"`
+	RequestCount int      `json:"request_count"`
+	UsageUSD     *float64 `json:"usage_usd,omitempty"`
+}
+
+// UsageBucket is one time slice of the usage report.
+type UsageBucket struct {
+	From         string `json:"from"`
+	RequestCount int    `json:"request_count"`
+}
+
+// BalanceNormalizer is an optional adapter hook translating the raw
+// balance document Balancer returns into the UI-facing normalized shape
+// (upstream shapes differ per plan; the UI consumes only the normalized
+// view). A nil result means "not normalizable" — callers keep the raw
+// document for diagnostics.
+type BalanceNormalizer interface {
+	NormalizeBalance(raw json.RawMessage) *NormalizedBalance
+}
+
+// UsageReporter is an optional adapter hook reporting account usage for
+// one credential. The document is account-scoped — keys of one account
+// return identical responses and must never be aggregated. Adapters
+// should cache briefly (same rate limits as balance apply).
+type UsageReporter interface {
+	// Usage returns the raw usage document for key; errors are surfaced
+	// on their own field, never fatal to the quota entry.
+	Usage(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error)
+}
+
 // discoveryTimeout bounds one catalog fetch; discovery is a background
 // poll, never on the request path.
 const discoveryTimeout = 30 * time.Second

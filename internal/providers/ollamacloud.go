@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +31,8 @@ type ollamaCloud struct {
 	mu         sync.Mutex
 	showCache  map[string]showInfo // key: name + "\x00" + digest
 	balance    map[string]balanceEntry
-	showCalls  int // rate-limit guard across the adapter lifetime
+	usage      map[string]balanceEntry // same keying + TTL rules as balance
+	showCalls  int                     // rate-limit guard across the adapter lifetime
 	showMax    int
 	balanceTTL time.Duration
 }
@@ -40,16 +43,21 @@ type showInfo struct {
 	capabilities  map[string]bool
 }
 
+// balanceEntry caches one auxiliary fetch (/api/balance, /api/usage).
+// ttl overrides the adapter default for entries whose upstream answer
+// told us exactly when to retry (429 + Retry-After); 0 = default TTL.
 type balanceEntry struct {
 	raw     json.RawMessage
 	err     error
 	fetched time.Time
+	ttl     time.Duration
 }
 
 func newOllamaCloud() *ollamaCloud {
 	return &ollamaCloud{
 		showCache:  map[string]showInfo{},
 		balance:    map[string]balanceEntry{},
+		usage:      map[string]balanceEntry{},
 		showMax:    256,         // lifetime cap; /api/show is per-model metadata
 		balanceTTL: time.Minute, // upstream allows 10 req/min/user
 	}
@@ -371,28 +379,56 @@ func imageURLWarn(doc map[string]any) bool {
 // Balance implements Balancer: GET /api/balance for one credential.
 // Results (including errors) are cached per (instance,key) for
 // balanceTTL — the endpoint is limited to 10 req/min/user on the real
-// service.
+// service. A 429 answer extends the entry's TTL to its Retry-After
+// delay (capped) so the cache itself obeys the rate limit.
 func (a *ollamaCloud) Balance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error) {
+	return a.auxCached(ctx, up, inst, key, &a.balance, a.fetchBalance)
+}
+
+// Usage implements UsageReporter: GET /api/usage?range=7d&group_by=model
+// for one credential. The document is account-scoped — keys of one
+// account report identical usage, so callers must never sum entries.
+// Cached with the same per-(instance,key) TTL rules as balance.
+func (a *ollamaCloud) Usage(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error) {
+	return a.auxCached(ctx, up, inst, key, &a.usage, a.fetchUsage)
+}
+
+// entryFresh reports whether a cached entry is still inside its TTL
+// (the 429/Retry-After override when present, the adapter default else).
+func (a *ollamaCloud) entryFresh(e balanceEntry) bool {
+	ttl := e.ttl
+	if ttl <= 0 {
+		ttl = a.balanceTTL
+	}
+	return time.Since(e.fetched) < ttl
+}
+
+// auxCached serves one per-credential auxiliary document (balance,
+// usage) through the shared cache: hit inside TTL returns as stored
+// (errors included — a failure must not hammer the upstream), miss runs
+// fetch and stores its result with the fetch-reported TTL.
+func (a *ollamaCloud) auxCached(ctx context.Context, up upstream.Upstream, inst *Instance, key string, cache *map[string]balanceEntry, fetch func(context.Context, upstream.Upstream, *Instance, string) (json.RawMessage, error, time.Duration)) (json.RawMessage, error) {
 	cacheKey := BaseURL(inst) + "\x00" + key
 	a.mu.Lock()
-	if e, ok := a.balance[cacheKey]; ok && time.Since(e.fetched) < a.balanceTTL {
+	if e, ok := (*cache)[cacheKey]; ok && a.entryFresh(e) {
 		raw, err := e.raw, e.err
 		a.mu.Unlock()
 		return raw, err
 	}
 	a.mu.Unlock()
 
-	raw, err := a.fetchBalance(ctx, up, inst, key)
+	raw, err, ttl := fetch(ctx, up, inst, key)
 	a.mu.Lock()
-	a.balance[cacheKey] = balanceEntry{raw: raw, err: err, fetched: time.Now()}
+	(*cache)[cacheKey] = balanceEntry{raw: raw, err: err, fetched: time.Now(), ttl: ttl}
 	a.mu.Unlock()
 	return raw, err
 }
 
 // InvalidateBalance implements BalanceInvalidator: drop every cached
-// balance entry whose cacheKey belongs to this instance (entries are
-// keyed BaseURL(inst)+"\x00"+key, so the prefix selects exactly the
-// instance's credentials — a same-URL sibling instance shares them).
+// balance AND usage entry whose cacheKey belongs to this instance
+// (entries are keyed BaseURL(inst)+"\x00"+key, so the prefix selects
+// exactly the instance's credentials — a same-URL sibling instance
+// shares them).
 func (a *ollamaCloud) InvalidateBalance(inst *Instance) {
 	prefix := BaseURL(inst) + "\x00"
 	a.mu.Lock()
@@ -401,12 +437,42 @@ func (a *ollamaCloud) InvalidateBalance(inst *Instance) {
 			delete(a.balance, k)
 		}
 	}
+	for k := range a.usage {
+		if strings.HasPrefix(k, prefix) {
+			delete(a.usage, k)
+		}
+	}
 	a.mu.Unlock()
 }
 
-func (a *ollamaCloud) fetchBalance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error) {
+// retryAfterCap bounds the cache TTL a 429 response may impose via
+// Retry-After so a hostile/buggy header cannot pin an entry for hours.
+const retryAfterCap = 5 * time.Minute
+
+// retryAfterTTL translates a Retry-After header (seconds, the only form
+// Ollama Cloud documents) into a cache TTL for a 429 answer. Non-429
+// statuses and absent/unusable headers mean "no override" (0).
+func retryAfterTTL(resp upstream.Response) time.Duration {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return 0
+	}
+	secs, err := strconv.Atoi(strings.TrimSpace(http.Header(resp.Headers).Get("Retry-After")))
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	if d := time.Duration(secs) * time.Second; d < retryAfterCap {
+		return d
+	}
+	return retryAfterCap
+}
+
+// auxGet performs one authenticated GET for an account-level auxiliary
+// endpoint (/api/balance, /api/usage) with the standard call timeout.
+// The response is returned uninterpreted — status handling and body
+// validation belong to each fetcher.
+func (a *ollamaCloud) auxGet(ctx context.Context, up upstream.Upstream, inst *Instance, key, path string) (upstream.Response, error) {
 	if up == nil {
-		return nil, fmt.Errorf("no upstream transport configured")
+		return upstream.Response{}, fmt.Errorf("no upstream transport configured")
 	}
 	callCtx := ctx
 	if callCtx == nil {
@@ -414,29 +480,140 @@ func (a *ollamaCloud) fetchBalance(ctx context.Context, up upstream.Upstream, in
 	}
 	callCtx, cancel := context.WithTimeout(callCtx, callTimeout)
 	defer cancel()
-	resp, err := up.Do(callCtx, upstream.Request{
+	return up.Do(callCtx, upstream.Request{
 		Method:  http.MethodGet,
-		URL:     BaseURL(inst) + "/api/balance",
+		URL:     BaseURL(inst) + path,
 		Headers: keyHeader(inst, key),
 	})
+}
+
+func (a *ollamaCloud) fetchBalance(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error, time.Duration) {
+	resp, err := a.auxGet(ctx, up, inst, key, "/api/balance")
 	if err != nil {
-		return nil, err
+		return nil, err, 0
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("/api/balance: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("/api/balance: status %d", resp.StatusCode), retryAfterTTL(resp)
 	}
 	// Validate it is a JSON document (object/array) so /status embeds a
 	// real balance document, not a scalar fragment like `"error"` or `42`.
 	var probe any
 	if json.Unmarshal(resp.Body, &probe) != nil {
-		return nil, fmt.Errorf("/api/balance: invalid JSON")
+		return nil, fmt.Errorf("/api/balance: invalid JSON"), 0
 	}
 	switch probe.(type) {
 	case map[string]any, []any:
 	default:
-		return nil, fmt.Errorf("/api/balance: not a JSON document")
+		return nil, fmt.Errorf("/api/balance: not a JSON document"), 0
 	}
-	return json.RawMessage(resp.Body), nil
+	return json.RawMessage(resp.Body), nil, 0
+}
+
+// fetchUsage performs GET /api/usage?range=7d&group_by=model — the only
+// documented grouping — for one credential. Same timeout, headers and
+// Retry-After handling as fetchBalance; the body must be a JSON object.
+func (a *ollamaCloud) fetchUsage(ctx context.Context, up upstream.Upstream, inst *Instance, key string) (json.RawMessage, error, time.Duration) {
+	resp, err := a.auxGet(ctx, up, inst, key, "/api/usage?range=7d&group_by=model")
+	if err != nil {
+		return nil, err, 0
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("/api/usage: status %d", resp.StatusCode), retryAfterTTL(resp)
+	}
+	var probe any
+	if json.Unmarshal(resp.Body, &probe) != nil {
+		return nil, fmt.Errorf("/api/usage: invalid JSON"), 0
+	}
+	if _, ok := probe.(map[string]any); !ok {
+		return nil, fmt.Errorf("/api/usage: not a JSON document"), 0
+	}
+	return json.RawMessage(resp.Body), nil, 0
+}
+
+// ollamaBalanceDoc mirrors the live-verified GET /api/balance contract
+// (docs/OLLAMA_QUOTA_DEBUG.md): `included` is oneOf legacy windows
+// (session/weekly remaining_percent) or credits (balance/allowance USD +
+// period), `purchased` carries a plain USD balance. Pointers mark field
+// presence — 0 is a real value, absent means "upstream did not send it".
+type ollamaBalanceDoc struct {
+	Included  json.RawMessage `json:"included"`
+	Purchased *struct {
+		BalanceUSD *float64 `json:"balance_usd"`
+	} `json:"purchased"`
+}
+
+type ollamaIncluded struct {
+	Session *ollamaQuotaWindow `json:"session"`
+	Weekly  *ollamaQuotaWindow `json:"weekly"`
+	// Credits-plan fields live directly on `included`.
+	BalanceUSD   *float64 `json:"balance_usd"`
+	AllowanceUSD *float64 `json:"allowance_usd"`
+	Period       *struct {
+		From  string `json:"from"`
+		Until string `json:"until"`
+	} `json:"period"`
+}
+
+type ollamaQuotaWindow struct {
+	RemainingPercent *float64 `json:"remaining_percent"`
+	ResetsAt         string   `json:"resets_at"`
+}
+
+// NormalizeBalance implements BalanceNormalizer: tolerate both upstream
+// `included` shapes, clamp remaining_percent to 0..100, and derive
+// used_percent = 100-remaining (rounded to one decimal). Fields the
+// document omits stay nil — nothing is fabricated. Unparseable input
+// returns nil so callers skip the normalized field entirely.
+func (a *ollamaCloud) NormalizeBalance(raw json.RawMessage) *NormalizedBalance {
+	var doc ollamaBalanceDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	out := &NormalizedBalance{}
+	if len(doc.Included) > 0 {
+		var inc ollamaIncluded
+		if json.Unmarshal(doc.Included, &inc) == nil {
+			out.Session = normalizeWindow(inc.Session)
+			out.Weekly = normalizeWindow(inc.Weekly)
+			if inc.BalanceUSD != nil || inc.AllowanceUSD != nil {
+				c := &CreditsQuota{}
+				if inc.BalanceUSD != nil {
+					c.BalanceUSD = *inc.BalanceUSD
+				}
+				if inc.AllowanceUSD != nil {
+					c.AllowanceUSD = *inc.AllowanceUSD
+					if *inc.AllowanceUSD > 0 && inc.BalanceUSD != nil {
+						// Round to cents: float subtraction of USD values
+						// otherwise leaves artifacts like 0.2499999999.
+						c.UsedUSD = math.Round((*inc.AllowanceUSD-*inc.BalanceUSD)*100) / 100
+					}
+				}
+				if inc.Period != nil {
+					c.PeriodFrom = inc.Period.From
+					c.PeriodUntil = inc.Period.Until
+				}
+				out.Credits = c
+			}
+		}
+	}
+	if doc.Purchased != nil && doc.Purchased.BalanceUSD != nil {
+		out.Purchased = &MoneyQuota{BalanceUSD: *doc.Purchased.BalanceUSD}
+	}
+	return out
+}
+
+// normalizeWindow converts one legacy quota window: remaining is clamped
+// verbatim into 0..100, used is its complement rounded to one decimal.
+func normalizeWindow(w *ollamaQuotaWindow) *QuotaWindow {
+	if w == nil || w.RemainingPercent == nil {
+		return nil
+	}
+	rem := math.Max(0, math.Min(100, *w.RemainingPercent))
+	return &QuotaWindow{
+		RemainingPercent: rem,
+		UsedPercent:      math.Round(math.Max(0, math.Min(100, 100-rem))*10) / 10,
+		ResetsAt:         w.ResetsAt,
+	}
 }
 
 func capSet(caps []string) map[string]bool {
