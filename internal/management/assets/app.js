@@ -2058,7 +2058,12 @@ function listRow(inst) {
   head.appendChild(el("div", "lrow-name", adapterLabel(inst.adapter)));
   head.appendChild(statusPill(statusOf(inst)));
   main.appendChild(head);
-  var sub = el("div", "lrow-sub", (hostOf(inst.base_url) || "—") + " · " + inst.id);
+  // Split the identity line into non-breaking tokens so a narrow row
+  // wraps at the "·" separator (host / instance), never inside a token.
+  var sub = el("div", "lrow-sub");
+  sub.appendChild(el("span", "lrow-tok", hostOf(inst.base_url) || "—"));
+  sub.appendChild(document.createTextNode(" · "));
+  sub.appendChild(el("span", "lrow-tok", inst.id));
   sub.title = inst.base_url || "";
   main.appendChild(sub);
   row.appendChild(logo);
@@ -2922,6 +2927,15 @@ function renderModels(inst, p) {
   renderModelRows(inst, p);
 }
 
+// A "/" path wraps at its own separators — "/" or "-" — never mid-word:
+// "cc-demo/MiniMaxAI/" + "MiniMax-M2.5" instead of "cc-\ndemo/…" or
+// "ollama-\ncloud". Zero-width spaces keep the rendered text identical.
+function modelPathBox(cls, text) {
+  var box = el("div", cls);
+  box.textContent = String(text).replace(/([\/\-])/g, "$1\u200B");
+  return box;
+}
+
 function renderModelRows(inst, p) {
   var rowsBox = p.querySelector(".model-rows");
   if (!rowsBox) return;
@@ -2942,8 +2956,8 @@ function renderModelRows(inst, p) {
     var row = el("div", "model-row");
     var ic = el("span", "model-ic"); ic.innerHTML = ICONS.box;
     var names = el("div", "model-names");
-    names.appendChild(el("div", "model-name", upstream));
-    names.appendChild(el("div", "model-pub", pub));
+    names.appendChild(modelPathBox("model-name", upstream));
+    names.appendChild(modelPathBox("model-pub", pub));
     row.appendChild(ic); row.appendChild(names);
     var ctxVal = ctx[upstream] || ctx[pub];
     if (typeof ctxVal === "number" && ctxVal > 0) {
@@ -4227,8 +4241,21 @@ var hub = {
   modelDefsBusy: false,
   eventsOpen: false,
   routingSig: null,        // skip list rebuilds when poll data is unchanged
-  pubIds: {}               // last known public IDs per alias
+  pubIds: loadPubIds()     // last known public IDs per alias
 };
+// sessionStorage cache (per tab — auth binding contract allows it): the
+// server clears public_ids while routing is paused, so a page opened while
+// paused would otherwise fall back to the "smart/<alias>" template.
+function loadPubIds() {
+  try {
+    var raw = sessionStorage.getItem("provider-hub-pubids");
+    var o = raw ? JSON.parse(raw) : null;
+    return (o && typeof o === "object" && !Array.isArray(o)) ? o : {};
+  } catch (e) { return {}; }
+}
+function savePubIds() {
+  try { sessionStorage.setItem("provider-hub-pubids", JSON.stringify(hub.pubIds)); } catch (e) {}
+}
 var routePollTimer = null;
 var RT_POLL_MS = 5000;
 var RT_MODELS_TTL_MS = 30000;
@@ -4307,6 +4334,7 @@ function fetchRouting(silent) {
       else if (alias && hub.pubIds[alias] && hub.pubIds[alias].length)
         vm.public_ids = hub.pubIds[alias];
     }
+    savePubIds();
     hub.routingLoaded = true;
     hub.routingError = null;
     fetchRouteModels();

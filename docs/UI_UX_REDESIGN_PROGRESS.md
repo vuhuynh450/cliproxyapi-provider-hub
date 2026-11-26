@@ -19,7 +19,7 @@ Cập nhật lần cuối: 2026-11-26 · Baseline commit `219e685` (v0.3.0-dev).
 | 10 Theme + i18n | ✅ xong (Pass 3) | 3 theme × 6 viewport, parent sync giữ nguyên, `html lang`; VI fixes `auth.label`/`quota.req*`/`rt.state.cooldown`; parity 401/401, 0 placeholder mismatch |
 | 11 Responsive | ✅ xong (Pass 3) | tabs mobile 3×2 sticky không truncate ≤639, 360–1920 không overflow, touch targets ≥40px, toast không đè header/drawer title |
 | 12 Perf + a11y | ✅ xong (Pass 3) | `aria-busy` grid/summary/routing/quota, announce save/refresh/connect/routing toggle, focus restore qua poll (`data-fid`), signature skip re-render grid/routing, menu `aria-controls`+id, pause poll khi menu mở |
-| 13 Visual QA | ⬜ | |
+| 13 Visual QA | ✅ xong (Pass 4) | matrix final `after/` 108 PNG (41 checks + sweeps); fix events grid collision, 1024 name truncate, list wrap; 0 defect để lại ngoài backend limitation |
 | 14 Functional regression | ⬜ | |
 | 15 Docs + RC artifact | ⬜ | |
 
@@ -45,6 +45,11 @@ Pass 2 (designer):
 - `internal/management/assets/app.css` — drawer sheet/scroll/footer, `.tswitch`, adapter `.sel-card/.sel-check`, routing chain (`.rt-chain-row` connector, `.rt-prio`, per-target status), events rows, list view tighter, mobile overrides sau base rules, `.input:disabled`.
 - `internal/management/assets/app.js` — `aliasCard` priority chain, `eventsSection`/`rtLastEventFor`/`rtTargetPill`/`rtAliasMenu`/`deleteAlias`, alias toggle optimistic + rollback, route drawer validation (alias regex/duplicate, ≥1 target, model per row, first-invalid focus) + dirty guard, model datalist + provider autofill + reasoning gating, adapter selected state, i18n keys (386 EN/VI parity), inline error clearing on edit.
 - `internal/management/assets/index.html` — route drawer General/Targets/Advanced, `#rAliasLocked`, detail drawer 6 tab + sticky footer, bỏ `#rtProvList`.
+
+Pass 4 (visual QA):
+- `internal/management/assets/app.css` — events grid: event/status track `auto` + `nowrap` (VI "Bắt đầu kiểm tra"/"Thành công" không đè reason; ≤1023 bỏ width cứng 86/68px); provider grid min 320px (1024 = 2 cột, hết ellipsis "OpenAI Compatible"); `.pcard-name`/`.lrow-sub` wrap thay ellipsis (identity không bị cắt, VI 768); `.lrow-head` wrap pill; `.lrow-actions .card-btn` nowrap (390 "View models" 1 dòng).
+- `internal/management/assets/app.js` — `.lrow-sub` tách host/instance thành token `nowrap`, wrap tại "·"; `modelPathBox` chèn ZWSP sau "/" và "-" cho `.model-name`/`.model-pub` (model path wrap tại separator, hết overflow token dài ở 390, không cắt giữa token); Pass 4 fix trước đó: persist `hub.pubIds` vào `sessionStorage["provider-hub-pubids"]` (`loadPubIds`/`savePubIds`) để reload khi routing paused vẫn giữ public ID thật.
+- Artifacts: `artifacts/ui-redesign/after/` 108 PNG + `measurements.json` + `shots.json` + `INVENTORY.md`; giữ nguyên `before/`, `after-pass1..3/`.
 
 Pass 3 (designer, + orchestrator polish):
 - `internal/management/assets/app.css` — `#toasts` top-center + `--toast-top`, icon tròn variant, `.status-pill.paused`, `.rt-master-off`, `.rt-card.rt-paused`, tablist grid 3×2 ≤639, `.rt-creason` clamp 2, events `.ev-flow`/clamp, touch targets ≥40px (icon/chip/tab/seg/vs-btn/menu-btn).
@@ -90,6 +95,25 @@ toggle 44×24. VI: nhãn mới + events localized, parity 401/401 keys
 (0 missing/extra, 0 placeholder mismatch; 16 chuỗi trùng còn lại là
 brand/technical: Base URL, Adapter, Key, ID, Alias, placeholders).
 
+Pass 4 (visual QA final): `node --check` PASS; `go test ./internal/management`
+PASS; `go vet` PASS; `make build VERSION=0.3.0` PASS; host 8.1.4 +
+`-so ./provider-hub-v0.3.0.so`. Playwright final suite
+(`/tmp/opencode/ph-final.mjs`): **41/41 checks**, **108 screenshots** in
+`artifacts/ui-redesign/after/` (+ measurements/shots/INVENTORY), 0
+pageerror/console-error, 0 overflowX trên toàn matrix. Matrix: providers
+grid/list × 3 theme × 1440/768/390 (+1024/360), routing chain/events/
+master-off/empty × 3 theme × 3 width, detail 6 tab × 1440/390, add
+drawer, route create/edit × 3 theme + 390, states (toast over drawer
+1440/390, validation, discard, empty search, skeleton providers+routing,
+status pills Stale/Error/Disabled/Unknown, auth EN/VI, framed live sync,
+paused-reload public IDs), EN+VI. Defect sweep: events header/cột không
+đè nhau ở 768/VI (event/status auto + nowrap), 1024 tên provider không
+còn truncate (grid 2 cột), list 390 "View models" 1 dòng, list sub wrap
+tại "·", model path wrap tại "/" và "-" (ZWSP, 0 overflow token dài ở
+390); quét truncation 18 combo EN + 11 combo EN/VI = 0. Toast center
+360–1920, master-off pills Paused, events `· Success` ẩn / `· Fallback`
+giữ, VI "Đang tạm nghỉ", "just now". i18n parity 401/401.
+
 ## Known issues / deviations
 
 - Tab + view preference dùng `sessionStorage` (test guard cấm ghi host
@@ -107,6 +131,13 @@ brand/technical: Base URL, Adapter, Key, ID, Alias, placeholders).
   raw — không bịa.
 - Pass 3: `--z-toast` giữ theo thang token hiện tại (90, trên menu 80 /
   modal 60 / drawer 40) thay vì hard-code 3000 — đúng semantics.
+- Pass 4: `hub.pubIds` nâng lên `sessionStorage` (key
+  `provider-hub-pubids`) — reload khi routing paused vẫn giữ public ID
+  thật; trước đây chỉ cache in-memory nên reload mất ID.
+- Pass 4: provider/list identity (tên, host, instance) wrap thay ellipsis
+  — chấp nhận card/row cao hơn chút ở width chật thay vì cắt dữ liệu.
+- Pass 4: banner "Attention needed" vẫn là text backend; `probe_start`
+  không có status nên hiển "Unknown"/"Không rõ" (đúng spec unknown).
 
 ## Blockers
 

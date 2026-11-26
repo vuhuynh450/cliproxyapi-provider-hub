@@ -688,7 +688,10 @@ body:not(.authed) #connPill { display: none; }
 /* ============================ provider grid ============================ */
 .grid {
   display: grid; gap: 14px;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  /* 320px keeps the provider name + status pill on one line at 1024
+     (3 columns there truncated "OpenAI Compatible"); 1024 falls back to
+     2 columns, ≥~1036 still gets 3. */
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   align-items: stretch;
 }
 .pcard {
@@ -718,7 +721,9 @@ body:not(.authed) #connPill { display: none; }
 .pcard-names { min-width: 0; flex: 1; }
 .pcard-name {
   font-size: var(--fs-card); font-weight: 620; letter-spacing: -.005em;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* names identify the provider — wrap instead of clipping; the narrow
+     grid variants (VI pill is wider) must stay readable */
+  overflow-wrap: break-word;
 }
 .pcard-id {
   font-family: var(--font-mono); font-size: var(--fs-meta);
@@ -797,13 +802,15 @@ body:not(.authed) #connPill { display: none; }
    under it — the status badge sits with the name so the wide gap before
    the status column of pass-1's list is gone. */
 .lrow-main { min-width: 0; flex: 1 1 200px; }
-.lrow-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lrow-head { display: flex; align-items: center; gap: 4px 10px; min-width: 0; flex-wrap: wrap; }
 .lrow-name { font-size: var(--fs-control); font-weight: 620; min-width: 0; }
 .lrow-sub {
   font-family: var(--font-mono); font-size: var(--fs-meta);
   color: var(--text-muted); margin-top: 2px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* host + instance are identity data: wrap at the " · " separator rather
+     than hiding the instance id behind an ellipsis */
 }
+.lrow-tok { white-space: nowrap; }
 /* Right cluster: metrics + actions in one compact right-aligned block —
    same column rhythm in every row. */
 .lrow-side {
@@ -1094,6 +1101,9 @@ body:not(.authed) #connPill { display: none; }
   font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--text-muted);
   overflow-wrap: anywhere; min-width: 0;
 }
+/* model paths embed zero-width spaces after "/" and "-" (see
+   modelPathBox) so wraps happen at separators, never mid-word —
+   "cc-demo/MiniMaxAI/" → "MiniMax-M2.5" instead of "cc-\ndemo/…" */
 .model-ctx {
   flex: none; font-family: var(--font-mono); font-size: var(--fs-label);
   color: var(--text-secondary); background: var(--bg-tertiary);
@@ -1409,7 +1419,9 @@ body:not(.authed) #connPill { display: none; }
   .lrow-side { width: 100%; margin-left: 0; justify-content: space-between; }
   .lrow-meta { flex: 1 1 100%; flex-direction: row; align-items: center; gap: var(--sp-3); text-align: left; }
   .lrow-actions { margin-left: 0; width: 100%; }
-  .lrow-actions .card-btn { flex: 1; justify-content: center; }
+  /* equal-share row buttons: keep labels on one line ("View models" would
+     wrap mid-word otherwise at 360–390 widths) */
+  .lrow-actions .card-btn { flex: 1; justify-content: center; white-space: nowrap; }
   .defs .def-row { gap: var(--sp-3); }
   .defs .dt { width: 112px; }
   .key-card { padding: 22px; }
@@ -1418,7 +1430,7 @@ body:not(.authed) #connPill { display: none; }
 /* ============================ routing ============================ */
 .rt-skel {
   display: grid; gap: 14px;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
 }
 .rt-top {
   display: flex; align-items: center; gap: 10px;
@@ -1557,7 +1569,10 @@ body:not(.authed) #connPill { display: none; }
 }
 .evhead, .evrow {
   display: grid; gap: 10px; align-items: baseline;
-  grid-template-columns: 90px minmax(80px,130px) minmax(120px,1.2fr) minmax(70px,110px) 76px minmax(130px,1fr);
+  /* Event + status tracks size to their longest label so localized names
+     ("Bắt đầu kiểm tra", "Thành công") never collide with the reason
+     column; the two fr tracks absorb the remaining width. */
+  grid-template-columns: 90px minmax(80px,130px) minmax(120px,1.2fr) auto auto minmax(130px,1fr);
   padding: 7px 14px;
 }
 .evhead {
@@ -1570,7 +1585,8 @@ body:not(.authed) #connPill { display: none; }
   font-size: var(--fs-meta); color: var(--text-secondary);
 }
 .evrow .mono { font-family: var(--font-mono); color: var(--text-primary); overflow-wrap: anywhere; }
-.ev-status { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.ev-status { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; white-space: nowrap; }
+.ev-event { white-space: nowrap; }
 .ev-status.ok { color: var(--success-strong); }
 .ev-status.bad { color: var(--danger-text); }
 .ev-status.stale { color: var(--amber-text); }
@@ -1597,7 +1613,7 @@ body:not(.authed) #connPill { display: none; }
    the base `display:grid` would lose. */
 @media (max-width: 1023px) {
   .evhead, .evrow {
-    grid-template-columns: 74px 100px minmax(100px, 1fr) 86px 68px minmax(90px, 1fr);
+    grid-template-columns: 74px 100px minmax(100px, 1fr) auto auto minmax(90px, 1fr);
     gap: 8px;
   }
   .rt-creason { max-width: 220px; }

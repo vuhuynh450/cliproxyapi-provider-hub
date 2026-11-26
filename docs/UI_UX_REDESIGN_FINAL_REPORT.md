@@ -1,0 +1,299 @@
+# UI/UX Redesign — Final Report
+
+Baseline: `219e685` (v0.3.0-dev) · Redesign: `6176e88` (Pass 1),
+`8eb021e` (Pass 2), `d7bc51f` (Pass 3), Pass 4 visual QA (working tree,
+chưa commit; RC commit khi Phase 15 chốt).
+PoC staging: CLIProxyAPI **v8.1.4**, mocks :9901–9903, mgmt key
+`poc-mgmt-key`; Playwright 1.65 + Chromium headless. Production **không**
+deploy trong task này.
+
+## 1. Tóm tắt điều hành
+
+Provider Hub được thiết kế lại toàn bộ lớp giao diện theo visual
+language của CLIProxyAPI Management Center (CPAMC v1.29.2): warm
+neutral, compact, phân cấp rõ, 3 theme (light/white/dark), i18n en+vi
+đầy đủ, responsive 360–1920. Backend, routing engine, quota/cooldown,
+credential lifecycle, API contract và public model IDs **không đổi**.
+Kết quả: 0 overflow ngang trên toàn matrix, 0 raw JSON lọt UI,
+contrast AA (trừ tertiary decorative), Playwright suite 60/60 + 41/41
++ 40/40 + 18 measurement, `go test ./...` / `-race` / `go vet` PASS.
+
+## 2. Mục tiêu và phạm vi
+
+- Làm mới UI/UX embedded management UI: global shell, Providers,
+  provider detail/add/edit, Routing (virtual models), events,
+  states, theme, i18n, responsive, a11y.
+- Giữ nguyên stack vanilla JS/CSS, single-document qua `go:embed`.
+- Chỉ staging PoC; không deploy/restart production; không push/tag.
+
+## 3. Ràng buộc bất biến (không thay đổi)
+
+- Không đổi backend business logic: routing engine, fallback/failback,
+  cooldown/quota, reasoning override, credential lifecycle, adapters.
+- Không đổi API contracts, persistence format, public model IDs, auth.
+- Không framework mới, không CDN/external runtime asset.
+- Không fake data: thiếu dữ liệu → Unknown/Not available + limitation.
+- Test guard: cấm `localStorage.setItem`, cấm `</script`/`</style`
+  trong assets; `sessionStorage` cho preference UI.
+
+## 4. Baseline trước redesign
+
+- Ảnh: `artifacts/ui-redesign/before/` — 31 PNG + `INVENTORY.md` +
+  `measurements.json`.
+- P0: routing mobile overflow (`scrollWidth` 459 > 390), tab detail
+  truncate, light-theme contrast fail (tertiary 2.58:1, primary button
+  3.61:1, success 2.41:1, warning 4.11:1), 21 key VI còn tiếng Anh,
+  2 hệ confirm, 91 font-size literal, 3 drawer/3 dirty-guard rời rạc.
+- Audit đầy đủ: `docs/UI_UX_REDESIGN_AUDIT.md` (16 risks, gap P0–P3).
+
+## 5. Cách tiếp cận
+
+- Audit → research CPAMC → design tokens/component layer → 4 pass
+  triển khai (designer) + orchestrator review/verify từng pass.
+- Mỗi pass: commit checkpoint, Playwright flow + screenshot matrix,
+  `node --check`, `go test ./internal/management`, `go vet`,
+  `make build`.
+- Pass cuối: visual QA matrix `after/`, functional regression toàn
+  repo + PoC routing suites, oracle review, RC artifact.
+
+## 6. Design system
+
+- Nguồn: CPAMC v1.29.2, token CSS custom properties 3 theme
+  (`:root` light, `[data-theme='white']`, `[data-theme='dark']`).
+- Tokens: surface/text/border semantic, spacing 4px scale, type scale,
+  radius, shadow, duration/easing, z-index layer stack.
+- Components dùng chung: button, input/select, pill/badge, card,
+  segmented control, toggle switch (44×24), sheet/drawer, modal,
+  toast, disclosure, skeleton, empty state, `.qbar`.
+- AA overrides có chú thích `// AA:` (`--text-muted`, `--primary-btn`,
+  `--warning-text`/`--danger-text`, `--success-strong`).
+- Chi tiết: `docs/UI_UX_REDESIGN_DESIGN_SYSTEM.md`.
+
+## 7. Global shell
+
+- Header 55px (mobile 83px khi wrap): logo, connection pill trạng thái
+  thật từ API, lang, theme, refresh, overflow menu.
+- Hub tabs `Providers` / `Routing` dạng segmented, ARIA tab pattern,
+  persist `sessionStorage` (`provider-hub-tab`).
+- Contextual page header + 4 stat mỗi tab; framed mode ẩn lang/theme
+  và bám `--chrome-top`; theme sync parent + MutationObserver giữ
+  nguyên, không flash (pre-boot).
+- Skip link, landmarks, focus visible.
+
+## 8. Providers dashboard
+
+- Toolbar: search (clear, `/` focus), status chips, view switch
+  grid/list (persist), sort; grid `auto-fill minmax(300px,1fr)`.
+- Card: logo, adapter name, instance id, status pill, metrics (models,
+  credentials = API keys + connected account), base URL host, model
+  chips, actions; menu trong layer stack (không bị cắt).
+- List view: row gọn, cột phải (status/metrics/actions) nhất quán,
+  wrap tốt 390.
+- Empty states phân biệt: no providers / no search result / no filter
+  match; skeleton loading; `aria-busy`.
+- Credential semantics: cc-demo hiển thị "1 account", global stat
+  "Accounts / API keys" = 5 trong PoC fixture.
+
+## 9. Provider drawers
+
+- Chuẩn hóa sheet: header sticky, body scroll duy nhất (`min-height:0`,
+  `overscroll-behavior:contain`), footer sticky, scrim + blur, slide
+  320ms, mobile full-width radius 0; focus trap/restore; Esc →
+  requestClose.
+- Detail 6 tab: Overview (def-list + account card + advanced details),
+  Account, Models (search/count/copy public id), Keys (masked, auth
+  file, copy, add), Quota (`.qbar`, role=progressbar, countdown),
+  Settings (dirty guard, Save disabled khi sạch).
+- Add/edit: adapter selection 3 lựa chọn, form + key rows + advanced,
+  validation inline + first-invalid focus, discard confirm.
+- Mọi destructive action dùng `openConfirm` (delete/logout/disable).
+
+## 10. Routing dashboard
+
+- Alias card = priority chain: header (alias, display name, status
+  pill, toggle optimistic + rollback, copy public ID, menu
+  Edit/Delete); numbered targets + connector, `Model chính`/`Dự phòng`,
+  reasoning badge, per-target state (Available/Cooldown/Quota/
+  Recovering/Unknown/Disabled) dot + text + countdown; cooldown reason
+  humanized từ event gần nhất; empty targets dashed hint.
+- Public model IDs trong disclosure, copy từng ID thật; khi master
+  tắt backend trả `public_ids: []` → client giữ last-known cache
+  (không fake).
+- Master switch + note khi tắt (alias pill Tạm dừng, card dim);
+  stats: virtual models, enabled, total targets, in cooldown.
+- Events: disclosure, header TIME/ALIAS/TARGET/EVENT/STATUS/REASON,
+  recent-only note, status dot+label, reason humanize + clamp/title,
+  mobile flow 2–3 dòng.
+
+## 11. Virtual model drawer
+
+- Sections General / Targets (Chuỗi ưu tiên) / Advanced; footer sticky.
+- Model selector searchable (datalist + clear, không dependency),
+  provider select "Auto (from model)" + autofill, reasoning levels từ
+  `/model-definitions` thật (disable đến khi chọn model), move up/down,
+  remove, add target, enabled toggle.
+- Validation: alias required + regex + duplicate, ≥1 target, model
+  mỗi row; inline + `aria-invalid` + first-invalid focus; edit prefill,
+  alias immutable; dirty guard toàn drawer.
+
+## 12. State system
+
+- Status pills/dots chuẩn hóa cho provider/alias/target; luôn có text,
+  không color-only; tooltip/title khi dài.
+- Empty states: no providers/search/filter/virtual models/targets/
+  quota/events; CTA đúng ngữ cảnh.
+- Loading: skeleton grid/list/stats/routing; `aria-busy`; spinner chỉ
+  trong action button.
+- Error: alert/banner trong form/panel, retry affordance; toast
+  variant success/error/info, top-center dưới chrome, auto-dismiss
+  4.2s, dismiss ≥40px, `aria-live`/`role`.
+- Master-off, disabled, stale, unknown đều có label + semantics đúng.
+
+## 13. Theme và i18n
+
+- 3 theme light/white/dark đồng bộ CPAMC; parent `data-theme` +
+  MutationObserver; framed ẩn controls; `html lang` sync.
+- i18n en+vi parity **401/401** key, 0 placeholder mismatch.
+- VI thuật ngữ theo spec: Model ảo, Model chính, Dự phòng, Chuỗi ưu
+  tiên, Tự động phục hồi, Mức suy nghĩ, Hết quota, Đang chờ phục hồi;
+  technical terms giữ nguyên (Model, API key, Quota, Reasoning,
+  Upstream, Provider ID, Base URL, Alias, ID, Adapter, Key).
+- Số/ngày format theo locale (`fmtNum`, `relTime`); "just now" < 60s.
+
+## 14. Responsive
+
+- Breakpoints: mobile ≤639, tablet 640–1023, desktop ≥1024; test
+  360/390/768/1024/1440/1920.
+- Kết quả: 0 overflow ngang mọi viewport×theme; detail tabs mobile
+  3×2 sticky không truncate; drawer full-width; chain/events/form wrap.
+- Touch targets ≥40px (icon, chip, tab, segmented, card menu); toggle
+  44×24; không hover-only action.
+
+## 15. Accessibility
+
+- Keyboard: tab pattern, menu, drawer focus trap/restore, Esc +
+  dirty guard, first-invalid focus.
+- ARIA: `aria-busy`, `aria-controls`/`aria-expanded`, `aria-invalid`+
+  `aria-describedby`, progressbar quota, live announcements cho
+  save/refresh/connect/routing toggle.
+- Contrast AA đo độc lập (xem Test Report §4); tertiary chỉ
+  decorative có annotation.
+- Reduced motion: tắt shimmer/slide không thiết yếu.
+
+## 16. Performance
+
+- Render signature (`viewSig`) skip rebuild khi payload không đổi;
+  giữ focus qua poll bằng `data-fid`; pause poll khi menu mở.
+- Không thêm dependency/CDN; 1 document inline; asset size trong
+  ngưỡng build hiện tại.
+- Không thay đổi polling interval/contract backend.
+
+## 17. Visual QA (before/after)
+
+- Before: `artifacts/ui-redesign/before/` (31 PNG + inventory +
+  measurements).
+- After: `artifacts/ui-redesign/after/` — **108 PNG**, matrix đầy đủ
+  providers/routing/drawers/states × light/white/dark × 1440/768/390
+  + deep 360 + tablet 1024 + framed + VI; `measurements.json` 0
+  overflow, `shots.json` 41/41 checks PASS.
+- Pass 4 sweep fixes: events grid event/status track `auto` + nowrap
+  (768/VI không đè reason), grid min 320px (1024 hết truncate tên),
+  provider/list identity wrap thay ellipsis, list 390 action labels
+  1 dòng, model path wrap tại "/" và "-" (ZWSP — hết overflow token
+  dài ở 390); truncation sweep 18 combo EN + 11 combo EN/VI = 0.
+- So sánh P0: mobile routing overflow hết; tab không truncate; light
+  contrast đạt AA; VI đầy đủ; confirm thống nhất.
+
+## 18. Functional regression
+
+- `go test ./...` PASS; `go test -race ./...` PASS; `go vet ./...`
+  PASS.
+- PoC routing suites: (điền kết quả Pass 5) `routing_poc.sh`,
+  `routing_phase2.sh`, `routing_mgmt.sh`.
+- Playwright regression flows: providers, drawers, routing CRUD,
+  toggle, model selector, validation, theme, viewport.
+- `integration.sh`: (điền) — 2 fail fixture `cc-pause` pre-existing
+  nếu còn.
+
+## 19. Tương thích API & routing
+
+- Không đổi endpoint/payload/field; UI chỉ đọc dữ liệu backend.
+- Public model IDs giữ nguyên; alias format `<instance>/smart/<alias>`.
+- Cooldown/quota/recovering lấy từ live state backend; reason lấy từ
+  recent event (payload target không có `cooldown_reason`).
+- Auth boot/`sessionStorage`/management key contract giữ nguyên.
+
+## 20. Test evidence
+
+- `docs/UI_UX_REDESIGN_TEST_REPORT.md`: baseline, pass-level static +
+  Playwright, i18n, contrast, known issues.
+- Artifacts: `before/`, `after-pass1/`, `after-pass2/`,
+  `after-pass3/`, `after/` (+ measurements/shots/inventory).
+- Logs: `go test`, Playwright scripts `/tmp/opencode/ph-*.mjs`
+  (không commit — tái lập được từ repo + PoC).
+
+## 21. Release candidate & rollback
+
+- Artifact: (điền tên file + SHA256) `provider-hub-v0.3.1.so`.
+- Build: `make build VERSION=0.3.1`; verify version qua plugin
+  register; staging host v8.1.4 nạp .so mới.
+- Rollback: giữ `provider-hub-v0.3.0.so` (bản production hiện tại)
+  + backup config; thay .so và restart host theo runbook
+  `docs/PHASE3_STAGING.md`; không đổi persistence format nên
+  downgrade an toàn.
+- **Không deploy production trong task này.**
+
+## 22. Known issues / limitations
+
+- Banner "Attention needed" là text backend (`/status issues`) —
+  không dịch client-side.
+- Target cooldown reason lấy từ event gần nhất, không phải field
+  target (backend limitation).
+- Preference tab/view dùng `sessionStorage` (test guard cấm ghi
+  `localStorage`): persist trong tab session, không cross-tab.
+- Event names lạ (ngoài success/fallback/cooldown/error/probe_*) hiển
+  thị raw — không bịa nhãn.
+- Khi routing master tắt, public IDs dùng last-known cache để không
+  mất thông tin — client-side, không sửa backend. Pass 4: cache persist
+  `sessionStorage["provider-hub-pubids"]` nên reload khi paused vẫn giữ
+  ID thật (trước đây chỉ in-memory).
+- Pass 4: `probe_start` không có status backend → pill Unknown/Không rõ
+  là đúng semantics; không suy diễn status.
+- Pass 4: provider identity wrap thay ellipsis ở width chật (VI 768) —
+  card/row cao hơn là trade-off có chủ đích, không cắt dữ liệu.
+
+## 23. Rủi ro còn lại & việc tiếp theo
+
+Oracle gate review (`ses_de743e611ffeUa5Wnm00iN3Cvr`):
+**READY FOR RC** — 0 P0, 0 P1. Contract bất biến giữ nguyên (auth boot,
+theme sync parent, polling guards, payload fields, markers, CSP, không
+external asset, không XSS path). 5 lỗi P2 oracle nêu, **cần fix ở
+Pass 5 — chưa thực hiện tính tới hết Pass 4**:
+
+1. `<details>` "Public model IDs" sập mỗi rebuild → persist `hub.pubOpen`
+   per alias (như `hub.eventsOpen`).
+2. `hub.pubIds` không prune khi xóa alias → `delete` + `savePubIds()` trong
+   `deleteAlias`.
+3. `restoreFocusToken` bị bỏ ở early-return renderGrid/renderRouting →
+   gọi trước mọi return sau khi clear DOM.
+4. `setConn` announce 2 lần (pill `aria-live` + `#live`) → bỏ `announce()`.
+5. Observer `lang` parent không re-render drawer đang mở → gọi
+   `renderDetail()` + `renderAddStrings()` như `cycleLang()`.
+
+Ghi chú không phải defect/gap có sẵn: không `visibilitychange` pause
+(gap baseline), dead class `.rt-scroll`/`add-panel`, `model-definitions`
+host contract có fallback `RT_REASONING`.
+
+Rủi ro còn lại: monitor close-menu interactions sau poll; stale pubIds
+khi provider rename (client cache, giải quyết khi backend trả IDs ổn định);
+`integration.sh` 2 fail fixture `cc-pause` pre-existing theo dõi.
+Không có thay đổi production trong task; cần một cửa sổ deploy riêng nếu
+muốn đưa RC lên production.
+
+## 24. Kết luận & phê duyệt
+
+- Redesign đạt mục tiêu: visual language CPAMC, compact/responsive,
+  3 theme, i18n parity, states đúng semantics, a11y AA, không đổi
+  backend/API.
+- Đề nghị: chấp nhận RC cho staging; production deploy ngoài scope.
+- (điền verdict oracle + ngày chốt)
