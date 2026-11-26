@@ -578,6 +578,271 @@ func (s *Service) RefreshInstancePlan(ctx context.Context, id string) (map[strin
 	return map[string]any{"account": s.ccAccountView(ctx, inst)}, nil
 }
 
+// ---------------------------------------------------------------------------
+// smart routing management (routing.virtual-models via overlay.Routing)
+//
+// overlay.Routing, once written, replaces the base document's routing
+// section wholesale (mergeOverlay): every mutation is therefore built as
+// "declarative spec of the CURRENT effective routing + the patch", then
+// validated through config.BuildRouting, persisted and re-applied — the
+// same authority model UpdateInstance uses for config-owned instances
+// (management.go:648).
+// ---------------------------------------------------------------------------
+
+// RoutingPayload renders GET /routing: the enabled flag, per-alias views
+// (targets merged with live cooldown state, public ids, recent events)
+// and the stream_read counter.
+func (s *Service) RoutingPayload() map[string]any {
+	snap := s.current()
+	out := map[string]any{
+		"enabled":        snap.Config.Routing.Enabled,
+		"virtual_models": s.routingModelViews(snap),
+		"stream_reads":   s.router.StreamReads(),
+		"recent":         s.router.Recent(32),
+	}
+	return out
+}
+
+// routingModelViews renders the per-alias list shared by /routing and the
+// create/update responses: router.Status (config + live cooldown state)
+// augmented with the published ids ("<inst>/smart/<alias>" on every
+// enabled instance) and the alias's recent route events.
+func (s *Service) routingModelViews(snap *snapshot) []map[string]any {
+	rt := snap.Config.Routing
+	recent := s.router.Recent(64)
+	eventsByAlias := map[string][]router.RouteEvent{}
+	for _, ev := range recent {
+		if ev.Alias != "" {
+			eventsByAlias[ev.Alias] = append(eventsByAlias[ev.Alias], ev)
+		}
+	}
+	instIDs := make([]string, 0, len(snap.Config.Instances))
+	for id, inst := range snap.Config.Instances {
+		if inst != nil && !inst.Disabled {
+			instIDs = append(instIDs, id)
+		}
+	}
+	sort.Strings(instIDs)
+	views := router.Status(rt, s.router)
+	for _, v := range views {
+		alias, _ := v["alias"].(string)
+		vmEnabled, _ := v["enabled"].(bool)
+		ids := make([]string, 0, len(instIDs))
+		if rt.Enabled && vmEnabled {
+			for _, id := range instIDs {
+				ids = append(ids, config.VirtualModelID(id, alias))
+			}
+		}
+		v["public_ids"] = ids
+		evs := eventsByAlias[alias]
+		if evs == nil {
+			evs = []router.RouteEvent{}
+		}
+		v["recent_events"] = evs
+	}
+	return views
+}
+
+// routingAliasView returns the single-alias view of routingModelViews.
+func (s *Service) routingAliasView(alias string) map[string]any {
+	for _, v := range s.routingModelViews(s.current()) {
+		if a, _ := v["alias"].(string); a == alias {
+			return v
+		}
+	}
+	return nil
+}
+
+// SetRoutingEnabled implements management.Backend: toggles the whole
+// routing section. The overlay spec inherits the CURRENT effective alias
+// set verbatim, so toggling cannot silently rewrite config-owned entries.
+func (s *Service) SetRoutingEnabled(enabled bool) (map[string]any, error) {
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	spec := config.SpecOf(s.current().Config.Routing)
+	if spec == nil {
+		spec = &config.RoutingSpec{}
+	}
+	spec.Enabled = &enabled
+	if err := s.persistRoutingSpec(spec); err != nil {
+		return nil, err
+	}
+	return s.RoutingPayload(), nil
+}
+
+// CreateVirtualModel implements management.Backend: validate against the
+// effective instances, persist the alias in overlay.Routing, re-apply and
+// push the catalog so the new "<inst>/smart/<alias>" models publish.
+func (s *Service) CreateVirtualModel(req management.RoutingAliasRequest) (map[string]any, error) {
+	alias := strings.TrimSpace(req.Alias)
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config
+	if _, exists := cur.Routing.VirtualModels[alias]; exists {
+		return nil, management.Err(409, "alias_exists", "alias "+alias+" already exists")
+	}
+	spec := config.SpecOf(cur.Routing)
+	if spec == nil {
+		// No routing section yet: preserve the current enabled state so a
+		// create on a routing-less config does not silently turn the
+		// feature on.
+		enabled := cur.Routing.Enabled
+		spec = &config.RoutingSpec{Enabled: &enabled}
+	}
+	if spec.VirtualModels == nil {
+		spec.VirtualModels = map[string]config.VirtualModelSpec{}
+	}
+	spec.VirtualModels[alias] = virtualModelSpecOf(req)
+	if err := s.persistRoutingSpecChecked(spec, cur); err != nil {
+		return nil, err
+	}
+	view := s.routingAliasView(alias)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "alias applied but not visible")
+	}
+	return view, nil
+}
+
+// UpdateVirtualModel implements management.Backend: partial update of an
+// existing alias — absent fields keep their current value; a non-nil
+// targets list replaces the whole list. Config-owned aliases update the
+// same way UI-managed ones do (the overlay spec supersedes the base
+// routing section wholesale).
+func (s *Service) UpdateVirtualModel(alias string, patch management.RoutingAliasPatch) (map[string]any, error) {
+	alias = strings.TrimSpace(alias)
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config
+	spec := config.SpecOf(cur.Routing)
+	vm, exists := specAlias(spec, alias)
+	if !exists {
+		return nil, management.Err(404, "alias_not_found", "alias "+alias+" not found")
+	}
+	if patch.DisplayName != nil {
+		vm.DisplayName = strings.TrimSpace(*patch.DisplayName)
+	}
+	if patch.Enabled != nil {
+		vm.Disabled = !*patch.Enabled
+	}
+	if patch.Targets != nil {
+		vm.Targets = routeTargetSpecs(*patch.Targets)
+	}
+	spec.VirtualModels[alias] = vm
+	if err := s.persistRoutingSpecChecked(spec, cur); err != nil {
+		return nil, err
+	}
+	view := s.routingAliasView(alias)
+	if view == nil {
+		return nil, management.Err(500, "apply_failed", "alias applied but not visible")
+	}
+	return view, nil
+}
+
+// DeleteVirtualModel implements management.Backend. The overlay routing
+// spec replaces the base section wholesale, so removing the alias from
+// the spec deletes it regardless of where it was declared — the same
+// "config-owned ids are managed through the same routes" semantics the
+// instance routes use for non-destructive operations.
+func (s *Service) DeleteVirtualModel(alias string) error {
+	alias = strings.TrimSpace(alias)
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	spec := config.SpecOf(s.current().Config.Routing)
+	if _, exists := specAlias(spec, alias); !exists {
+		return management.Err(404, "alias_not_found", "alias "+alias+" not found")
+	}
+	delete(spec.VirtualModels, alias)
+	return s.persistRoutingSpec(spec)
+}
+
+// specAlias looks up an alias inside a (possibly nil) routing spec.
+func specAlias(spec *config.RoutingSpec, alias string) (config.VirtualModelSpec, bool) {
+	if spec == nil {
+		return config.VirtualModelSpec{}, false
+	}
+	vm, ok := spec.VirtualModels[alias]
+	return vm, ok
+}
+
+// persistRoutingSpec validates spec against the effective instances,
+// writes it into the overlay, re-applies and pushes the catalog.
+// Caller holds s.mgmtMu.
+func (s *Service) persistRoutingSpecChecked(spec *config.RoutingSpec, cfg config.Config) error {
+	if _, _, err := config.BuildRouting(spec, &cfg); err != nil {
+		return routingValidationErr(err)
+	}
+	return s.persistRoutingSpec(spec)
+}
+
+// persistRoutingSpec writes spec into the overlay, re-applies the
+// effective config and pushes the catalog on every enabled instance so
+// added/removed/renamed aliases (and changed Thinking declarations)
+// publish through model.for_auth. Caller holds s.mgmtMu.
+func (s *Service) persistRoutingSpec(spec *config.RoutingSpec) error {
+	ov := s.loadOverlay()
+	ov.Routing = spec
+	persistErr := s.persistOverlay(ov)
+	s.reapplyFromOverlay()
+	s.pushRoutingModels()
+	if persistErr != nil {
+		return management.Err(500, "persist_failed", "applied but overlay persistence failed: "+persistErr.Error())
+	}
+	return nil
+}
+
+// pushRoutingModels re-saves every enabled instance's auth files with a
+// bumped catalog_rev: virtual aliases publish on EVERY instance, so a
+// routing change must re-run model.for_auth for all of them.
+// Caller holds s.mgmtMu (consistent with reconcileAuths under applyEffective).
+func (s *Service) pushRoutingModels() {
+	ids := make([]string, 0, len(s.current().Config.Instances))
+	for id, inst := range s.current().Config.Instances {
+		if inst != nil && !inst.Disabled {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		s.pushCatalogModels(id)
+	}
+}
+
+// virtualModelSpecOf renders the overlay spec for one management
+// create request (enabled defaults to true when absent).
+func virtualModelSpecOf(req management.RoutingAliasRequest) config.VirtualModelSpec {
+	return config.VirtualModelSpec{
+		DisplayName: strings.TrimSpace(req.DisplayName),
+		Disabled:    req.Enabled != nil && !*req.Enabled,
+		Targets:     routeTargetSpecs(req.Targets),
+	}
+}
+
+// routeTargetSpecs converts the API target list into overlay spec form
+// (enabled -> disabled inversion, trimming left to BuildRouting).
+func routeTargetSpecs(list []management.RoutingTargetRequest) []config.RouteTargetSpec {
+	out := make([]config.RouteTargetSpec, 0, len(list))
+	for _, t := range list {
+		out = append(out, config.RouteTargetSpec{
+			Model:     t.Model,
+			Provider:  t.Provider,
+			Reasoning: t.Reasoning,
+			Disabled:  t.Enabled != nil && !*t.Enabled,
+		})
+	}
+	return out
+}
+
+// routingValidationErr maps a BuildRouting failure onto the management
+// error codes: target-list problems report invalid_target, everything
+// else (alias charset/collision, structural issues) invalid_routing.
+func routingValidationErr(err error) error {
+	code := "invalid_routing"
+	if strings.Contains(err.Error(), ".targets") {
+		code = "invalid_target"
+	}
+	return management.Err(400, code, err.Error())
+}
+
 // instanceQuota renders the masked per-key quota map of an instance, or
 // nil when the catalog source does not expose quota / the instance has
 // no keys. Command Code connect credentials (ad-hoc, unsigned files for

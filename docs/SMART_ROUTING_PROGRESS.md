@@ -40,12 +40,22 @@ Oracle design review DONE (ses_de8aa7446ffeBcLWlAwowG7TsJ). Decisions: shared co
 
 Verify-gates chặn ship: usage double-count trên nested exec (P2-R7 PASS: success +1, recent_requests +0); stream_read pull-rate (P2-R8 PASS: ~6 reads/stream — no busy-poll); reasoning_effort trên native target (defer — không có native provider trong PoC).
 
-Checkpoint commit `1b49f2e`. Gaps PoC → production:
+## Phase 3 — Management API (DONE — PoC 14/14 + go test -race PASS)
 
-- Error classification đủ taxonomy (quota/ratelimit/credential/auth/transient/network/timeout/invalid/context-length/capability/content-policy/cancel/unknown).
-- Recovery: bounded exponential backoff + half-open single-flight + ưu tiên `host.auth.list.next_retry_after`/quota reset khi có; no probe storm.
-- Streaming: map entry/exit protocol từ Format/SourceFormat (hiện hardcode openai); preserve tool calls, usage chunks; mid-stream failure → terminate clean.
-- Config đầy đủ spec §6.1: recovery policy, fallback-on list, auto-failback, respect-quota-reset, per-target enabled/reasoning/provider.
-- History bounded ring buffer (đã có skeleton) + status + concurrency race-safe.
-- Oracle gate review cho design (state machine, recursion, streaming, quota semantics) trước khi implement rộng.
+Checkpoint commit `46dadda`. Scope: mgmt routes CRUD `routing.virtual-models` + live state, reuse validation + overlay.Routing persist; sau đó Phase 4 UI (designer).
+
+Implement xong:
+
+- Routes mới (exact-match, alias trong body `alias` hoặc `?alias=` — không path params):
+  - `GET /plugins/provider-hub/routing` → `{enabled, virtual_models:[{alias,display_name,enabled,public_ids,targets(+cooldown/probing/failures),recent_events}], recent, stream_reads}`.
+  - `PUT /plugins/provider-hub/routing` `{enabled}` → toggle toàn section qua overlay.
+  - `POST /plugins/provider-hub/routing/aliases` → create (409 `alias_exists`), trả view đã create.
+  - `PUT /plugins/provider-hub/routing/aliases` → partial update (`display_name`/`enabled`/`targets`; absent = giữ nguyên; targets present thay toàn bộ).
+  - `DELETE /plugins/provider-hub/routing/aliases` → 404 `alias_not_found`.
+- Backend (`internal/core/manage.go`): `RoutingPayload`, `SetRoutingEnabled`, `CreateVirtualModel`, `UpdateVirtualModel`, `DeleteVirtualModel`. Mọi mutation: `config.SpecOf(effective)` + patch → `config.BuildRouting` validate (reuse charset/collision/nested-smart/reasoning rules) → `ov.Routing` persist → `reapplyFromOverlay` → `pushRoutingModels` (catalog_rev re-save mọi instance enabled → model.for_auth re-run → alias publish/retract không cần restart).
+- Ownership: overlay.Routing thay thế toàn bộ routing section → config-owned alias sửa/xóa qua mgmt vẫn OK (semantics "managed through the same routes"); KHÁC instances (DELETE config-owned bị refuse) — spec là document-wide nên không thể tombstone 1 alias.
+- Error codes: `invalid_routing` (alias/structural), `invalid_target` (lỗi trong `…targets[…]`), `alias_exists` (409), `alias_not_found` (404).
+- Deferred: `reset_cooldown` admin endpoint (Phase 4 nếu UI cần), `PUT /routing/aliases/targets` (PUT alias đủ dùng, không duplicate).
+- Tests: `management_test.go` route table + 15 case route-level; `manage_test.go` service-level create→persist→reconfigure→publish→delete, partial update, toggle, codes. `go test -race ./...` PASS.
+- PoC `poc/tests/routing_mgmt.sh` trên host **v8.1.4** (`CLIPROXY_BIN=/tmp/opencode/cliproxy-8.1.4/cli-proxy-api`): **14/14 PASS** — POST create `api-auto` → publish `<inst>/smart/api-auto` mọi instance qua catalog push (~2s), chat resolve provider-b/m1, disable→retract→re-enable→republish, 409/invalid_target/404, overlay persist, DELETE→retract, config-owned aliases vẫn publish.
 - Production naming note: client dùng `<instance>/smart/coding-auto` → đề xuất OpenCode model id tương ứng.

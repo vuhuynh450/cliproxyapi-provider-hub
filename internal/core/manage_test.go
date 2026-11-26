@@ -749,6 +749,211 @@ func TestMgmtInstanceKeys(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// smart routing management
+// ---------------------------------------------------------------------------
+
+// newRoutingManagedService builds a managed service on the routing test
+// config (inst-a + the coding-auto alias).
+func newRoutingManagedService(t *testing.T, host *fakeHost) *Service {
+	t.Helper()
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testRoutingYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	return s
+}
+
+// forAuthHas reports whether ModelsForAuth publishes wantID for instID.
+func forAuthHas(s *Service, instID, wantID string) bool {
+	res := s.ModelsForAuth(nil, map[string]string{"instance": instID},
+		[]byte(`{"type":"provider-hub","instance":"`+instID+`","upstream_key":"ka-1"}`))
+	for _, m := range res.Models {
+		if m.ID == wantID {
+			return true
+		}
+	}
+	return false
+}
+
+// TestMgmtRoutingLifecycle covers create→persist→publish→reconfigure→
+// delete for a UI-managed alias, plus the config-owned delete semantics
+// (the overlay spec supersedes the base routing section wholesale).
+func TestMgmtRoutingLifecycle(t *testing.T) {
+	host := newFakeHost(t)
+	s := newRoutingManagedService(t, host)
+
+	// Create: enabled by default; the view carries the published ids.
+	view, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "api-auto", DisplayName: "Auto",
+		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1", Reasoning: "low"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateVirtualModel: %v", err)
+	}
+	if view["alias"] != "api-auto" || view["enabled"] != true {
+		t.Fatalf("view = %v", view)
+	}
+	ids, _ := view["public_ids"].([]string)
+	if !contains(ids, "inst-a/smart/api-auto") {
+		t.Fatalf("public_ids = %v", ids)
+	}
+	// Overlay persisted with the spec (disabled inverted from enabled).
+	ov := readOverlay(t, host)
+	vms := ov.Routing.VirtualModels["api-auto"]
+	if ov.Routing == nil || len(vms.Targets) != 1 ||
+		vms.Targets[0].Model != "inst-a/m1" || vms.Targets[0].Reasoning != "low" || vms.Disabled {
+		t.Fatalf("overlay routing = %+v", ov.Routing)
+	}
+	// Published via model.for_auth + catalog push stamped the auth file.
+	if !forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+		t.Fatal("api-auto not published after create")
+	}
+	pushed := false
+	for _, f := range authFilesFor(host, "inst-a") {
+		raw, _ := os.ReadFile(filepath.Join(host.authDir, f))
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) == nil && doc["catalog_rev"] != nil {
+			pushed = true
+		}
+	}
+	if !pushed {
+		t.Fatal("create did not push catalog_rev onto inst-a auth files")
+	}
+	// Duplicate create → 409 alias_exists.
+	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias:   "api-auto",
+		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1"}},
+	}); mgmtErrCode(err) != "alias_exists" {
+		t.Fatalf("duplicate create: %v", err)
+	}
+	// Host reconfigure re-applies the overlay: the alias survives and
+	// still publishes.
+	if err := s.Configure([]byte(testRoutingYAML), true); err != nil {
+		t.Fatalf("reconfigure: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["api-auto"] == nil {
+		t.Fatal("api-auto lost after reconfigure")
+	}
+	if !forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+		t.Fatal("api-auto not published after reconfigure")
+	}
+	// Delete → alias gone from the effective config and the publish set.
+	if err := s.DeleteVirtualModel("api-auto"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["api-auto"] != nil {
+		t.Fatal("api-auto still effective")
+	}
+	if forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+		t.Fatal("api-auto still published after delete")
+	}
+	if err := s.DeleteVirtualModel("api-auto"); mgmtErrCode(err) != "alias_not_found" {
+		t.Fatalf("second delete: %v", err)
+	}
+	// Config-owned aliases delete through the same route (the overlay
+	// spec replaces the base routing section wholesale).
+	if err := s.DeleteVirtualModel("coding-auto"); err != nil {
+		t.Fatalf("delete config-owned: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["coding-auto"] != nil {
+		t.Fatal("coding-auto still effective")
+	}
+	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+		t.Fatal("coding-auto still published")
+	}
+	// The overlay still carries the (now alias-less) routing section so
+	// the base document cannot resurrect it.
+	if ov := readOverlay(t, host); ov.Routing == nil {
+		t.Fatal("overlay routing dropped — base section would resurrect")
+	}
+}
+
+// TestMgmtRoutingUpdateAndToggle covers the partial PUT semantics
+// (absent fields keep their value, targets replace wholesale), the
+// routing-wide enabled toggle, and validation/conflict error codes.
+func TestMgmtRoutingUpdateAndToggle(t *testing.T) {
+	host := newFakeHost(t)
+	s := newRoutingManagedService(t, host)
+
+	// Partial update: display_name only — enabled + targets are kept.
+	name := "Renamed Auto"
+	if _, err := s.UpdateVirtualModel("coding-auto", management.RoutingAliasPatch{DisplayName: &name}); err != nil {
+		t.Fatalf("update display_name: %v", err)
+	}
+	vm := s.current().Config.Routing.VirtualModels["coding-auto"]
+	if !vm.Enabled || vm.DisplayName != "Renamed Auto" || len(vm.Targets) != 1 {
+		t.Fatalf("vm after display_name patch = %+v", vm)
+	}
+	// Disable the alias → it stops publishing; the config entry stays.
+	off := false
+	if _, err := s.UpdateVirtualModel("coding-auto", management.RoutingAliasPatch{Enabled: &off}); err != nil {
+		t.Fatalf("disable alias: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["coding-auto"].Enabled {
+		t.Fatal("alias still enabled")
+	}
+	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+		t.Fatal("disabled alias still published")
+	}
+	// targets replaces the whole list.
+	targets := []management.RoutingTargetRequest{{Model: "inst-a/m1", Reasoning: "high"}}
+	if _, err := s.UpdateVirtualModel("coding-auto", management.RoutingAliasPatch{Enabled: boolRef(true), Targets: &targets}); err != nil {
+		t.Fatalf("update targets: %v", err)
+	}
+	vm = s.current().Config.Routing.VirtualModels["coding-auto"]
+	if !vm.Enabled || len(vm.Targets) != 1 || vm.Targets[0].Reasoning != "high" {
+		t.Fatalf("vm after targets patch = %+v", vm)
+	}
+	if !forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+		t.Fatal("re-enabled alias not published")
+	}
+	// Unknown alias → 404; nested smart/ target → invalid_target; an
+	// alias colliding with an instance id → invalid_routing.
+	if _, err := s.UpdateVirtualModel("ghost", management.RoutingAliasPatch{Enabled: &off}); mgmtErrCode(err) != "alias_not_found" {
+		t.Fatalf("update ghost: %v", err)
+	}
+	bad := []management.RoutingTargetRequest{{Model: "inst-a/smart/other"}}
+	if _, err := s.UpdateVirtualModel("coding-auto", management.RoutingAliasPatch{Targets: &bad}); mgmtErrCode(err) != "invalid_target" {
+		t.Fatalf("nested smart target: %v", err)
+	}
+	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias:   "inst-a",
+		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1"}},
+	}); mgmtErrCode(err) != "invalid_routing" {
+		t.Fatalf("instance-collision create: %v", err)
+	}
+	// Routing-wide toggle: off → no alias publishes anywhere; on → back.
+	view, err := s.SetRoutingEnabled(false)
+	if err != nil {
+		t.Fatalf("disable routing: %v", err)
+	}
+	if view["enabled"] != false || s.current().Config.Routing.Enabled {
+		t.Fatalf("routing not disabled: %v", view["enabled"])
+	}
+	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+		t.Fatal("alias published with routing disabled")
+	}
+	if _, err = s.SetRoutingEnabled(true); err != nil {
+		t.Fatalf("enable routing: %v", err)
+	}
+	if !forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+		t.Fatal("alias not published after routing re-enable")
+	}
+	// /routing payload renders config + live state surface.
+	payload := s.RoutingPayload()
+	models, _ := payload["virtual_models"].([]map[string]any)
+	if len(models) != 1 || models[0]["alias"] != "coding-auto" {
+		t.Fatalf("routing payload = %v", payload)
+	}
+	if _, ok := models[0]["recent_events"]; !ok {
+		t.Fatalf("alias view missing recent_events: %v", models[0])
+	}
+}
+
+func boolRef(v bool) *bool { return &v }
+
 func equalStrs(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

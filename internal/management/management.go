@@ -100,6 +100,14 @@ const (
 	// connect session (POST ?id=) — frees the loopback listener port;
 	// stored credentials are never touched.
 	InstanceConnectCancelPath = InstancesPath + "/connect-cancel"
+	// RoutingPath renders (GET) the smart-routing config+live state and
+	// toggles (PUT {"enabled":bool}) the whole routing section.
+	RoutingPath = routePrefix + "/routing"
+	// RoutingAliasesPath creates (POST), updates (PUT) and deletes
+	// (DELETE) one virtual-model alias. Like instances, the host matches
+	// routes exactly, so the alias travels in the JSON body's "alias"
+	// field (or ?alias= on DELETE).
+	RoutingAliasesPath = RoutingPath + "/aliases"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -113,6 +121,11 @@ const (
 	maxKeyLen      = 512
 	maxListEntries = 512
 	maxNameLen     = 256
+	// maxAliasLen bounds virtual-model alias ids; maxTargets bounds one
+	// alias's fallback list. The semantic checks (charset, collisions,
+	// nested smart/ targets, reasoning length) live in config.BuildRouting.
+	maxAliasLen = 128
+	maxTargets  = 64
 )
 
 var (
@@ -203,6 +216,54 @@ type InstanceKeysRequest struct {
 	Keys []string `json:"keys"`
 }
 
+// ---------------------------------------------------------------------------
+// Smart routing request types (routing.virtual-models management)
+// ---------------------------------------------------------------------------
+
+// RoutingTargetRequest declares one fallback target inside an alias
+// request. Enabled defaults to true when absent (matching config spec
+// semantics); the persisted overlay form carries `disabled` instead.
+type RoutingTargetRequest struct {
+	Model     string `json:"model"`
+	Provider  string `json:"provider,omitempty"`
+	Reasoning string `json:"reasoning,omitempty"`
+	Enabled   *bool  `json:"enabled,omitempty"`
+}
+
+// disabled folds the API's enabled field into the spec form's flag.
+func (t RoutingTargetRequest) disabled() bool { return t.Enabled != nil && !*t.Enabled }
+
+// RoutingAliasRequest is the JSON body of POST /routing/aliases: a whole
+// virtual-model declaration. Enabled defaults to true when absent.
+type RoutingAliasRequest struct {
+	Alias       string                 `json:"alias"`
+	DisplayName string                 `json:"display_name,omitempty"`
+	Enabled     *bool                  `json:"enabled,omitempty"`
+	Targets     []RoutingTargetRequest `json:"targets"`
+}
+
+// RoutingAliasPatch is the JSON body of PUT /routing/aliases (alias via
+// ?alias= or "alias"). Nil fields keep their current value; a non-nil
+// Targets replaces the whole target list.
+type RoutingAliasPatch struct {
+	Alias       string                  `json:"alias"`
+	DisplayName *string                 `json:"display_name,omitempty"`
+	Enabled     *bool                   `json:"enabled,omitempty"`
+	Targets     *[]RoutingTargetRequest `json:"targets,omitempty"`
+}
+
+// empty reports whether the patch carries no mutable field (alias-only or
+// entirely empty bodies are rejected so a fat-fingered PUT cannot be
+// mistaken for a no-op update).
+func (p *RoutingAliasPatch) empty() bool {
+	return p.DisplayName == nil && p.Enabled == nil && p.Targets == nil
+}
+
+// RoutingToggleRequest is the JSON body of PUT /routing.
+type RoutingToggleRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
 // Normalize folds kebab-case aliases.
 func (p *InstancePatch) Normalize() {
 	if p.BaseURL == nil {
@@ -263,6 +324,23 @@ type Backend interface {
 	// and returns the freshly re-resolved {account: ...} view
 	// (commandcode-gated; idempotent and single-flighted).
 	RefreshInstancePlan(ctx context.Context, id string) (map[string]any, error)
+	// RoutingPayload renders GET /routing: enabled flag, per-alias views
+	// (targets + live cooldown state) and recent route events.
+	RoutingPayload() map[string]any
+	// SetRoutingEnabled toggles the whole routing section and returns the
+	// updated routing view.
+	SetRoutingEnabled(enabled bool) (map[string]any, error)
+	// CreateVirtualModel validates + persists + applies a new alias —
+	// 409 alias_exists when the alias is already configured.
+	CreateVirtualModel(spec RoutingAliasRequest) (map[string]any, error)
+	// UpdateVirtualModel patches mutable fields of an existing alias
+	// (display_name, enabled, targets) — works on config-owned aliases
+	// too: the overlay becomes authoritative for the routing section.
+	UpdateVirtualModel(alias string, patch RoutingAliasPatch) (map[string]any, error)
+	// DeleteVirtualModel removes an alias (404 alias_not_found). The
+	// overlay spec replaces the base routing section, so config-owned
+	// aliases can be deleted through the API as well.
+	DeleteVirtualModel(alias string) error
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -288,6 +366,11 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: InstanceDisconnectPath, Description: "remove the ad-hoc account credential (?id=)"},
 			{Method: http.MethodPost, Path: InstanceConnectCancelPath, Description: "abort the in-flight browser connect session (?id=)"},
 			{Method: http.MethodPost, Path: InstancePlanRefreshPath, Description: "force account plan refresh (?id=, commandcode)"},
+			{Method: http.MethodGet, Path: RoutingPath, Description: "smart-routing config + live target state"},
+			{Method: http.MethodPut, Path: RoutingPath, Description: "toggle smart routing ({\"enabled\":bool})"},
+			{Method: http.MethodPost, Path: RoutingAliasesPath, Description: "create a virtual-model alias"},
+			{Method: http.MethodPut, Path: RoutingAliasesPath, Description: "update an alias (?alias=)"},
+			{Method: http.MethodDelete, Path: RoutingAliasesPath, Description: "delete an alias (?alias=)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -313,6 +396,7 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 		"/instances/keys", "/instances/connect-status",
 		"/instances/connect-cancel", "/instances/connect",
 		"/instances/disconnect", "/instances", "/status",
+		"/routing/aliases", "/routing",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -551,6 +635,76 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		return JSON(http.StatusOK, view)
+
+	case suffix == "/routing":
+		switch {
+		case isMethod(method, http.MethodGet):
+			return JSON(http.StatusOK, b.RoutingPayload())
+		case isMethod(method, http.MethodPut):
+			var req RoutingToggleRequest
+			if err := decodeBody(body, &req); err != nil {
+				return errResp(err)
+			}
+			if req.Enabled == nil {
+				return errResp(Err(http.StatusBadRequest, "invalid_routing", `{"enabled": bool} required`))
+			}
+			view, err := b.SetRoutingEnabled(*req.Enabled)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, view)
+		}
+		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET/PUT only"))
+
+	case suffix == "/routing/aliases":
+		switch {
+		case isMethod(method, http.MethodPost):
+			var req RoutingAliasRequest
+			if err := decodeBody(body, &req); err != nil {
+				return errResp(err)
+			}
+			if err := validateAliasRequest(req); err != nil {
+				return errResp(err)
+			}
+			view, err := b.CreateVirtualModel(req)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusCreated, view)
+		case isMethod(method, http.MethodPut):
+			var patch RoutingAliasPatch
+			if err := decodeBody(body, &patch); err != nil {
+				return errResp(err)
+			}
+			alias := firstNonEmpty(query.Get("alias"), patch.Alias)
+			if alias == "" {
+				return errResp(Err(http.StatusBadRequest, "missing_alias", "alias required (?alias= or \"alias\" in body)"))
+			}
+			if patch.empty() {
+				return errResp(Err(http.StatusBadRequest, "empty_patch", "no fields to update"))
+			}
+			if err := validateAliasRef(alias); err != nil {
+				return errResp(err)
+			}
+			if err := validateAliasTargets(patch.Targets); err != nil {
+				return errResp(err)
+			}
+			view, err := b.UpdateVirtualModel(alias, patch)
+			if err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, view)
+		case isMethod(method, http.MethodDelete):
+			alias, err := aliasRef(query, body)
+			if err != nil {
+				return errResp(err)
+			}
+			if err := b.DeleteVirtualModel(alias); err != nil {
+				return errResp(err)
+			}
+			return JSON(http.StatusOK, map[string]any{"status": "deleted", "alias": alias})
+		}
+		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST/PUT/DELETE only"))
 	}
 	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
 }
@@ -651,6 +805,86 @@ func checkRefID(id string) error {
 		return Err(http.StatusBadRequest, "invalid_id", "invalid instance id")
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// routing helpers
+// ---------------------------------------------------------------------------
+
+// validateAliasRef applies the API-surface bound to an alias reference —
+// the semantic charset/collision checks run backend-side in
+// config.BuildRouting.
+func validateAliasRef(alias string) error {
+	if len(alias) > maxAliasLen {
+		return Err(http.StatusBadRequest, "invalid_routing", fmt.Sprintf("alias: at most %d chars", maxAliasLen))
+	}
+	return nil
+}
+
+// validateAliasRequest applies the API-surface bounds to a create body:
+// non-empty bounded alias, bounded non-empty target list with bounded
+// field lengths. Charset/collision/nesting checks stay in BuildRouting.
+func validateAliasRequest(req RoutingAliasRequest) error {
+	if strings.TrimSpace(req.Alias) == "" {
+		return Err(http.StatusBadRequest, "missing_alias", "alias required")
+	}
+	if err := validateAliasRef(strings.TrimSpace(req.Alias)); err != nil {
+		return err
+	}
+	if len(req.Targets) == 0 {
+		return Err(http.StatusBadRequest, "invalid_target", "targets must not be empty")
+	}
+	targets := req.Targets
+	return validateAliasTargets(&targets)
+}
+
+// validateAliasTargets applies per-target API bounds (nil keeps the
+// current list — PUT semantics).
+func validateAliasTargets(targets *[]RoutingTargetRequest) error {
+	if targets == nil {
+		return nil
+	}
+	if len(*targets) == 0 {
+		return Err(http.StatusBadRequest, "invalid_target", "targets must not be empty")
+	}
+	if len(*targets) > maxTargets {
+		return Err(http.StatusBadRequest, "invalid_target", fmt.Sprintf("targets: at most %d entries", maxTargets))
+	}
+	for _, t := range *targets {
+		if strings.TrimSpace(t.Model) == "" {
+			return Err(http.StatusBadRequest, "invalid_target", "target model must not be empty")
+		}
+		if len(t.Model) > maxNameLen || len(t.Provider) > maxAliasLen || len(t.Reasoning) > 32 {
+			return Err(http.StatusBadRequest, "invalid_target", "target field too long")
+		}
+	}
+	return nil
+}
+
+// aliasRef resolves the target alias from ?alias= or the body's "alias"
+// (same conventions as instanceID).
+func aliasRef(query url.Values, body []byte) (string, error) {
+	if a := strings.TrimSpace(query.Get("alias")); a != "" {
+		if err := validateAliasRef(a); err != nil {
+			return "", err
+		}
+		return a, nil
+	}
+	if len(body) > 0 {
+		var doc struct {
+			Alias string `json:"alias"`
+		}
+		if err := json.Unmarshal(body, &doc); err != nil {
+			return "", Err(http.StatusBadRequest, "invalid_body", "invalid JSON body")
+		}
+		if a := strings.TrimSpace(doc.Alias); a != "" {
+			if err := validateAliasRef(a); err != nil {
+				return "", err
+			}
+			return a, nil
+		}
+	}
+	return "", Err(http.StatusBadRequest, "missing_alias", "alias required (?alias= or \"alias\" in body)")
 }
 
 // instanceID resolves the target instance id from ?id= or the body's "id".

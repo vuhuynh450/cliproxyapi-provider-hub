@@ -79,6 +79,26 @@ func (f *fakeBackend) RefreshInstancePlan(ctx context.Context, id string) (map[s
 	f.calls = append(f.calls, "plan-refresh:"+id)
 	return f.view, f.err
 }
+func (f *fakeBackend) RoutingPayload() map[string]any {
+	f.calls = append(f.calls, "routing:get")
+	return f.view
+}
+func (f *fakeBackend) SetRoutingEnabled(enabled bool) (map[string]any, error) {
+	f.calls = append(f.calls, "routing:set:"+strconv.FormatBool(enabled))
+	return f.view, f.err
+}
+func (f *fakeBackend) CreateVirtualModel(spec RoutingAliasRequest) (map[string]any, error) {
+	f.calls = append(f.calls, "routing:create:"+spec.Alias)
+	return f.view, f.err
+}
+func (f *fakeBackend) UpdateVirtualModel(alias string, p RoutingAliasPatch) (map[string]any, error) {
+	f.calls = append(f.calls, "routing:update:"+alias)
+	return f.view, f.err
+}
+func (f *fakeBackend) DeleteVirtualModel(alias string) error {
+	f.calls = append(f.calls, "routing:delete:"+alias)
+	return f.err
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -111,6 +131,11 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + InstanceDisconnectPath:    "",
 		"POST " + InstanceConnectCancelPath: "",
 		"POST " + InstancePlanRefreshPath:   "",
+		"GET " + RoutingPath:                "",
+		"PUT " + RoutingPath:                "",
+		"POST " + RoutingAliasesPath:        "",
+		"PUT " + RoutingAliasesPath:         "",
+		"DELETE " + RoutingAliasesPath:      "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -856,5 +881,176 @@ func TestInstanceKeysEndpoints(t *testing.T) {
 	}
 	if len(b.calls) != 0 {
 		t.Fatalf("405 path reached backend: %v", b.calls)
+	}
+}
+
+// TestRoutingEndpoints covers the smart-routing management surface:
+// GET/PUT /routing and POST/PUT/DELETE /routing/aliases. Aliases travel
+// in the body's "alias" (or ?alias=) — the host matches routes exactly,
+// so no path parameters exist.
+func TestRoutingEndpoints(t *testing.T) {
+	base := "/v0/management"
+
+	// GET /routing → backend view verbatim.
+	b := newBackend()
+	b.view = map[string]any{"enabled": true, "virtual_models": []any{}}
+	resp := Handle(context.Background(), http.MethodGet, base+RoutingPath, nil, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "routing:get" {
+		t.Fatalf("GET routing: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil || doc["enabled"] != true {
+		t.Fatalf("GET routing body: %s", resp.Body)
+	}
+
+	// PUT /routing {"enabled":false} → backend toggle.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingPath, nil, []byte(`{"enabled":false}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:set:false" {
+		t.Fatalf("PUT routing: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	// Missing/ambiguous enabled → 400, backend untouched; other methods 405.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingPath, nil, []byte(`{}`), b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("PUT routing empty: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if e, _ := doc["error"].(map[string]any); e["code"] != "invalid_routing" {
+		t.Fatalf("PUT routing empty error = %s", resp.Body)
+	}
+	for _, m := range []string{http.MethodPost, http.MethodDelete} {
+		if resp = Handle(context.Background(), m, base+RoutingPath, nil, nil, newBackend()); resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s routing: status = %d", m, resp.StatusCode)
+		}
+	}
+
+	// POST /routing/aliases creates; response is the backend's view.
+	b = newBackend()
+	b.view = map[string]any{"alias": "api-auto"}
+	resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"api-auto","display_name":"Auto","targets":[{"model":"inst-a/m1","reasoning":"low"}]}`), b)
+	if resp.StatusCode != http.StatusCreated || b.calls[0] != "routing:create:api-auto" {
+		t.Fatalf("POST aliases: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+
+	// POST without alias → missing_alias; empty targets → invalid_target;
+	// empty target model → invalid_target. Backend untouched in all cases.
+	for _, tc := range []struct {
+		body string
+		code string
+	}{
+		{`{"targets":[{"model":"m1"}]}`, "missing_alias"},
+		{`{"alias":"a","targets":[]}`, "invalid_target"},
+		{`{"alias":"a","targets":[{"model":" "}]}`, "invalid_target"},
+		{`{"alias":"a","targets":[{"model":"` + strings.Repeat("x", maxNameLen+1) + `"}]}`, "invalid_target"},
+	} {
+		b = newBackend()
+		resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPath, nil, []byte(tc.body), b)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST %s: status = %d (want 400)", tc.body, resp.StatusCode)
+		}
+		_ = json.Unmarshal(resp.Body, &doc)
+		if e, _ := doc["error"].(map[string]any); e["code"] != tc.code {
+			t.Fatalf("POST %s: error = %s (want %s)", tc.body, resp.Body, tc.code)
+		}
+		if len(b.calls) != 0 {
+			t.Fatalf("POST %s reached backend: %v", tc.body, b.calls)
+		}
+	}
+	// Backend-side validation failures surface unchanged (409 conflict).
+	b = newBackend()
+	b.err = Err(http.StatusConflict, "alias_exists", "alias api-auto already exists")
+	resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"api-auto","targets":[{"model":"m1"}]}`), b)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("POST conflict: status = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if e, _ := doc["error"].(map[string]any); e["code"] != "alias_exists" {
+		t.Fatalf("POST conflict error = %s", resp.Body)
+	}
+
+	// PUT /routing/aliases partial update; alias via body or ?alias=.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"api-auto","enabled":false}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:update:api-auto" {
+		t.Fatalf("PUT aliases: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath,
+		url.Values{"alias": {"api-auto"}}, []byte(`{"display_name":"Renamed"}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:update:api-auto" {
+		t.Fatalf("PUT aliases ?alias=: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	// Empty patch / missing alias → 400, backend untouched.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath, nil, []byte(`{"alias":"a"}`), b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("PUT empty patch: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath, nil, []byte(`{"enabled":true}`), b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("PUT missing alias: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if e, _ := doc["error"].(map[string]any); e["code"] != "missing_alias" {
+		t.Fatalf("PUT missing alias error = %s", resp.Body)
+	}
+	// PUT targets present-but-empty → invalid_target.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"a","targets":[]}`), b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("PUT empty targets: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	// Backend 404 surfaces unchanged.
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "alias_not_found", "alias ghost not found")
+	resp = Handle(context.Background(), http.MethodPut, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"ghost","enabled":false}`), b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("PUT 404: status = %d", resp.StatusCode)
+	}
+
+	// DELETE /routing/aliases via ?alias= or body "alias".
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodDelete, base+RoutingAliasesPath,
+		url.Values{"alias": {"api-auto"}}, nil, b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:delete:api-auto" {
+		t.Fatalf("DELETE ?alias=: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodDelete, base+RoutingAliasesPath, nil,
+		[]byte(`{"alias":"api-auto"}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:delete:api-auto" {
+		t.Fatalf("DELETE body: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	// DELETE without alias → missing_alias; backend 404 surfaces.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodDelete, base+RoutingAliasesPath, nil, nil, b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("DELETE missing alias: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	b.err = Err(http.StatusNotFound, "alias_not_found", "x")
+	resp = Handle(context.Background(), http.MethodDelete, base+RoutingAliasesPath,
+		url.Values{"alias": {"ghost"}}, nil, b)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("DELETE 404: status = %d", resp.StatusCode)
+	}
+
+	// GET /routing/aliases and the unknown /routing subpath behavior:
+	// aliases rejects GET (405) while "/routing/x" falls to unknown_route.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+RoutingAliasesPath, nil, nil, b)
+	if resp.StatusCode != http.StatusMethodNotAllowed || len(b.calls) != 0 {
+		t.Fatalf("GET aliases: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	resp = Handle(context.Background(), http.MethodGet, base+"/routing/nope", nil, nil, newBackend())
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("/routing/nope: status = %d", resp.StatusCode)
 	}
 }
