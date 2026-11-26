@@ -110,17 +110,24 @@
     <section id="screenApp" class="screen hidden">
       <div id="bannerSlot"></div>
       <div class="summary" id="summary"></div>
-      <div class="toolbar">
-        <label class="search" for="searchInput">
-          <span class="search-ic" id="searchIc" aria-hidden="true"></span>
-          <input id="searchInput" class="input search-input" type="search" autocomplete="off" data-i18n-ph="filter.search" data-i18n-aria="filter.search">
-        </label>
-        <div class="chips" id="statusChips" role="group"></div>
+      <div class="hubtabs" id="hubTabs" role="tablist" data-i18n-aria="hubtab.label">
+        <button class="tab" id="hubtab-providers" type="button" role="tab" aria-selected="true" aria-controls="viewProviders" data-i18n="hubtab.providers"></button>
+        <button class="tab" id="hubtab-routing" type="button" role="tab" aria-selected="false" aria-controls="viewRouting" tabindex="-1" data-i18n="hubtab.routing"></button>
       </div>
-      <div class="grid" id="grid" role="list"></div>
-      <div class="after-grid" id="afterGrid">
-        <button id="addGhost" class="btn ghost" type="button" data-i18n="app.addAnother"></button>
+      <div id="viewProviders" role="tabpanel" aria-labelledby="hubtab-providers">
+        <div class="toolbar">
+          <label class="search" for="searchInput">
+            <span class="search-ic" id="searchIc" aria-hidden="true"></span>
+            <input id="searchInput" class="input search-input" type="search" autocomplete="off" data-i18n-ph="filter.search" data-i18n-aria="filter.search">
+          </label>
+          <div class="chips" id="statusChips" role="group"></div>
+        </div>
+        <div class="grid" id="grid" role="list"></div>
+        <div class="after-grid" id="afterGrid">
+          <button id="addGhost" class="btn ghost" type="button" data-i18n="app.addAnother"></button>
+        </div>
       </div>
+      <div id="viewRouting" class="hidden" role="tabpanel" tabindex="0" aria-labelledby="hubtab-routing"></div>
     </section>
   </main>
 </div>
@@ -220,6 +227,49 @@
     <div class="drawer-foot">
       <button id="addCancel" class="btn ghost" type="button" data-i18n="add.cancel"></button>
       <button id="addSubmit" class="btn primary" type="button" data-i18n="add.submit"></button>
+    </div>
+  </div>
+</div>
+
+<div id="routeDrawer" class="drawer add-drawer" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div id="routePanel" class="drawer-panel add-panel" role="dialog" aria-modal="true" aria-labelledby="routeTitle">
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <span id="routeIcon" class="drawer-icon" aria-hidden="true"></span>
+        <div class="drawer-titles">
+          <h2 id="routeTitle" class="drawer-title"></h2>
+        </div>
+      </div>
+      <button id="routeClose" class="btn icon" type="button" data-i18n-aria="common.close" data-i18n-title="common.close"></button>
+    </div>
+    <div id="routeAlert" class="form-alert hidden" role="alert"></div>
+    <div class="drawer-body" id="routeBody">
+      <div class="field">
+        <label class="lbl" for="rAlias"><span data-i18n="rt.alias"></span> <span class="req" aria-hidden="true">*</span></label>
+        <input id="rAlias" name="rAlias" class="input mono-input" type="text" autocomplete="off" spellcheck="false" maxlength="128" data-i18n-aria="rt.alias">
+        <p id="rAliasErr" class="err hidden" role="alert"></p>
+        <p class="hint" data-i18n="rt.aliasHint"></p>
+      </div>
+      <div class="field">
+        <label class="lbl" for="rName" data-i18n="rt.displayName"></label>
+        <input id="rName" name="rName" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="rt.displayName">
+      </div>
+      <div class="field">
+        <span class="lbl" id="rtTargetsLbl" data-i18n="rt.targets"></span>
+        <div id="rtRows" role="group" aria-labelledby="rtTargetsLbl"></div>
+        <p id="rtRowsErr" class="err hidden" role="alert"></p>
+        <button id="rtAddRow" class="btn link" type="button"><span id="rtAddRowIc" aria-hidden="true"></span> <span data-i18n="rt.addTarget"></span></button>
+      </div>
+      <div class="field">
+        <label class="check"><input id="rEnabled" type="checkbox" data-i18n-aria="rt.enabledForm"><span data-i18n="rt.enabledForm"></span></label>
+      </div>
+      <datalist id="rtModelList"></datalist>
+      <datalist id="rtProvList"></datalist>
+    </div>
+    <div class="drawer-foot">
+      <button id="routeCancel" class="btn ghost" type="button" data-i18n="common.cancel"></button>
+      <button id="routeSubmit" class="btn primary" type="button" data-i18n="rt.createSubmit"></button>
     </div>
   </div>
 </div>

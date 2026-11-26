@@ -58,7 +58,11 @@ function watchSession() {
     }
   }, 3000);
 }
-function stopAll() { if (watchTimer) { clearInterval(watchTimer); watchTimer=null; } }
+function stopAll() {
+  if (watchTimer) { clearInterval(watchTimer); watchTimer=null; }
+  stopRoutePoll();
+  hub.routing = null; hub.routingLoaded = false; hub.routingError = null;
+}
 
 /* ======================================================================
    i18n — en + vi. Resolution order:
@@ -354,6 +358,72 @@ var I18N = {
     "del.text": "will be deleted. This removes its auth files and models.",
     "del.confirm": "Delete",
 
+    "hubtab.label": "Hub sections",
+    "hubtab.providers": "Providers",
+    "hubtab.routing": "Routing",
+
+    "rt.enabled": "Smart routing",
+    "rt.aliasesOne": "{n} virtual model",
+    "rt.aliasesMany": "{n} virtual models",
+    "rt.refresh": "Refresh",
+    "rt.add": "Add virtual model",
+    "rt.fetchFail": "Couldn't load routing",
+    "rt.retry": "Retry",
+    "rt.empty.title": "No virtual models yet",
+    "rt.empty.sub": "An alias fans out to its targets in order, with automatic fallback on failure. Clients call it as <instance>/smart/<alias>.",
+    "rt.empty.cta": "Create your first virtual model",
+    "rt.copyId": "Copy public model ID",
+    "rt.edit": "Edit",
+    "rt.enable": "Enable",
+    "rt.disable": "Disable",
+    "rt.delete": "Delete",
+    "rt.delTitle": "Delete virtual model?",
+    "rt.delText": "“{alias}” will be removed. Clients using its public model ID stop resolving.",
+    "rt.delBtn": "Delete",
+    "rt.state.healthy": "Healthy",
+    "rt.state.probing": "Probing",
+    "rt.state.cooldown": "Cooldown {t}",
+    "rt.state.failures": "{n} failed",
+    "rt.events": "Recent events",
+    "rt.evTime": "Time",
+    "rt.evAlias": "Alias",
+    "rt.evTarget": "Target",
+    "rt.evEvent": "Event",
+    "rt.evStatus": "Status",
+    "rt.evReason": "Reason",
+    "rt.evEmpty": "No routing events recorded yet.",
+    "rt.alias": "Alias",
+    "rt.aliasHint": "Lowercase letters, digits and “-”. Clients call it as <instance>/smart/<alias>.",
+    "rt.displayName": "Display name",
+    "rt.targets": "Targets (fallback order)",
+    "rt.enabledForm": "Virtual model enabled",
+    "rt.targetModel": "Target model",
+    "rt.targetModelPh": "instance/model-id",
+    "rt.targetProvider": "Provider (optional)",
+    "rt.reasoning": "Reasoning effort",
+    "rt.reasoningDefault": "Default",
+    "rt.targetEnabled": "Enabled",
+    "rt.moveUp": "Move target up",
+    "rt.moveDown": "Move target down",
+    "rt.removeTarget": "Remove target",
+    "rt.addTarget": "Add target",
+    "rt.createTitle": "Add virtual model",
+    "rt.editTitle": "Edit virtual model",
+    "rt.createSubmit": "Create virtual model",
+    "rt.saveSubmit": "Save changes",
+    "rt.discard": "Discard changes?",
+    "rt.err.aliasRequired": "Alias is required.",
+    "rt.err.alias": "Alias must start with a lowercase letter or digit and use only lowercase letters, digits and “-”.",
+    "rt.err.targetRequired": "Add at least one target.",
+    "rt.err.modelRequired": "Every target needs a model.",
+    "rt.created": "Virtual model “{alias}” created.",
+    "rt.saved": "Virtual model “{alias}” saved.",
+    "rt.deleted": "Virtual model “{alias}” deleted.",
+    "rt.enabledOk": "Smart routing enabled.",
+    "rt.disabledOk": "Smart routing disabled.",
+    "rt.aliasEnabled": "Virtual model “{alias}” enabled.",
+    "rt.aliasDisabled": "Virtual model “{alias}” disabled.",
+
     "toast.dismiss": "Dismiss"
   },
 
@@ -644,6 +714,72 @@ var I18N = {
     "del.text": "sẽ bị xóa. Thao tác này gỡ auth files và models của nó.",
     "del.confirm": "Xóa",
 
+    "hubtab.label": "Khu vực hub",
+    "hubtab.providers": "Nhà cung cấp",
+    "hubtab.routing": "Định tuyến",
+
+    "rt.enabled": "Smart routing",
+    "rt.aliasesOne": "{n} virtual model",
+    "rt.aliasesMany": "{n} virtual model",
+    "rt.refresh": "Làm mới",
+    "rt.add": "Thêm virtual model",
+    "rt.fetchFail": "Không tải được routing",
+    "rt.retry": "Thử lại",
+    "rt.empty.title": "Chưa có virtual model nào",
+    "rt.empty.sub": "Alias gọi lần lượt các target theo thứ tự, tự chuyển khi lỗi. Client gọi nó bằng <instance>/smart/<alias>.",
+    "rt.empty.cta": "Tạo virtual model đầu tiên",
+    "rt.copyId": "Sao chép public model ID",
+    "rt.edit": "Sửa",
+    "rt.enable": "Bật",
+    "rt.disable": "Tắt",
+    "rt.delete": "Xóa",
+    "rt.delTitle": "Xóa virtual model?",
+    "rt.delText": "“{alias}” sẽ bị xóa. Client đang dùng public model ID của nó sẽ không resolve được nữa.",
+    "rt.delBtn": "Xóa",
+    "rt.state.healthy": "Khỏe",
+    "rt.state.probing": "Đang thăm dò",
+    "rt.state.cooldown": "Cooldown {t}",
+    "rt.state.failures": "{n} lỗi",
+    "rt.events": "Sự kiện gần đây",
+    "rt.evTime": "Thời gian",
+    "rt.evAlias": "Alias",
+    "rt.evTarget": "Target",
+    "rt.evEvent": "Sự kiện",
+    "rt.evStatus": "Trạng thái",
+    "rt.evReason": "Lý do",
+    "rt.evEmpty": "Chưa ghi nhận sự kiện routing nào.",
+    "rt.alias": "Alias",
+    "rt.aliasHint": "Chữ thường, số và “-”. Client gọi nó bằng <instance>/smart/<alias>.",
+    "rt.displayName": "Tên hiển thị",
+    "rt.targets": "Targets (thứ tự fallback)",
+    "rt.enabledForm": "Virtual model đang bật",
+    "rt.targetModel": "Model đích",
+    "rt.targetModelPh": "instance/model-id",
+    "rt.targetProvider": "Provider (tùy chọn)",
+    "rt.reasoning": "Mức reasoning",
+    "rt.reasoningDefault": "Mặc định",
+    "rt.targetEnabled": "Bật",
+    "rt.moveUp": "Đưa target lên",
+    "rt.moveDown": "Đưa target xuống",
+    "rt.removeTarget": "Xóa target",
+    "rt.addTarget": "Thêm target",
+    "rt.createTitle": "Thêm virtual model",
+    "rt.editTitle": "Sửa virtual model",
+    "rt.createSubmit": "Tạo virtual model",
+    "rt.saveSubmit": "Lưu thay đổi",
+    "rt.discard": "Hủy các thay đổi?",
+    "rt.err.aliasRequired": "Cần nhập alias.",
+    "rt.err.alias": "Alias phải bắt đầu bằng chữ thường/số, chỉ gồm chữ thường, số và “-”.",
+    "rt.err.targetRequired": "Cần ít nhất một target.",
+    "rt.err.modelRequired": "Mọi target đều cần model.",
+    "rt.created": "Đã tạo virtual model “{alias}”.",
+    "rt.saved": "Đã lưu virtual model “{alias}”.",
+    "rt.deleted": "Đã xóa virtual model “{alias}”.",
+    "rt.enabledOk": "Đã bật smart routing.",
+    "rt.disabledOk": "Đã tắt smart routing.",
+    "rt.aliasEnabled": "Đã bật virtual model “{alias}”.",
+    "rt.aliasDisabled": "Đã tắt virtual model “{alias}”.",
+
     "toast.dismiss": "Đóng"
   }
 };
@@ -752,7 +888,8 @@ var ICONS = {
   link: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.7 9.3a3 3 0 0 0 4.3.3l2-2a3 3 0 1 0-4.3-4.3l-1.1 1.1"/><path d="M9.3 6.7a3 3 0 0 0-4.3-.3l-2 2a3 3 0 1 0 4.3 4.3l1.1-1.1"/></svg>',
   gauge: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.4 12.6a6.4 6.4 0 1 1 11.2 0"/><path d="M8 8l2.6-2.6"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>',
   term: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.4" width="12.4" height="11.2" rx="1.6"/><path d="M4.6 6l2.4 2-2.4 2M8.2 10h3.2"/></svg>',
-  user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M3.2 13.4a4.9 4.9 0 0 1 9.6 0"/></svg>'
+  user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M3.2 13.4a4.9 4.9 0 0 1 9.6 0"/></svg>',
+  route: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="12.4" cy="8" r="1.8"/><path d="M5.5 5.1l4.5 2M5.5 10.9l4.5-2"/></svg>'
 };
 function adapterIcon(id) {
   if (id === "ollamacloud") return "cloud";
@@ -1000,6 +1137,7 @@ function closeTop() {
   if (top.kind === "modal") { if ($("modal")._cancel) $("modal")._cancel(); return; }
   if (top.kind === "drawer") {
     if (top.el === $("addDrawer")) requestCloseAdd();
+    else if (top.el === $("routeDrawer")) requestCloseRoute();
     else if (top.el === $("drawer")) requestCloseDetail();
   }
 }
@@ -1127,6 +1265,7 @@ function initHeader() {
   $("drawerClose").innerHTML = ICONS.x;
   $("addClose").innerHTML = ICONS.x;
   $("advChev").innerHTML = ICONS.chevRight;
+  $("rtAddRowIc").innerHTML = ICONS.plus;
   $("btnTheme").innerHTML = themeIsDark() ? ICONS.sun : ICONS.moon;
   $("btnRefresh").innerHTML = ICONS.refresh;
   $("btnLang").textContent = LANG === "vi" ? "VI" : "EN";
@@ -1148,7 +1287,7 @@ function cycleLang() {
   applyI18n();
   $("btnLang").textContent = LANG === "vi" ? "VI" : "EN";
   initHeader();
-  if (app.authed) { renderSummary(); renderBanner(); renderChips(); renderGrid(); }
+  if (app.authed) { renderSummary(); renderBanner(); renderChips(); renderGrid(); renderRouting(); }
   if (detail.open && detail.inst) renderDetail();
   renderAddStrings();
 }
@@ -1184,6 +1323,7 @@ function renderAll() {
   renderSummary();
   renderChips();
   renderGrid();
+  renderRouting();
 }
 
 function syncDetailAfterLoad() {
@@ -3529,6 +3669,681 @@ function field(label, id, val, type, ph) {
   return f;
 }
 
+/* ======================================================================
+   Routing (hub-level) — virtual model aliases with live fallback state
+   ====================================================================== */
+
+var hub = {
+  view: "providers",      // providers | routing
+  routing: null,          // last /routing payload
+  routingLoaded: false,
+  routingError: null,
+  routingBusy: false,
+  eventsOpen: false
+};
+var routePollTimer = null;
+var RT_POLL_MS = 5000;
+
+function renderHubTabs() {
+  var tabs = $("hubTabs");
+  if (!tabs) return;
+  var kids = tabs.querySelectorAll(".tab");
+  for (var i = 0; i < kids.length; i++) {
+    var v = kids[i].id.replace(/^hubtab-/, "");
+    var sel = hub.view === v;
+    kids[i].setAttribute("aria-selected", sel ? "true" : "false");
+    kids[i].tabIndex = sel ? 0 : -1;
+  }
+}
+function selectHubView(v, focusTab) {
+  if (v !== "routing") v = "providers";
+  var leaving = hub.view;
+  hub.view = v;
+  renderHubTabs();
+  $("viewProviders").classList.toggle("hidden", v !== "providers");
+  $("viewRouting").classList.toggle("hidden", v !== "routing");
+  if (v === "routing") {
+    if (!hub.routingLoaded && !hub.routingBusy) fetchRouting(true);
+    startRoutePoll();
+    renderRouting();
+    if (focusTab && leaving !== "routing") {
+      var b = $("hubtab-routing"); if (b) b.focus();
+    }
+  } else {
+    stopRoutePoll();
+    if (focusTab && leaving === "routing") {
+      var pb = $("hubtab-providers"); if (pb) pb.focus();
+    }
+  }
+}
+
+// Live-state poll — 5s while the routing view is active. Silent refresh:
+// a transient failure keeps the last view; the error line only shows when
+// there is no data at all.
+function startRoutePoll() {
+  stopRoutePoll();
+  routePollTimer = setInterval(rtTick, RT_POLL_MS);
+}
+function stopRoutePoll() {
+  if (routePollTimer) { clearInterval(routePollTimer); routePollTimer = null; }
+}
+function rtTick() {
+  if (hub.view !== "routing" || !app.authed) { stopRoutePoll(); return; }
+  fetchRouting(true);
+}
+
+// API-SHAPE: verify — landed shape: GET /routing → {enabled,
+// virtual_models:[{alias,display_name,enabled,targets(cooldown_until /
+// failures / probing embedded),public_ids[],recent_events[]}], stream_reads,
+// recent}. Contract said public_id / top-level recent_events — tolerated.
+function fetchRouting(silent) {
+  if (hub.routingBusy) return;
+  hub.routingBusy = true;
+  if (!silent) { hub.routingError = null; renderRouting(); }
+  api("/routing").then(function(r) {
+    hub.routingBusy = false;
+    hub.routing = r || {};
+    hub.routingLoaded = true;
+    hub.routingError = null;
+    if (hub.view === "routing") renderRouting();
+  }).catch(function(e) {
+    hub.routingBusy = false;
+    if (isAuthErr(e)) { stopRoutePoll(); return; }
+    hub.routingError = e && e.message ? String(e.message) : t("rt.fetchFail");
+    if (hub.view === "routing") renderRouting();
+  });
+}
+
+// API-SHAPE: verify — landed shape is the array virtual_models:[{alias,…}];
+// the config-map {alias:{…}} and the status-surface "models" key are
+// tolerated fallbacks.
+function routingAliases(rt) {
+  var raw = rt && (rt.virtual_models || rt.models);
+  var out = [];
+  if (Array.isArray(raw)) {
+    raw.forEach(function(vm) {
+      if (vm && typeof vm === "object") out.push(vm);
+    });
+  } else if (raw && typeof raw === "object") {
+    Object.keys(raw).sort().forEach(function(alias) {
+      var vm = raw[alias] || {};
+      out.push({
+        alias: alias,
+        public_id: vm.public_id,
+        display_name: vm.display_name,
+        enabled: vm.enabled != null ? vm.enabled : !vm.disabled,
+        targets: vm.targets,
+        state: vm.state
+      });
+    });
+  }
+  return out;
+}
+// API-SHAPE: verify — landed shape is top-level "recent" (contract said
+// recent_events); per-alias views also embed recent_events.
+function routingEvents(rt) {
+  var ev = rt && (rt.recent_events || rt.recent);
+  return Array.isArray(ev) ? ev.slice(0, 50) : [];
+}
+function targetStateOf(tgt, vmState) {
+  var st = tgt && tgt.state;
+  if (st && typeof st === "object") return st;
+  // Embedded fields (the /status surface nests them on the target itself).
+  if (tgt && (tgt.cooldown_until || tgt.probing || tgt.failures))
+    return { cooldown_until: tgt.cooldown_until, probing: tgt.probing,
+      failures: tgt.failures };
+  return null;
+}
+// Live-state resolution: the landed shape embeds cooldown_until / probing /
+// failures on the target itself (router.Status). A separate "state" map
+// (contract) is still consulted first — keyed "provider|model" /
+// "provider\x00model" / model / index.
+function liveTargetState(tgt, i, vm, rt) {
+  var maps = [];
+  if (vm && vm.state) maps.push(vm.state);
+  if (rt && rt.state) maps.push(rt.state);
+  var model = tgt && tgt.model ? String(tgt.model) : "";
+  var prov = tgt && tgt.provider ? String(tgt.provider) : "";
+  for (var m = 0; m < maps.length; m++) {
+    var map = maps[m];
+    if (!map || typeof map !== "object") continue;
+    if (Array.isArray(map)) {
+      var s = targetStateOf(map[i], null);
+      if (s) return s;
+      continue;
+    }
+    var keys = prov
+      ? [prov + "|" + model, prov + "" + model, prov + "/" + model, model, String(i)]
+      : [model, String(i)];
+    for (var k = 0; k < keys.length; k++) {
+      var st = map[keys[k]];
+      if (st && typeof st === "object") return st;
+    }
+    // A nested {"targets":[…]} sub-map.
+    if (Array.isArray(map.targets)) {
+      var s2 = targetStateOf(map.targets[i], null);
+      if (s2) return s2;
+    }
+  }
+  return targetStateOf(tgt, null);
+}
+function stateNum(v) {
+  var n = Number(v);
+  return (isFinite(n) && n > 0) ? Math.floor(n) : 0;
+}
+
+function renderRouting() {
+  var p = $("viewRouting");
+  if (!p || hub.view !== "routing") return;
+  // After a re-auth the poll is dead and routingLoaded was reset — the
+  // first paint after load() must re-arm the fetch itself.
+  if (!hub.routingLoaded && !hub.routingBusy && !hub.routingError && app.authed) {
+    fetchRouting(true);
+    startRoutePoll();
+  }
+  clear(p);
+  var rt = hub.routing || {};
+  var aliases = routingAliases(rt);
+
+  // --- Header: global toggle + count + refresh + add ---
+  var top = el("div", "rt-top");
+  var tog = el("label", "check");
+  var tcb = document.createElement("input");
+  tcb.type = "checkbox";
+  tcb.checked = !!rt.enabled;
+  tcb.disabled = hub.routingBusy && !hub.routingLoaded;
+  tcb.setAttribute("aria-label", t("rt.enabled"));
+  tcb.addEventListener("change", function() {
+    var want = tcb.checked;
+    tcb.disabled = true;
+    api("/routing", { method: "PUT", body: JSON.stringify({ enabled: want }) })
+      .then(function() {
+        toast(t(want ? "rt.enabledOk" : "rt.disabledOk"), "ok");
+        fetchRouting(true);
+      })
+      .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); fetchRouting(true); });
+  });
+  tog.appendChild(tcb);
+  tog.appendChild(document.createTextNode(t("rt.enabled")));
+  top.appendChild(tog);
+  top.appendChild(el("span", "rt-count muted",
+    plural("rt.aliasesOne", "rt.aliasesMany", aliases.length)));
+  var ref = document.createElement("button");
+  ref.className = "btn icon"; ref.type = "button";
+  ref.innerHTML = ICONS.refresh;
+  ref.setAttribute("aria-label", t("rt.refresh"));
+  ref.setAttribute("title", t("rt.refresh"));
+  ref.addEventListener("click", function() {
+    ref.classList.add("spin-ic");
+    var done = function() { ref.classList.remove("spin-ic"); };
+    if (hub.routingBusy) { done(); return; }
+    hub.routingBusy = true;
+    api("/routing").then(function(r) {
+      hub.routingBusy = false; hub.routing = r || {};
+      hub.routingLoaded = true; hub.routingError = null;
+      renderRouting();
+    }).catch(function(e) {
+      hub.routingBusy = false;
+      if (!isAuthErr(e)) {
+        hub.routingError = e && e.message ? String(e.message) : t("rt.fetchFail");
+        renderRouting();
+      }
+    }).then(done);
+  });
+  var addBtn = document.createElement("button");
+  addBtn.className = "btn primary sm"; addBtn.type = "button";
+  addBtn.textContent = t("rt.add");
+  addBtn.addEventListener("click", function() { openRouteCreate(); });
+  top.appendChild(ref);
+  top.appendChild(addBtn);
+  p.appendChild(top);
+
+  // --- Body states ---
+  if (!hub.routingLoaded) {
+    var spin = el("div", "boot-card");
+    spin.appendChild(el("span", "spinner"));
+    spin.appendChild(el("span", "boot-text", t("common.loading")));
+    p.appendChild(spin);
+    return;
+  }
+  if (hub.routingError && !aliases.length) {
+    p.appendChild(emptyState("warn", t("rt.fetchFail"), hub.routingError,
+      t("rt.retry"), function() { hub.routingError = null; fetchRouting(false); }));
+    return;
+  }
+  if (hub.routingError) {
+    var stale = el("div", "qstale");
+    var sic2 = el("span", "qstale-ic"); sic2.innerHTML = ICONS.warn;
+    stale.appendChild(sic2);
+    var stxt = el("div", "qstale-txt");
+    stxt.appendChild(el("span", null, t("rt.fetchFail")));
+    stxt.appendChild(el("div", "muted", String(hub.routingError)));
+    stale.appendChild(stxt);
+    p.appendChild(stale);
+  }
+  if (!aliases.length) {
+    p.appendChild(emptyState("route", t("rt.empty.title"), t("rt.empty.sub"),
+      t("rt.empty.cta"), function() { openRouteCreate(); }));
+    return;
+  }
+  aliases.forEach(function(vm) { p.appendChild(aliasCard(vm, rt)); });
+  p.appendChild(eventsSection(rt));
+}
+
+function aliasCard(vm, rt) {
+  var alias = String(vm.alias || "");
+  var card = el("div", "qcard");
+
+  var head = el("div", "qhead");
+  var ic = el("span", "key-ic"); ic.innerHTML = ICONS.route;
+  head.appendChild(ic);
+  var names = el("div", "key-main");
+  names.appendChild(el("div", "key-label", alias || "—"));
+  // public_id (contract) or public_ids[] (manage.go) — first published id.
+  var pubIds = Array.isArray(vm.public_ids) ? vm.public_ids : [];
+  var pub = (typeof vm.public_id === "string" && vm.public_id)
+    ? vm.public_id : (pubIds[0] || "smart/" + alias);
+  names.appendChild(el("div", "rt-sub", pub));
+  head.appendChild(names);
+  if (vm.display_name) head.appendChild(el("span", "badge soft", String(vm.display_name)));
+  var badge = el("span", "status-badge");
+  badge.appendChild(el("span", "dot " + (vm.enabled === false ? "bad" : "ok")));
+  badge.appendChild(document.createTextNode(
+    vm.enabled === false ? t("status.disabled") : t("status.active")));
+  head.appendChild(badge);
+  var acts = el("div", "rt-head-actions");
+  var cp = document.createElement("button");
+  cp.className = "btn icon copy-btn"; cp.type = "button";
+  cp.innerHTML = ICONS.copy;
+  cp.setAttribute("aria-label", t("rt.copyId"));
+  cp.setAttribute("title", t("rt.copyId"));
+  cp.addEventListener("click", function() {
+    copyText(pub, function() {
+      cp.innerHTML = ICONS.check; cp.classList.add("copied");
+      announce(t("models.copied") + ": " + pub);
+      setTimeout(function() { cp.innerHTML = ICONS.copy; cp.classList.remove("copied"); }, 1500);
+    });
+  });
+  var edit = document.createElement("button");
+  edit.className = "btn ghost sm"; edit.type = "button";
+  edit.textContent = t("rt.edit");
+  edit.addEventListener("click", function() { openRouteEdit(vm); });
+  var tog = document.createElement("button");
+  tog.className = "btn ghost sm"; tog.type = "button";
+  tog.textContent = vm.enabled === false ? t("rt.enable") : t("rt.disable");
+  tog.addEventListener("click", function() {
+    var want = vm.enabled === false;
+    api("/routing/aliases", { method: "PUT",
+      body: JSON.stringify({ alias: alias, enabled: want }) })
+      .then(function() {
+        toast(t(want ? "rt.aliasEnabled" : "rt.aliasDisabled", { alias: alias }), "ok");
+        fetchRouting(true);
+      })
+      .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+  });
+  var del = document.createElement("button");
+  del.className = "btn danger sm"; del.type = "button";
+  del.textContent = t("rt.delete");
+  del.addEventListener("click", function() {
+    openConfirm({
+      title: t("rt.delTitle"),
+      text: t("rt.delText", { alias: alias }),
+      danger: true, dangerText: t("rt.delBtn"),
+      onConfirm: function() {
+        // DELETE takes the alias via ?alias= or a {"alias":…} body.
+        api("/routing/aliases", { method: "DELETE",
+          body: JSON.stringify({ alias: alias }) })
+          .then(function() {
+            toast(t("rt.deleted", { alias: alias }), "ok");
+            fetchRouting(true);
+          })
+          .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+      }
+    });
+  });
+  acts.appendChild(cp); acts.appendChild(edit); acts.appendChild(tog); acts.appendChild(del);
+  head.appendChild(acts);
+  card.appendChild(head);
+
+  // --- targets, ordered = fallback priority ---
+  var targets = Array.isArray(vm.targets) ? vm.targets : [];
+  var rows = el("div", "rt-targets");
+  targets.forEach(function(tgt, i) {
+    tgt = tgt || {};
+    var row = el("div", "rt-target" + (tgt.enabled === false ? " rt-off" : ""));
+    row.appendChild(el("span", "rt-prio", String(i + 1)));
+    var mname = el("span", "rt-model",
+      String(tgt.model || "—") + (tgt.provider ? "  ·  " + tgt.provider : ""));
+    row.appendChild(mname);
+    var tags = el("span", "rt-tags");
+    if (tgt.reasoning) tags.appendChild(el("span", "info-chip", String(tgt.reasoning)));
+    if (tgt.enabled === false) tags.appendChild(el("span", "info-chip", t("status.disabled")));
+    var st = liveTargetState(tgt, i, vm, rt);
+    if (st && typeof st === "object") {
+      var fails = stateNum(st.failures);
+      var until = st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
+      var inCool = !isNaN(until) && until > Date.now();
+      if (st.probing) {
+        var pb = el("span", "status-badge");
+        pb.appendChild(el("span", "dot stale"));
+        pb.appendChild(document.createTextNode(t("rt.state.probing")));
+        tags.appendChild(pb);
+      } else if (inCool) {
+        var cb2 = el("span", "status-badge");
+        cb2.appendChild(el("span", "dot bad"));
+        cb2.appendChild(document.createTextNode(
+          t("rt.state.cooldown", { t: fmtCountdown(until - Date.now()) })));
+        tags.appendChild(cb2);
+      } else if (fails > 0) {
+        tags.appendChild(el("span", "info-chip", t("rt.state.failures", { n: fails })));
+      } else {
+        var hb = el("span", "status-badge");
+        hb.appendChild(el("span", "dot ok"));
+        hb.appendChild(document.createTextNode(t("rt.state.healthy")));
+        tags.appendChild(hb);
+      }
+    }
+    row.appendChild(tags);
+    rows.appendChild(row);
+  });
+  card.appendChild(rows);
+  var usage = pubIds.length > 1 ? pubIds.join("   ") : "<instance>/smart/" + alias;
+  card.appendChild(el("div", "rt-usage", usage));
+  return card;
+}
+
+function eventsSection(rt) {
+  var evs = routingEvents(rt);
+  var det = el("details", "adv");
+  if (hub.eventsOpen) det.setAttribute("open", "");
+  det.addEventListener("toggle", function() { hub.eventsOpen = det.open; });
+  var sum = el("summary", "adv-sum");
+  var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
+  sum.appendChild(chev);
+  sum.appendChild(el("span", null, t("rt.events")));
+  det.appendChild(sum);
+  var body = el("div", "adv-body");
+  if (!evs.length) {
+    body.appendChild(el("p", "muted", t("rt.evEmpty")));
+  } else {
+    var wrap = el("div", "rt-scroll");
+    var table = document.createElement("table");
+    table.className = "rt-evtable";
+    var head = document.createElement("thead");
+    var htr = document.createElement("tr");
+    ["rt.evTime", "rt.evAlias", "rt.evTarget", "rt.evEvent", "rt.evStatus", "rt.evReason"]
+      .forEach(function(k) {
+        var th = document.createElement("th");
+        th.textContent = t(k); htr.appendChild(th);
+      });
+    head.appendChild(htr);
+    table.appendChild(head);
+    var tb = document.createElement("tbody");
+    evs.forEach(function(ev) {
+      ev = ev || {};
+      var tr = document.createElement("tr");
+      [
+        { v: relTime(ev.ts), cls: "" },
+        { v: ev.alias || "—", cls: "mono" },
+        { v: ev.target || "—", cls: "mono" },
+        { v: ev.event || "—", cls: "" },
+        { v: ev.status || "—", cls: "" },
+        { v: ev.reason || "", cls: "" }
+      ].forEach(function(c) {
+        var td = document.createElement("td");
+        if (c.cls) td.className = c.cls;
+        td.textContent = String(c.v);
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+    wrap.appendChild(table);
+    body.appendChild(wrap);
+  }
+  det.appendChild(body);
+  return det;
+}
+
+/* ---- virtual model create/edit drawer ---- */
+
+var routeState = { mode: "create", alias: null, dirty: false, submitting: false };
+var RT_REASONING = ["", "none", "low", "high", "max"];
+
+function rtRow(target, idx) {
+  target = target || {};
+  var row = el("div", "rt-trow");
+  var top = el("div", "rt-trow-top");
+  top.appendChild(el("span", "rt-prio", String(idx + 1)));
+  var model = document.createElement("input");
+  model.className = "input mono-input rt-f-model"; model.type = "text";
+  model.autocomplete = "off"; model.spellcheck = false;
+  model.placeholder = t("rt.targetModelPh");
+  model.setAttribute("list", "rtModelList");
+  model.setAttribute("aria-label", t("rt.targetModel"));
+  model.value = target.model || "";
+  var mv = el("span", "rt-rowmove");
+  var up = document.createElement("button");
+  up.className = "btn icon rt-up"; up.type = "button"; up.innerHTML = ICONS.chevDown;
+  up.setAttribute("aria-label", t("rt.moveUp"));
+  up.disabled = idx === 0;
+  up.addEventListener("click", function() { rtMoveRow(row, -1); });
+  var dn = document.createElement("button");
+  dn.className = "btn icon"; dn.type = "button"; dn.innerHTML = ICONS.chevDown;
+  dn.setAttribute("aria-label", t("rt.moveDown"));
+  dn.addEventListener("click", function() { rtMoveRow(row, 1); });
+  mv.appendChild(up); mv.appendChild(dn);
+  var rm = document.createElement("button");
+  rm.className = "btn icon"; rm.type = "button"; rm.innerHTML = ICONS.x;
+  rm.setAttribute("aria-label", t("rt.removeTarget"));
+  rm.addEventListener("click", function() {
+    var box = $("rtRows");
+    if (box.children.length > 1) { box.removeChild(row); rtRenumber(box); }
+    else model.value = "";
+    routeState.dirty = true;
+  });
+  top.appendChild(model); top.appendChild(mv); top.appendChild(rm);
+  row.appendChild(top);
+  var sub = el("div", "rt-trow-sub");
+  var prov = document.createElement("input");
+  prov.className = "input mono-input rt-f-prov"; prov.type = "text";
+  prov.autocomplete = "off"; prov.spellcheck = false;
+  prov.placeholder = t("rt.targetProvider");
+  prov.setAttribute("list", "rtProvList");
+  prov.setAttribute("aria-label", t("rt.targetProvider"));
+  prov.value = target.provider || "";
+  var rs = document.createElement("select");
+  rs.className = "input rt-f-reason";
+  rs.setAttribute("aria-label", t("rt.reasoning"));
+  RT_REASONING.forEach(function(lv) {
+    var o = document.createElement("option");
+    o.value = lv;
+    o.textContent = lv === "" ? t("rt.reasoningDefault") : lv;
+    rs.appendChild(o);
+  });
+  // A stored level outside the common list still round-trips — dropping it
+  // silently on edit would clear the override on save.
+  if (target.reasoning && RT_REASONING.indexOf(target.reasoning) < 0) {
+    var extra = document.createElement("option");
+    extra.value = target.reasoning;
+    extra.textContent = target.reasoning;
+    rs.appendChild(extra);
+  }
+  rs.value = target.reasoning || "";
+  var en = el("label", "check");
+  var enc = document.createElement("input");
+  enc.type = "checkbox"; enc.className = "rt-f-enabled";
+  enc.checked = target.enabled !== false;
+  en.appendChild(enc);
+  en.appendChild(document.createTextNode(t("rt.targetEnabled")));
+  sub.appendChild(prov); sub.appendChild(rs); sub.appendChild(en);
+  row.appendChild(sub);
+  [model, prov].forEach(function(inp) {
+    inp.addEventListener("input", function() { routeState.dirty = true; });
+  });
+  rs.addEventListener("change", function() { routeState.dirty = true; });
+  enc.addEventListener("change", function() { routeState.dirty = true; });
+  return row;
+}
+function rtRenumber(box) {
+  var rows = box.querySelectorAll(".rt-trow");
+  for (var i = 0; i < rows.length; i++) {
+    var prios = rows[i].querySelectorAll(".rt-prio");
+    if (prios[0]) prios[0].textContent = String(i + 1);
+    var btns = rows[i].querySelectorAll(".rt-rowmove .btn");
+    if (btns[0]) btns[0].disabled = (i === 0);
+    if (btns[1]) btns[1].disabled = (i === rows.length - 1);
+  }
+}
+function rtMoveRow(row, dir) {
+  var box = $("rtRows");
+  if (dir < 0 && row.previousElementSibling)
+    box.insertBefore(row, row.previousElementSibling);
+  else if (dir > 0 && row.nextElementSibling)
+    box.insertBefore(row.nextElementSibling, row);
+  rtRenumber(box);
+  routeState.dirty = true;
+}
+function rtResetDatalists() {
+  // Model ids across all instances. inst.models entries already carry the
+  // "<inst>/" prefix (they ARE the published ids) — smart/ aliases are
+  // excluded since a virtual model must never target itself.
+  var ml = $("rtModelList"); clear(ml);
+  var seen = {};
+  var list = (app.status && app.status.instances) || [];
+  list.forEach(function(inst) {
+    (inst.models || []).forEach(function(m) {
+      var id = String(m);
+      if (seen[id]) return;
+      var rest = id.indexOf(inst.id + "/") === 0 ? id.slice(inst.id.length + 1) : id;
+      if (rest.indexOf("smart/") === 0) return;
+      seen[id] = 1;
+      var o = document.createElement("option"); o.value = id;
+      ml.appendChild(o);
+    });
+  });
+  var pl = $("rtProvList"); clear(pl);
+  list.forEach(function(inst) {
+    var o = document.createElement("option"); o.value = inst.id;
+    pl.appendChild(o);
+  });
+}
+function openRouteForm(mode, vm) {
+  routeState = { mode: mode, alias: vm ? String(vm.alias || "") : null,
+    dirty: false, submitting: false };
+  $("routeTitle").textContent = t(mode === "edit" ? "rt.editTitle" : "rt.createTitle");
+  $("routeIcon").innerHTML = ICONS.route;
+  var a = $("rAlias");
+  a.value = vm ? String(vm.alias || "") : "";
+  a.disabled = (mode === "edit");
+  $("rName").value = vm && vm.display_name ? String(vm.display_name) : "";
+  $("rEnabled").checked = vm ? vm.enabled !== false : true;
+  $("rAliasErr").classList.add("hidden"); $("rAliasErr").textContent = "";
+  a.removeAttribute("aria-invalid"); a.removeAttribute("aria-describedby");
+  hideRouteAlert();
+  rtResetDatalists();
+  var box = $("rtRows"); clear(box);
+  var targets = vm && Array.isArray(vm.targets) && vm.targets.length
+    ? vm.targets : [{}];
+  targets.forEach(function(tgt, i) { box.appendChild(rtRow(tgt, i)); });
+  rtRenumber(box);
+  var btn = $("routeSubmit");
+  btn.disabled = false;
+  btn.textContent = t(mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+  openDrawer($("routeDrawer"));
+  setTimeout(function() {
+    try { (mode === "edit" ? $("rName") : a).focus(); } catch (e) {}
+  }, 80);
+}
+function openRouteCreate() { openRouteForm("create", null); }
+function openRouteEdit(vm) { openRouteForm("edit", vm); }
+function hideRouteAlert() {
+  var a = $("routeAlert"); a.classList.add("hidden"); a.textContent = "";
+}
+function showRouteAlert(msg) {
+  var a = $("routeAlert"); a.textContent = msg; a.classList.remove("hidden");
+}
+function collectRouteTargets() {
+  var out = [];
+  var rows = $("rtRows").querySelectorAll(".rt-trow");
+  for (var i = 0; i < rows.length; i++) {
+    var model = rows[i].querySelector(".rt-f-model").value.trim();
+    var prov = rows[i].querySelector(".rt-f-prov").value.trim();
+    var reason = rows[i].querySelector(".rt-f-reason").value;
+    var en = rows[i].querySelector(".rt-f-enabled").checked;
+    if (!model && !prov && !reason) continue; // a fully blank row is ignored
+    out.push({ model: model });
+    if (prov) out[out.length - 1].provider = prov;
+    if (reason) out[out.length - 1].reasoning = reason;
+    if (!en) out[out.length - 1].enabled = false;
+  }
+  return out;
+}
+function submitRoute() {
+  if (routeState.submitting) return;
+  hideRouteAlert();
+  var alias = routeState.mode === "edit"
+    ? routeState.alias : $("rAlias").value.trim();
+  var ok = true;
+  if (routeState.mode === "create") {
+    ok = !fieldErr($("rAlias"), $("rAliasErr"),
+      !alias ? t("rt.err.aliasRequired")
+        : !/^[a-z0-9][a-z0-9-]*$/.test(alias) ? t("rt.err.alias") : null) && ok;
+  }
+  var targets = collectRouteTargets();
+  var rowsErr = $("rtRowsErr");
+  var rowsMsg = null;
+  if (!targets.length) rowsMsg = t("rt.err.targetRequired");
+  else if (!targets.every(function(x) { return x.model; }))
+    rowsMsg = t("rt.err.modelRequired");
+  if (rowsMsg) {
+    rowsErr.textContent = rowsMsg; rowsErr.classList.remove("hidden");
+    ok = false;
+  } else { rowsErr.classList.add("hidden"); rowsErr.textContent = ""; }
+  if (!ok) {
+    var bad = $("routeDrawer").querySelector('[aria-invalid="true"]');
+    if (bad) bad.focus();
+    else if (rowsMsg) $("rtRows").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  // POST create / PUT partial update — a non-nil targets replaces the
+  // whole target list (RoutingAliasPatch semantics).
+  var body = { alias: alias, display_name: $("rName").value.trim(),
+    enabled: $("rEnabled").checked, targets: targets };
+  routeState.submitting = true;
+  var btn = $("routeSubmit");
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> ' + esc(t("common.loading"));
+  api("/routing/aliases", {
+    method: routeState.mode === "edit" ? "PUT" : "POST",
+    body: JSON.stringify(body)
+  }).then(function() {
+    routeState.submitting = false;
+    routeState.dirty = false;
+    btn.disabled = false;
+    btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+    removeLayer($("routeDrawer")); restoreFocus();
+    toast(t(routeState.mode === "edit" ? "rt.saved" : "rt.created", { alias: alias }), "ok");
+    fetchRouting(true);
+  }).catch(function(e) {
+    routeState.submitting = false;
+    btn.disabled = false;
+    btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+    if (isAuthErr(e)) return;
+    showRouteAlert(e.message || String(e));
+  });
+}
+function requestCloseRoute() {
+  var btn = $("routeSubmit");
+  if (routeState.submitting) return; // let the submit land — POST in flight
+  if (routeState.dirty) {
+    if (!window.confirm(t("rt.discard"))) return;
+  }
+  btn.disabled = false;
+  btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+  removeLayer($("routeDrawer")); restoreFocus();
+}
+
 /* ---------- status poll (only while detail open) ---------- */
 
 function startStatusPoll() {
@@ -3602,6 +4417,47 @@ function initEvents() {
   $("fPrivate").addEventListener("change", function() { addState.dirty = true; });
 
   // backdrop clicks close the drawer on top (with dirty-check for add)
+  // hub-level tab switcher (Providers | Routing) — same keyboard pattern
+  // as the detail drawer tablist.
+  var hubTabsEl = $("hubTabs");
+  if (hubTabsEl) {
+    var hubOrder = ["providers", "routing"];
+    hubTabsEl.addEventListener("click", function(e) {
+      var b = e.target.closest && e.target.closest(".tab");
+      if (!b) return;
+      selectHubView(b.id.replace(/^hubtab-/, ""));
+    });
+    hubTabsEl.addEventListener("keydown", function(e) {
+      var dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!dir) {
+        if (e.key === "Home") { e.preventDefault(); selectHubView(hubOrder[0], true); }
+        else if (e.key === "End") { e.preventDefault(); selectHubView(hubOrder[hubOrder.length - 1], true); }
+        return;
+      }
+      e.preventDefault();
+      var cur = hubOrder.indexOf(hub.view);
+      selectHubView(hubOrder[(cur + dir + hubOrder.length) % hubOrder.length], true);
+    });
+  }
+  $("routeClose").addEventListener("click", requestCloseRoute);
+  $("routeCancel").addEventListener("click", requestCloseRoute);
+  $("routeSubmit").addEventListener("click", submitRoute);
+  $("rtAddRow").addEventListener("click", function() {
+    var box = $("rtRows");
+    box.appendChild(rtRow({}, box.children.length));
+    rtRenumber(box);
+    routeState.dirty = true;
+    var inputs = box.lastChild.querySelectorAll("input");
+    if (inputs[0]) inputs[0].focus();
+  });
+  ["rAlias", "rName"].forEach(function(id) {
+    $(id).addEventListener("input", function() { routeState.dirty = true; });
+  });
+  $("rEnabled").addEventListener("change", function() { routeState.dirty = true; });
+  $("routeDrawer").addEventListener("pointerdown", function(e) {
+    if (e.target.classList && e.target.classList.contains("backdrop")) requestCloseRoute();
+  });
+
   $("drawer").addEventListener("pointerdown", function(e) {
     if (e.target.classList && e.target.classList.contains("backdrop")) requestCloseDetail();
   });
