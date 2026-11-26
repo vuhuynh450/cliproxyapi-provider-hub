@@ -85,6 +85,29 @@ var I18N = {
     "common.modelsMany": "{n} models",
     "common.keysOne": "{n} key",
     "common.keysMany": "{n} keys",
+    "common.accountOne": "{n} account",
+    "common.accountMany": "{n} accounts",
+    "common.discard": "Discard",
+
+    "conn.connected": "Connected",
+    "conn.connecting": "Connecting…",
+    "conn.offline": "Not connected",
+
+    "page.providers.title": "Providers",
+    "page.providers.sub": "Upstream providers publishing their models through this server.",
+    "page.providers.add": "Add provider",
+    "page.routing.title": "Model routing",
+    "page.routing.sub": "Virtual models fan out to preferred targets with automatic fallback.",
+    "page.routing.add": "Create virtual model",
+
+    "view.switch": "Layout",
+    "view.grid": "Grid view",
+    "view.list": "List view",
+    "sort.label": "Sort by",
+    "sort.nameAsc": "Name A–Z",
+    "sort.nameDesc": "Name Z–A",
+    "sort.statusAsc": "Status: active first",
+    "sort.statusDesc": "Status: inactive first",
 
     "app.subtitle": "Upstream provider manager",
     "app.notifications": "Notifications",
@@ -92,6 +115,7 @@ var I18N = {
     "header.disconnect": "Disconnect",
     "header.refresh": "Refresh",
     "header.add": "Add provider",
+    "header.more": "More actions",
     "header.langSwitch": "Switch language",
     "header.themeSwitch": "Toggle theme",
 
@@ -112,7 +136,12 @@ var I18N = {
     "sum.providers": "Providers",
     "sum.active": "Active",
     "sum.models": "Published models",
-    "sum.keys": "API keys",
+    "sum.keys": "Accounts / API keys",
+
+    "rt.stats.vms": "Virtual models",
+    "rt.stats.on": "Enabled",
+    "rt.stats.targets": "Total targets",
+    "rt.stats.cooldown": "In cooldown",
 
     "banner.title": "Attention needed",
 
@@ -120,8 +149,12 @@ var I18N = {
     "filter.all": "All",
     "filter.active": "Active",
     "filter.disabled": "Disabled",
+    "filter.error": "Error",
 
     "card.lastSync": "Last sync {t}",
+    "card.modelsLbl": "models",
+    "card.keysLbl": "keys",
+    "card.accountLbl": "account",
     "card.manage": "Manage",
     "card.viewModels": "View models",
     "card.menu": "Actions",
@@ -133,6 +166,7 @@ var I18N = {
     "status.active": "Active",
     "status.disabled": "Disabled",
     "status.stale": "Stale",
+    "status.error": "Error",
     "status.unknown": "Unknown",
 
     "empty.none.title": "No providers yet",
@@ -141,8 +175,10 @@ var I18N = {
     "empty.search.title": "No matches",
     "empty.search.sub": "No provider matches “{q}”.",
     "empty.search.clear": "Clear search",
-
-    "app.addAnother": "Add another provider",
+    "filter.clear": "Clear search",
+    "empty.filter.title": "Nothing matches these filters",
+    "empty.filter.sub": "Try another status filter or clear the current selection.",
+    "empty.filter.clear": "Clear filters",
 
     "time.justNow": "just now",
     "time.minAgo": "{n}m ago",
@@ -443,6 +479,29 @@ var I18N = {
     "common.modelsMany": "{n} model",
     "common.keysOne": "{n} khóa",
     "common.keysMany": "{n} khóa",
+    "common.accountOne": "{n} tài khoản",
+    "common.accountMany": "{n} tài khoản",
+    "common.discard": "Hủy thay đổi",
+
+    "conn.connected": "Đã kết nối",
+    "conn.connecting": "Đang kết nối…",
+    "conn.offline": "Chưa kết nối",
+
+    "page.providers.title": "Nhà cung cấp",
+    "page.providers.sub": "Các nhà cung cấp upstream đang công bố model qua server này.",
+    "page.providers.add": "Thêm nhà cung cấp",
+    "page.routing.title": "Định tuyến model",
+    "page.routing.sub": "Model ảo gọi lần lượt các target ưu tiên và tự chuyển khi lỗi.",
+    "page.routing.add": "Tạo model ảo",
+
+    "view.switch": "Kiểu hiển thị",
+    "view.grid": "Dạng lưới",
+    "view.list": "Dạng danh sách",
+    "sort.label": "Sắp xếp",
+    "sort.nameAsc": "Tên A–Z",
+    "sort.nameDesc": "Tên Z–A",
+    "sort.statusAsc": "Trạng thái: hoạt động trước",
+    "sort.statusDesc": "Trạng thái: không hoạt động trước",
 
     "app.subtitle": "Quản lý nhà cung cấp upstream",
     "app.notifications": "Thông báo",
@@ -450,6 +509,7 @@ var I18N = {
     "header.disconnect": "Ngắt kết nối",
     "header.refresh": "Làm mới",
     "header.add": "Thêm nhà cung cấp",
+    "header.more": "Thao tác khác",
     "header.langSwitch": "Đổi ngôn ngữ",
     "header.themeSwitch": "Đổi giao diện",
 
@@ -470,7 +530,12 @@ var I18N = {
     "sum.providers": "Nhà cung cấp",
     "sum.active": "Đang hoạt động",
     "sum.models": "Model đã công bố",
-    "sum.keys": "Khóa API",
+    "sum.keys": "Tài khoản / API keys",
+
+    "rt.stats.vms": "Model ảo",
+    "rt.stats.on": "Đang bật",
+    "rt.stats.targets": "Tổng target",
+    "rt.stats.cooldown": "Đang cooldown",
 
     "banner.title": "Cần chú ý",
 
@@ -478,10 +543,14 @@ var I18N = {
     "filter.all": "Tất cả",
     "filter.active": "Hoạt động",
     "filter.disabled": "Đã tắt",
+    "filter.error": "Lỗi",
 
     "card.lastSync": "Đồng bộ lần cuối {t}",
+    "card.modelsLbl": "model",
+    "card.keysLbl": "khóa",
+    "card.accountLbl": "tài khoản",
     "card.manage": "Quản lý",
-    "card.viewModels": "Xem models",
+    "card.viewModels": "Xem model",
     "card.menu": "Thao tác",
     "card.enable": "Bật",
     "card.disable": "Tắt",
@@ -491,6 +560,7 @@ var I18N = {
     "status.active": "Hoạt động",
     "status.disabled": "Đã tắt",
     "status.stale": "Dữ liệu cũ",
+    "status.error": "Lỗi",
     "status.unknown": "Không rõ",
 
     "empty.none.title": "Chưa có nhà cung cấp nào",
@@ -499,8 +569,10 @@ var I18N = {
     "empty.search.title": "Không có kết quả",
     "empty.search.sub": "Không có nhà cung cấp nào khớp “{q}”.",
     "empty.search.clear": "Xóa tìm kiếm",
-
-    "app.addAnother": "Thêm nhà cung cấp khác",
+    "filter.clear": "Xóa tìm kiếm",
+    "empty.filter.title": "Không có kết quả khớp bộ lọc",
+    "empty.filter.sub": "Thử chọn trạng thái khác hoặc xóa bộ lọc hiện tại.",
+    "empty.filter.clear": "Xóa bộ lọc",
 
     "time.justNow": "vừa xong",
     "time.minAgo": "{n} phút trước",
@@ -555,7 +627,7 @@ var I18N = {
 
     "tabs.overview": "Tổng quan",
     "tabs.account": "Tài khoản",
-    "tabs.models": "Models",
+    "tabs.models": "Model",
     "tabs.keys": "Khóa API",
     "tabs.quota": "Hạn mức",
     "tabs.settings": "Cài đặt",
@@ -591,7 +663,7 @@ var I18N = {
     "models.copied": "Đã chép",
     "models.include": "Chỉ gồm",
     "models.exclude": "Loại trừ",
-    "models.disabled": "Instance đang tắt — model đã bị rút.",
+    "models.disabled": "Nhà cung cấp đang tắt — model đã bị rút.",
 
     "keys.add": "Thêm khóa",
     "keys.addPlaceholder": "sk-…",
@@ -601,7 +673,7 @@ var I18N = {
     "keys.removed": "Đã xóa khóa.",
     "keys.removeConfirmTitle": "Xóa khóa này?",
     "keys.removeConfirm": "Khóa “{label}” sẽ bị xóa khỏi “{id}”. Không thể hoàn tác.",
-    "keys.lastKey": "Khóa cuối cùng — instance cần ít nhất một khóa",
+    "keys.lastKey": "Khóa cuối cùng — nhà cung cấp cần ít nhất một khóa",
     "keys.alreadyRemoved": "Khóa này đã bị xóa",
     "keys.removeBtn": "Xóa",
     "keys.replaceTitle": "Thay toàn bộ khóa",
@@ -615,7 +687,7 @@ var I18N = {
     "keys.required": "Nhập ít nhất một khóa.",
 
     "quota.title": "Hạn mức upstream",
-    "quota.snapshot": "Snapshot gần nhất",
+    "quota.snapshot": "Bản ghi gần nhất",
     "quota.refresh": "Làm mới hạn mức",
     "quota.refreshed": "Đã làm mới hạn mức.",
     "quota.retry": "Thử lại",
@@ -722,22 +794,22 @@ var I18N = {
     "hubtab.providers": "Nhà cung cấp",
     "hubtab.routing": "Định tuyến",
 
-    "rt.enabled": "Smart routing",
-    "rt.aliasesOne": "{n} virtual model",
-    "rt.aliasesMany": "{n} virtual model",
+    "rt.enabled": "Định tuyến thông minh",
+    "rt.aliasesOne": "{n} model ảo",
+    "rt.aliasesMany": "{n} model ảo",
     "rt.refresh": "Làm mới",
-    "rt.add": "Thêm virtual model",
-    "rt.fetchFail": "Không tải được routing",
+    "rt.add": "Thêm model ảo",
+    "rt.fetchFail": "Không tải được định tuyến",
     "rt.retry": "Thử lại",
-    "rt.empty.title": "Chưa có virtual model nào",
-    "rt.empty.sub": "Alias gọi lần lượt các target theo thứ tự, tự chuyển khi lỗi. Client gọi nó bằng <instance>/smart/<alias>.",
-    "rt.empty.cta": "Tạo virtual model đầu tiên",
+    "rt.empty.title": "Chưa có model ảo nào",
+    "rt.empty.sub": "Model ảo gọi lần lượt các target theo thứ tự và tự chuyển khi lỗi. Client gọi nó bằng <instance>/smart/<alias>.",
+    "rt.empty.cta": "Tạo model ảo đầu tiên",
     "rt.copyId": "Sao chép public model ID",
     "rt.edit": "Sửa",
     "rt.enable": "Bật",
     "rt.disable": "Tắt",
     "rt.delete": "Xóa",
-    "rt.delTitle": "Xóa virtual model?",
+    "rt.delTitle": "Xóa model ảo?",
     "rt.delText": "“{alias}” sẽ bị xóa. Client đang dùng public model ID của nó sẽ không resolve được nữa.",
     "rt.delBtn": "Xóa",
     "rt.state.healthy": "Khỏe",
@@ -751,16 +823,16 @@ var I18N = {
     "rt.evEvent": "Sự kiện",
     "rt.evStatus": "Trạng thái",
     "rt.evReason": "Lý do",
-    "rt.evEmpty": "Chưa ghi nhận sự kiện routing nào.",
+    "rt.evEmpty": "Chưa ghi nhận sự kiện định tuyến nào.",
     "rt.alias": "Alias",
     "rt.aliasHint": "Chữ thường, số và “-”. Client gọi nó bằng <instance>/smart/<alias>.",
     "rt.displayName": "Tên hiển thị",
-    "rt.targets": "Targets (thứ tự fallback)",
-    "rt.enabledForm": "Virtual model đang bật",
-    "rt.targetModel": "Model đích",
+    "rt.targets": "Chuỗi ưu tiên (thứ tự dự phòng)",
+    "rt.enabledForm": "Model ảo đang bật",
+    "rt.targetModel": "Model chính",
     "rt.targetModelPh": "Chọn model hoặc nhập ID",
     "rt.targetProvider": "Provider (tùy chọn)",
-    "rt.reasoning": "Mức reasoning",
+    "rt.reasoning": "Mức suy nghĩ",
     "rt.reasoningDefault": "Mặc định",
     "rt.reasoningModelHint": "Theo model đã chọn. Mức không được hỗ trợ đã đặt lại về Mặc định.",
     "rt.reasoningPickModel": "Chọn model trước.",
@@ -768,23 +840,23 @@ var I18N = {
     "rt.moveUp": "Đưa target lên",
     "rt.moveDown": "Đưa target xuống",
     "rt.removeTarget": "Xóa target",
-    "rt.addTarget": "Thêm target",
-    "rt.createTitle": "Thêm virtual model",
-    "rt.editTitle": "Sửa virtual model",
-    "rt.createSubmit": "Tạo virtual model",
+    "rt.addTarget": "Thêm model dự phòng",
+    "rt.createTitle": "Thêm model ảo",
+    "rt.editTitle": "Sửa model ảo",
+    "rt.createSubmit": "Tạo model ảo",
     "rt.saveSubmit": "Lưu thay đổi",
     "rt.discard": "Hủy các thay đổi?",
     "rt.err.aliasRequired": "Cần nhập alias.",
     "rt.err.alias": "Alias phải bắt đầu bằng chữ thường/số, chỉ gồm chữ thường, số và “-”.",
     "rt.err.targetRequired": "Cần ít nhất một target.",
     "rt.err.modelRequired": "Mọi target đều cần model.",
-    "rt.created": "Đã tạo virtual model “{alias}”.",
-    "rt.saved": "Đã lưu virtual model “{alias}”.",
-    "rt.deleted": "Đã xóa virtual model “{alias}”.",
-    "rt.enabledOk": "Đã bật smart routing.",
-    "rt.disabledOk": "Đã tắt smart routing.",
-    "rt.aliasEnabled": "Đã bật virtual model “{alias}”.",
-    "rt.aliasDisabled": "Đã tắt virtual model “{alias}”.",
+    "rt.created": "Đã tạo model ảo “{alias}”.",
+    "rt.saved": "Đã lưu model ảo “{alias}”.",
+    "rt.deleted": "Đã xóa model ảo “{alias}”.",
+    "rt.enabledOk": "Đã bật định tuyến thông minh.",
+    "rt.disabledOk": "Đã tắt định tuyến thông minh.",
+    "rt.aliasEnabled": "Đã bật model ảo “{alias}”.",
+    "rt.aliasDisabled": "Đã tắt model ảo “{alias}”.",
 
     "toast.dismiss": "Đóng"
   }
@@ -895,7 +967,9 @@ var ICONS = {
   gauge: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.4 12.6a6.4 6.4 0 1 1 11.2 0"/><path d="M8 8l2.6-2.6"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>',
   term: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.4" width="12.4" height="11.2" rx="1.6"/><path d="M4.6 6l2.4 2-2.4 2M8.2 10h3.2"/></svg>',
   user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M3.2 13.4a4.9 4.9 0 0 1 9.6 0"/></svg>',
-  route: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="12.4" cy="8" r="1.8"/><path d="M5.5 5.1l4.5 2M5.5 10.9l4.5-2"/></svg>'
+  route: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="12.4" cy="8" r="1.8"/><path d="M5.5 5.1l4.5 2M5.5 10.9l4.5-2"/></svg>',
+  grid: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1"/></svg>',
+  list: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.4 4h1.2M2.4 8h1.2M2.4 12h1.2M6 4h7.6M6 8h7.6M6 12h7.6"/></svg>'
 };
 function adapterIcon(id) {
   if (id === "ollamacloud") return "cloud";
@@ -960,13 +1034,22 @@ function initChromeOffset() {
 
 /* ---------- app state ---------- */
 
+// View/tab preferences persist per-tab like the theme override — writing the
+// host's localStorage is off-limits (host-owned namespace, see the
+// TestUIAutoConnectDiscipline guard), and storage itself may be unavailable.
+function readStore(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+function writeStore(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
+
 var app = {
   status: null,
   adapters: [],
   loading: false,
-  filter: "all",   // all | active | disabled
+  filter: "all",   // all | active | disabled | error
   search: "",
-  authed: false
+  authed: false,
+  view: readStore("provider-hub-view") === "list" ? "list" : "grid",
+  sort: "name-asc",
+  conn: "connecting"   // connected | connecting | offline
 };
 var detail = {
   open: false,
@@ -1160,6 +1243,8 @@ function apiFetch(url, opts) {
     { "Authorization": "Bearer " + mgmtKey(), "Content-Type": "application/json" },
     opts.headers || {});
   return fetch(url, opts).then(function(r) {
+    // The host answered — the connection is live regardless of status code.
+    setConn("connected");
     return r.text().then(function(txt) {
       var j = null; try { j = JSON.parse(txt); } catch (e) {}
       if (r.status === 401 || r.status === 403) {
@@ -1176,6 +1261,10 @@ function apiFetch(url, opts) {
       }
       return j;
     });
+  }).catch(function(e) {
+    // Network failure only: an HTTP error means the host is reachable.
+    if (!isAuthErr(e) && !(e && e.httpStatus)) setConn("offline");
+    throw e;
   });
 }
 function isAuthErr(e) { return e && e.message === "__auth__"; }
@@ -1210,6 +1299,11 @@ function showApp() {
   var badge = $("cpamcBadge");
   if (keySrc() === "cpamc") badge.classList.remove("hidden");
   else badge.classList.add("hidden");
+  // Restore the last-open hub view (persisted across reloads — no secrets).
+  // Always run the selector once so tab ARIA state (aria-selected/current,
+  // roving tabindex) is initialised even on a first visit.
+  var saved = readStore("provider-hub-tab");
+  selectHubView(saved === "routing" ? "routing" : "providers");
 }
 function sessionEnded() {
   closeAllLayers();
@@ -1231,7 +1325,8 @@ function closeAllLayers() {
 function relTime(iso) {
   if (!iso) return t("common.never");
   var ts = Date.parse(iso);
-  if (isNaN(ts)) return String(iso);
+  // Go's zero time (0001-01-01T00:00:00Z) means "never fetched" — not 739k days ago.
+  if (isNaN(ts) || ts <= 0) return t("common.never");
   var diff = Date.now() - ts;
   if (diff < 0) diff = 0;
   var s = Math.floor(diff / 1000);
@@ -1250,6 +1345,7 @@ function hostOf(url) {
 function statusOf(inst) {
   if (inst.disabled) return { key: "disabled", cls: "bad", label: t("status.disabled") };
   var cat = inst.catalog || {};
+  if (cat.error) return { key: "error", cls: "bad", label: t("status.error") };
   if (cat.stale) return { key: "stale", cls: "stale", label: t("status.stale") };
   if (cat.fetched_at || inst.models) return { key: "active", cls: "ok", label: t("status.active") };
   return { key: "unknown", cls: "", label: t("status.unknown") };
@@ -1270,17 +1366,34 @@ function initHeader() {
   $("brandMark").innerHTML = ICONS.layers;
   $("keyMark").innerHTML = ICONS.key;
   $("searchIc").innerHTML = ICONS.search;
+  $("searchClearIc").innerHTML = ICONS.x;
   $("drawerIcon").innerHTML = ICONS.box;
   $("addIcon").innerHTML = ICONS.plus;
   $("drawerClose").innerHTML = ICONS.x;
   $("addClose").innerHTML = ICONS.x;
   $("advChev").innerHTML = ICONS.chevRight;
   $("rtAddRowIc").innerHTML = ICONS.plus;
+  $("hubIcProviders").innerHTML = ICONS.server;
+  $("hubIcRouting").innerHTML = ICONS.route;
+  $("btnAddIc").innerHTML = ICONS.plus;
+  $("btnRouteIc").innerHTML = ICONS.plus;
   $("btnTheme").innerHTML = themeIsDark() ? ICONS.sun : ICONS.moon;
   $("btnRefresh").innerHTML = ICONS.refresh;
+  $("btnMore").innerHTML = ICONS.dots;
   $("btnLang").textContent = LANG === "vi" ? "VI" : "EN";
   $("btnLang").setAttribute("title", t("header.langSwitch"));
   $("btnTheme").setAttribute("title", t("header.themeSwitch"));
+  setConn(app.conn);
+  renderViewSwitch();
+  renderSortSel();
+}
+function setConn(state) {
+  if (state !== "connected" && state !== "connecting") state = "offline";
+  app.conn = state;
+  var pill = $("connPill"), txt = $("connTxt");
+  if (!pill || !txt) return;
+  pill.className = "conn-pill " + state;
+  txt.textContent = t("conn." + state);
 }
 function themeIsDark() {
   return document.documentElement.getAttribute("data-theme") === "dark";
@@ -1300,6 +1413,13 @@ function cycleLang() {
   if (app.authed) { renderSummary(); renderBanner(); renderChips(); renderGrid(); renderRouting(); }
   if (detail.open && detail.inst) renderDetail();
   renderAddStrings();
+}
+function doDisconnect() {
+  setKey(""); stopAll(); stopStatusPoll();
+  closeAllLayers(); detail.open = false;
+  app.status = null; app.adapters = [];
+  setConn("offline");
+  showKey("");
 }
 
 /* ---------- load ---------- */
@@ -1362,8 +1482,24 @@ function syncDetailAfterLoad() {
 
 /* ---------- summary ---------- */
 
+// Shared stat-strip renderer — providers and routing both render 4 tiles.
+function renderStatCards(boxId, defs, loading) {
+  var box = $(boxId); if (!box) return; clear(box);
+  defs.forEach(function(d) {
+    var card = el("div", "stat" + (loading ? " loading" : ""));
+    var ic = el("span", "stat-ic"); ic.innerHTML = ICONS[d.ic];
+    var mid = el("div");
+    mid.appendChild(el("div", "stat-label", d.label));
+    var v = el("div", "stat-value");
+    if (loading) v.innerHTML = '<span class="skel s-val">&nbsp;</span>';
+    else v.textContent = d.val;
+    mid.appendChild(v);
+    card.appendChild(ic); card.appendChild(mid);
+    box.appendChild(card);
+  });
+}
+
 function renderSummary() {
-  var box = $("summary"); clear(box);
   var defs = [
     { label: t("sum.providers"), ic: "layers", val: "—" },
     { label: t("sum.active"), ic: "power", val: "—" },
@@ -1372,29 +1508,41 @@ function renderSummary() {
   ];
   if (app.status) {
     var list = app.status.instances || [];
-    var active = 0, models = 0, keys = 0;
+    var active = 0, models = 0, creds = 0;
     list.forEach(function(i) {
       if (!i.disabled) active++;
       models += (i.models || []).length;
-      keys += (i.keys || []).length;
+      creds += credentialCount(i);
     });
     defs[0].val = list.length;
     defs[1].val = active;
     defs[2].val = models;
-    defs[3].val = keys;
+    defs[3].val = creds;
   }
-  defs.forEach(function(d) {
-    var card = el("div", "stat" + (app.loading ? " loading" : ""));
-    var ic = el("span", "stat-ic"); ic.innerHTML = ICONS[d.ic];
-    var mid = el("div");
-    mid.appendChild(el("div", "stat-label", d.label));
-    var v = el("div", "stat-value");
-    if (app.loading) { v.innerHTML = '<span class="skel" style="width:44px;height:24px">&nbsp;</span>'; }
-    else v.textContent = d.val;
-    mid.appendChild(v);
-    card.appendChild(ic); card.appendChild(mid);
-    box.appendChild(card);
+  renderStatCards("summary", defs, app.loading && !app.status);
+}
+
+// Routing stats live on the routing panel — never next to provider stats.
+function renderRouteSummary() {
+  var box = $("rtSummary"); if (!box) return;
+  var rt = hub.routing || {};
+  var aliases = routingAliases(rt);
+  var on = 0, targets = 0, cool = 0;
+  aliases.forEach(function(vm) {
+    if (vm.enabled !== false) on++;
+    (Array.isArray(vm.targets) ? vm.targets : []).forEach(function(tgt, i) {
+      targets++;
+      var st = liveTargetState(tgt, i, vm, rt);
+      var until = st && st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
+      if (!isNaN(until) && until > Date.now()) cool++;
+    });
   });
+  renderStatCards("rtSummary", [
+    { label: t("rt.stats.vms"), ic: "route", val: aliases.length },
+    { label: t("rt.stats.on"), ic: "power", val: on },
+    { label: t("rt.stats.targets"), ic: "layers", val: targets },
+    { label: t("rt.stats.cooldown"), ic: "gauge", val: cool }
+  ], !hub.routingLoaded);
 }
 
 /* ---------- banner ---------- */
@@ -1473,32 +1621,72 @@ function mergeInstanceView(view) {
 
 /* ---------- chips / search ---------- */
 
+function hasInstanceError(inst) {
+  return !!(inst && inst.catalog && inst.catalog.error);
+}
+
 function renderChips() {
-  var box = $("statusChips"); clear(box);
-  [["all", "filter.all"], ["active", "filter.active"], ["disabled", "filter.disabled"]]
-    .forEach(function(pair) {
-      var b = document.createElement("button");
-      b.className = "chip"; b.type = "button";
-      b.textContent = t(pair[1]);
-      b.setAttribute("aria-pressed", app.filter === pair[0] ? "true" : "false");
-      b.addEventListener("click", function() {
-        app.filter = pair[0]; renderChips(); renderGrid();
-      });
-      box.appendChild(b);
+  var box = $("statusChips"); if (!box) return; clear(box);
+  var pairs = [["all", "filter.all"], ["active", "filter.active"],
+    ["disabled", "filter.disabled"]];
+  var anyErr = ((app.status && app.status.instances) || []).some(hasInstanceError);
+  if (anyErr) pairs.push(["error", "filter.error"]);
+  if (app.filter === "error" && !anyErr) app.filter = "all";
+  pairs.forEach(function(pair) {
+    var b = document.createElement("button");
+    b.className = "chip" + (pair[0] === "error" ? " is-error" : "");
+    b.type = "button";
+    b.textContent = t(pair[1]);
+    b.setAttribute("aria-pressed", app.filter === pair[0] ? "true" : "false");
+    b.addEventListener("click", function() {
+      app.filter = pair[0]; renderChips(); renderGrid();
     });
+    box.appendChild(b);
+  });
 }
 
 var searchDebounce = null;
+// Status sort order: healthy first, then stale, error, disabled, unknown.
+function statusRank(inst) {
+  if (hasInstanceError(inst)) return 2;
+  if (inst.disabled) return 3;
+  var cat = inst.catalog || {};
+  if (cat.stale) return 1;
+  if (cat.fetched_at || inst.models) return 0;
+  return 4;
+}
+function sortInstances(list) {
+  var out = list.slice();
+  function byName(a, b) {
+    return String(a.id).localeCompare(String(b.id), undefined, { sensitivity: "base" });
+  }
+  if (app.sort === "name-desc") out.sort(function(a, b) { return byName(b, a); });
+  else if (app.sort === "status-asc")
+    out.sort(function(a, b) { return statusRank(a) - statusRank(b) || byName(a, b); });
+  else if (app.sort === "status-desc")
+    out.sort(function(a, b) { return statusRank(b) - statusRank(a) || byName(a, b); });
+  else out.sort(byName);
+  return out;
+}
 function filteredInstances() {
   var list = (app.status && app.status.instances) || [];
   var q = app.search.trim().toLowerCase();
-  return list.filter(function(i) {
+  var out = list.filter(function(i) {
     if (app.filter === "active" && i.disabled) return false;
     if (app.filter === "disabled" && !i.disabled) return false;
+    if (app.filter === "error" && !hasInstanceError(i)) return false;
     if (!q) return true;
-    var hay = [i.id, i.adapter, i.base_url].join(" ").toLowerCase();
+    var hay = [i.id, i.adapter, adapterLabel(i.adapter), i.base_url, hostOf(i.base_url)]
+      .join(" ").toLowerCase();
     return hay.indexOf(q) !== -1;
   });
+  return sortInstances(out);
+}
+function resetFilters() {
+  app.filter = "all";
+  app.search = "";
+  var si = $("searchInput"); if (si) si.value = "";
+  renderChips(); renderGrid();
 }
 
 /* ---------- provider grid ---------- */
@@ -1520,28 +1708,93 @@ function skeletonCards(n) {
   return frag;
 }
 
+function skeletonRows(n) {
+  var frag = document.createDocumentFragment();
+  for (var i = 0; i < n; i++) {
+    var row = el("div", "lrow");
+    row.innerHTML =
+      '<span class="skel s-logo"></span>' +
+      '<div class="lrow-main"><span class="skel s-name"></span>' +
+      '<span class="skel s-sub"></span></div>' +
+      '<span class="skel s-l40"></span><span class="skel s-l40"></span>';
+    frag.appendChild(row);
+  }
+  return frag;
+}
+
+/* ---------- view switch (grid | list) + sort ---------- */
+
+function renderViewSwitch() {
+  var box = $("viewSwitch"); if (!box) return; clear(box);
+  [["grid", "view.grid"], ["list", "view.list"]].forEach(function(pair) {
+    var b = document.createElement("button");
+    b.className = "vs-btn"; b.type = "button";
+    b.setAttribute("data-view", pair[0]);
+    b.setAttribute("aria-pressed", app.view === pair[0] ? "true" : "false");
+    b.setAttribute("aria-label", t(pair[1]));
+    b.setAttribute("title", t(pair[1]));
+    b.innerHTML = ICONS[pair[0]];
+    box.appendChild(b);
+  });
+}
+function selectView(v) {
+  app.view = v === "list" ? "list" : "grid";
+  writeStore("provider-hub-view", app.view);
+  renderViewSwitch();
+  renderGrid();
+}
+function renderSortSel() {
+  var sel = $("sortSel"); if (!sel) return; clear(sel);
+  [["name-asc", "sort.nameAsc"], ["name-desc", "sort.nameDesc"],
+   ["status-asc", "sort.statusAsc"], ["status-desc", "sort.statusDesc"]]
+    .forEach(function(pair) {
+      var o = document.createElement("option");
+      o.value = pair[0]; o.textContent = t(pair[1]);
+      sel.appendChild(o);
+    });
+  sel.value = app.sort;
+}
+
+/* ---------- provider grid / list ---------- */
+
 function renderGrid() {
-  var grid = $("grid"); clear(grid);
+  var grid = $("grid"), list = $("list");
+  if (!grid || !list) return;
+  var listMode = app.view === "list";
+  grid.classList.toggle("hidden", listMode);
+  list.classList.toggle("hidden", !listMode);
+  var tools = $("listTools");
+  if (tools) tools.classList.toggle("hidden", !listMode);
+  var x = $("searchClear");
+  if (x) x.classList.toggle("hidden", !app.search.trim());
+  clear(grid); clear(list);
+  var host = listMode ? list : grid;
+
   if (app.loading && !app.status) {
-    grid.appendChild(skeletonCards(6));
+    host.appendChild(listMode ? skeletonRows(6) : skeletonCards(6));
     return;
   }
-  var list = filteredInstances();
-  var total = (app.status && app.status.instances || []).length;
+  var total = ((app.status && app.status.instances) || []).length;
+  var items = filteredInstances();
   if (!total) {
-    grid.appendChild(emptyState("layers", t("empty.none.title"), t("empty.none.sub"),
+    host.appendChild(emptyState("layers", t("empty.none.title"), t("empty.none.sub"),
       t("empty.none.cta"), function() { openAdd(); }));
     return;
   }
-  if (!list.length) {
-    grid.appendChild(emptyState("search", t("empty.search.title"),
-      t("empty.search.sub", { q: app.search.trim() }),
-      t("empty.search.clear"), function() {
-        $("searchInput").value = ""; app.search = ""; renderGrid();
-      }));
+  if (!items.length) {
+    if (app.search.trim()) {
+      host.appendChild(emptyState("search", t("empty.search.title"),
+        t("empty.search.sub", { q: app.search.trim() }),
+        t("empty.search.clear"), resetFilters));
+    } else {
+      host.appendChild(emptyState("search", t("empty.filter.title"),
+        t("empty.filter.sub"), t("empty.filter.clear"), resetFilters));
+    }
     return;
   }
-  list.forEach(function(inst) { grid.appendChild(providerCard(inst)); });
+  items.forEach(function(inst) {
+    host.appendChild(listMode ? listRow(inst) : providerCard(inst));
+  });
 }
 
 function emptyState(icn, title, sub, ctaLabel, onCta) {
@@ -1561,6 +1814,52 @@ function emptyState(icn, title, sub, ctaLabel, onCta) {
   return box;
 }
 
+// Status pill — dot + text inside a tinted badge; also used on list rows.
+function statusPill(st) {
+  var p = el("span", "status-pill " + st.cls);
+  p.appendChild(el("span", "dot"));
+  p.appendChild(document.createTextNode(st.label));
+  return p;
+}
+
+function menuBtnFor(inst) {
+  var menuBtn = document.createElement("button");
+  menuBtn.className = "card-btn menu-btn"; menuBtn.type = "button";
+  menuBtn.innerHTML = ICONS.dots;
+  menuBtn.setAttribute("aria-label", t("card.menu"));
+  menuBtn.setAttribute("aria-haspopup", "menu");
+  menuBtn.setAttribute("aria-expanded", "false");
+  menuBtn.addEventListener("click", function(e) {
+    e.stopPropagation();
+    openMenu(menuBtn, inst);
+  });
+  return menuBtn;
+}
+
+// Account-capable adapters (commandcode): inst.account is an object carrying
+// {connected, ...}. Credential metrics count API keys AND connected accounts —
+// a connected account is one credential; "0 keys" must not hide it.
+function acctOf(inst) {
+  return (inst && inst.adapter === "commandcode" && inst.account &&
+    typeof inst.account === "object") ? inst.account : null;
+}
+function acctCount(inst) {
+  var a = acctOf(inst);
+  return a && a.connected ? 1 : 0;
+}
+function credentialCount(inst) {
+  return (inst.keys || []).length + acctCount(inst);
+}
+
+function pmMetric(icn, n, lblKey) {
+  var m = el("span", "pm");
+  var ic = el("span", "pm-ic"); ic.innerHTML = ICONS[icn];
+  m.appendChild(ic);
+  m.appendChild(el("span", "pm-num", String(n)));
+  m.appendChild(el("span", "pm-lbl", t(lblKey)));
+  return m;
+}
+
 function providerCard(inst) {
   var card = el("div", "pcard");
   card.setAttribute("role", "listitem");
@@ -1572,23 +1871,7 @@ function providerCard(inst) {
   names.appendChild(el("div", "pcard-name", adapterLabel(inst.adapter)));
   names.appendChild(el("div", "pcard-id", inst.id));
   var right = el("div", "pcard-right");
-  var st = statusOf(inst);
-  var badge = el("span", "status-badge");
-  var dot = el("span", "dot " + st.cls);
-  badge.appendChild(dot);
-  badge.appendChild(document.createTextNode(st.label));
-  right.appendChild(badge);
-  var menuBtn = document.createElement("button");
-  menuBtn.className = "btn icon"; menuBtn.type = "button";
-  menuBtn.innerHTML = ICONS.dots;
-  menuBtn.setAttribute("aria-label", t("card.menu"));
-  menuBtn.setAttribute("aria-haspopup", "menu");
-  menuBtn.setAttribute("aria-expanded", "false");
-  menuBtn.addEventListener("click", function(e) {
-    e.stopPropagation();
-    openMenu(menuBtn, inst);
-  });
-  right.appendChild(menuBtn);
+  right.appendChild(statusPill(statusOf(inst)));
   top.appendChild(logo); top.appendChild(names); top.appendChild(right);
 
   var url = el("div", "pcard-url");
@@ -1598,16 +1881,19 @@ function providerCard(inst) {
   host.title = inst.base_url || "";
   url.appendChild(host);
 
-  var meta = el("div", "pcard-meta",
-    plural("common.modelsOne", "common.modelsMany", (inst.models || []).length) +
-    " · " + plural("common.keysOne", "common.keysMany", (inst.keys || []).length));
+  var metrics = el("div", "pcard-metrics");
+  metrics.appendChild(pmMetric("box", (inst.models || []).length, "card.modelsLbl"));
+  if (acctOf(inst))
+    metrics.appendChild(pmMetric("user", acctCount(inst), "card.accountLbl"));
+  if (!acctOf(inst) || (inst.keys || []).length)
+    metrics.appendChild(pmMetric("key", (inst.keys || []).length, "card.keysLbl"));
 
   var cat = inst.catalog || {};
   var sync = el("div", "pcard-sync", t("card.lastSync", { t: relTime(cat.fetched_at) }));
 
   card.appendChild(top);
   card.appendChild(url);
-  card.appendChild(meta);
+  card.appendChild(metrics);
   card.appendChild(sync);
   if (cat.error) {
     var err = el("div", "pcard-error");
@@ -1618,22 +1904,100 @@ function providerCard(inst) {
   }
 
   var foot = el("div", "pcard-foot");
-  var manage = document.createElement("button");
-  manage.className = "card-btn primary-act"; manage.type = "button";
-  manage.textContent = t("card.manage");
-  manage.addEventListener("click", function() { openDetail(inst.id, "overview"); });
   var view = document.createElement("button");
   view.className = "card-btn"; view.type = "button";
   view.textContent = t("card.viewModels");
   view.addEventListener("click", function() { openDetail(inst.id, "models"); });
-  foot.appendChild(manage); foot.appendChild(view);
+  var manage = document.createElement("button");
+  manage.className = "card-btn primary-act"; manage.type = "button";
+  manage.textContent = t("card.manage");
+  manage.addEventListener("click", function() { openDetail(inst.id, "overview"); });
+  foot.appendChild(view); foot.appendChild(manage); foot.appendChild(menuBtnFor(inst));
   card.appendChild(foot);
   return card;
 }
 
+// Compact row for the list layout — same actions as the card.
+function listRow(inst) {
+  var row = el("div", "lrow");
+  row.setAttribute("role", "listitem");
+  row.setAttribute("data-inst", inst.id);
+
+  var logo = el("span", "glogo"); logo.innerHTML = ICONS[adapterIcon(inst.adapter)];
+  var main = el("div", "lrow-main");
+  main.appendChild(el("div", "lrow-name", adapterLabel(inst.adapter)));
+  var sub = el("div", "lrow-sub", (hostOf(inst.base_url) || "—") + " · " + inst.id);
+  sub.title = inst.base_url || "";
+  main.appendChild(sub);
+  row.appendChild(logo);
+  row.appendChild(main);
+  row.appendChild(statusPill(statusOf(inst)));
+
+  var cat = inst.catalog || {};
+  var meta = el("div", "lrow-meta");
+  var parts = [plural("common.modelsOne", "common.modelsMany", (inst.models || []).length)];
+  if (acctOf(inst))
+    parts.push(plural("common.accountOne", "common.accountMany", acctCount(inst)));
+  if (!acctOf(inst) || (inst.keys || []).length)
+    parts.push(plural("common.keysOne", "common.keysMany", (inst.keys || []).length));
+  meta.appendChild(el("span", null, parts.join(" · ")));
+  meta.appendChild(el("span", "lrow-sync",
+    t("card.lastSync", { t: relTime(cat.fetched_at) })));
+  row.appendChild(meta);
+  if (cat.error) {
+    row.appendChild(el("span", "badge bad",
+      String(cat.error).length > 60 ? String(cat.error).slice(0, 57) + "…" : String(cat.error)));
+  }
+
+  var acts = el("div", "lrow-actions");
+  var view = document.createElement("button");
+  view.className = "card-btn"; view.type = "button";
+  view.textContent = t("card.viewModels");
+  view.addEventListener("click", function() { openDetail(inst.id, "models"); });
+  var manage = document.createElement("button");
+  manage.className = "card-btn primary-act"; manage.type = "button";
+  manage.textContent = t("card.manage");
+  manage.addEventListener("click", function() { openDetail(inst.id, "overview"); });
+  acts.appendChild(view); acts.appendChild(manage); acts.appendChild(menuBtnFor(inst));
+  row.appendChild(acts);
+  return row;
+}
+
 /* ---------- dropdown menu ---------- */
 
+// Position a floating menu near its anchor (viewport-flipping).
+function positionMenu(m, anchor) {
+  document.body.appendChild(m);
+  var r = anchor.getBoundingClientRect();
+  var mw = Math.min(220, m.offsetWidth || 200);
+  var mh = m.offsetHeight || 150;
+  var x = Math.min(r.right - mw, window.innerWidth - mw - 8);
+  if (x < 8) x = 8;
+  var y = r.bottom + 6;
+  if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  // never slide under the host chrome when framed
+  if (y < chromeTop + 6) y = chromeTop + 6;
+  m.style.left = x + "px"; m.style.top = y + "px";
+}
+function showMenu(m, anchor) {
+  positionMenu(m, anchor);
+  pushLayer(m, "menu");
+  menuEl = m; menuAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  var first = m.querySelector(".menu-item"); if (first) first.focus();
+}
+function menuItem(icon, label, danger, cb) {
+  var b = document.createElement("button");
+  b.className = "menu-item" + (danger ? " danger" : "");
+  b.type = "button"; b.setAttribute("role", "menuitem");
+  var ic = el("span"); ic.innerHTML = ICONS[icon];
+  b.appendChild(ic); b.appendChild(document.createTextNode(label));
+  b.addEventListener("click", function() { closeMenu(); cb(); });
+  return b;
+}
+
 function openMenu(anchor, inst) {
+  if (menuEl && menuAnchor === anchor) { closeMenu(); return; }
   closeMenu();
   var m = el("div", "menu");
   m.setAttribute("role", "menu");
@@ -1646,32 +2010,25 @@ function openMenu(anchor, inst) {
   items.push({ icon: "trash", label: t("card.delete"), act: "delete", danger: true });
   items.forEach(function(it) {
     if (it.sep) { m.appendChild(el("div", "menu-sep")); return; }
-    var b = document.createElement("button");
-    b.className = "menu-item" + (it.danger ? " danger" : "");
-    b.type = "button"; b.setAttribute("role", "menuitem");
-    var ic = el("span"); ic.innerHTML = ICONS[it.icon];
-    b.appendChild(ic); b.appendChild(document.createTextNode(it.label));
-    b.addEventListener("click", function() {
-      closeMenu(); runAction(inst, it.act);
-    });
-    m.appendChild(b);
+    m.appendChild(menuItem(it.icon, it.label, it.danger, function() {
+      runAction(inst, it.act);
+    }));
   });
-  document.body.appendChild(m);
-  var r = anchor.getBoundingClientRect();
-  var mw = 190, mh = m.offsetHeight || 150;
-  var x = Math.min(r.right - mw, window.innerWidth - mw - 8);
-  if (x < 8) x = 8;
-  var y = r.bottom + 6;
-  if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
-  // never slide under the host chrome when framed
-  if (y < chromeTop + 6) y = chromeTop + 6;
-  m.style.left = x + "px"; m.style.top = y + "px";
-  menuEl = m; menuAnchor = anchor;
-  anchor.setAttribute("aria-expanded", "true");
-  var first = m.querySelector(".menu-item"); if (first) first.focus();
+  showMenu(m, anchor);
+}
+function openTopMenu(anchor) {
+  if (menuEl && menuAnchor === anchor) { closeMenu(); return; }
+  closeMenu();
+  var m = el("div", "menu");
+  m.setAttribute("role", "menu");
+  m.appendChild(menuItem("power", t("header.disconnect"), true, doDisconnect));
+  showMenu(m, anchor);
 }
 function closeMenu() {
-  if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+  if (menuEl) {
+    if (menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+    removeLayer(menuEl);
+  }
   if (menuAnchor) {
     menuAnchor.setAttribute("aria-expanded", "false");
     try { menuAnchor.focus(); } catch (e) {}
@@ -1679,7 +2036,9 @@ function closeMenu() {
   menuEl = null; menuAnchor = null;
 }
 document.addEventListener("pointerdown", function(e) {
-  if (menuEl && !menuEl.contains(e.target)) closeMenu();
+  // Clicking the anchor is handled by its own click (toggle), not as "outside".
+  if (menuEl && !menuEl.contains(e.target) &&
+      !(menuAnchor && menuAnchor.contains(e.target))) closeMenu();
 });
 // fixed-position menu would detach from its anchor — close instead of drift
 window.addEventListener("scroll", function() { if (menuEl) closeMenu(); }, true);
@@ -1982,7 +2341,15 @@ function requestCloseAdd() {
     return;
   }
   if (addState.dirty) {
-    if (!window.confirm(t("add.discard"))) return;
+    openConfirm({
+      title: t("add.discard"),
+      danger: true, dangerText: t("common.discard"),
+      onConfirm: function() {
+        btn.disabled = false; btn.textContent = t("add.submit");
+        removeLayer($("addDrawer")); restoreFocus();
+      }
+    });
+    return;
   }
   btn.disabled = false; btn.textContent = t("add.submit");
   removeLayer($("addDrawer")); restoreFocus();
@@ -2039,7 +2406,16 @@ function openDetail(id, tab) {
 }
 function requestCloseDetail() {
   if (detail.settingsDirty) {
-    if (!window.confirm(t("set.discard"))) return;
+    openConfirm({
+      title: t("set.discard"),
+      danger: true, dangerText: t("common.discard"),
+      onConfirm: function() {
+        detail.open = false;
+        stopStatusPoll();
+        removeLayer($("drawer")); restoreFocus();
+      }
+    });
+    return;
   }
   detail.open = false;
   stopStatusPoll();
@@ -3709,6 +4085,8 @@ function renderHubTabs() {
     var v = kids[i].id.replace(/^hubtab-/, "");
     var sel = hub.view === v;
     kids[i].setAttribute("aria-selected", sel ? "true" : "false");
+    if (sel) kids[i].setAttribute("aria-current", "page");
+    else kids[i].removeAttribute("aria-current");
     kids[i].tabIndex = sel ? 0 : -1;
   }
 }
@@ -3716,6 +4094,7 @@ function selectHubView(v, focusTab) {
   if (v !== "routing") v = "providers";
   var leaving = hub.view;
   hub.view = v;
+  writeStore("provider-hub-tab", v);
   renderHubTabs();
   $("viewProviders").classList.toggle("hidden", v !== "providers");
   $("viewRouting").classList.toggle("hidden", v !== "routing");
@@ -3953,8 +4332,10 @@ function stateNum(v) {
 }
 
 function renderRouting() {
-  var p = $("viewRouting");
-  if (!p || hub.view !== "routing") return;
+  if (hub.view !== "routing") return;
+  var p = $("rtBody");
+  if (!p) return;
+  renderRouteSummary();
   // After a re-auth the poll is dead and routingLoaded was reset — the
   // first paint after load() must re-arm the fetch itself.
   if (!hub.routingLoaded && !hub.routingBusy && !hub.routingError && app.authed) {
@@ -4010,20 +4391,14 @@ function renderRouting() {
       }
     }).then(done);
   });
-  var addBtn = document.createElement("button");
-  addBtn.className = "btn primary sm"; addBtn.type = "button";
-  addBtn.textContent = t("rt.add");
-  addBtn.addEventListener("click", function() { openRouteCreate(); });
   top.appendChild(ref);
-  top.appendChild(addBtn);
   p.appendChild(top);
 
   // --- Body states ---
   if (!hub.routingLoaded) {
-    var spin = el("div", "boot-card");
-    spin.appendChild(el("span", "spinner"));
-    spin.appendChild(el("span", "boot-text", t("common.loading")));
-    p.appendChild(spin);
+    var sk = el("div", "rt-skel");
+    sk.appendChild(skeletonCards(2));
+    p.appendChild(sk);
     return;
   }
   if (hub.routingError && !aliases.length) {
@@ -4215,6 +4590,15 @@ function eventsSection(rt) {
         td.textContent = String(c.v);
         tr.appendChild(td);
       });
+      // Reason text can be long — clamp to 3 lines, full text on title.
+      var last = tr.lastChild;
+      if (last && last.textContent) {
+        var rtxt = last.textContent;
+        clear(last);
+        var rdiv = el("div", "rt-evr", rtxt);
+        rdiv.title = rtxt;
+        last.appendChild(rdiv);
+      }
       tb.appendChild(tr);
     });
     table.appendChild(tb);
@@ -4566,7 +4950,16 @@ function requestCloseRoute() {
   var btn = $("routeSubmit");
   if (routeState.submitting) return; // let the submit land — POST in flight
   if (routeState.dirty) {
-    if (!window.confirm(t("rt.discard"))) return;
+    openConfirm({
+      title: t("rt.discard"),
+      danger: true, dangerText: t("common.discard"),
+      onConfirm: function() {
+        btn.disabled = false;
+        btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+        removeLayer($("routeDrawer")); restoreFocus();
+      }
+    });
+    return;
   }
   btn.disabled = false;
   btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
@@ -4604,14 +4997,14 @@ function initEvents() {
     b.classList.add("spin-ic");
     load().catch(function(){}).then(function() { b.classList.remove("spin-ic"); });
   });
-  $("btnDisconnect").addEventListener("click", function() {
-    setKey(""); stopAll(); stopStatusPoll();
-    closeAllLayers(); detail.open = false;
-    app.status = null; app.adapters = [];
-    showKey("");
+  $("btnMore").addEventListener("click", function(e) {
+    e.stopPropagation();
+    var b = $("btnMore");
+    if (menuAnchor === b && menuEl) { closeMenu(); return; }
+    openTopMenu(b);
   });
   $("btnAdd").addEventListener("click", openAdd);
-  $("addGhost").addEventListener("click", openAdd);
+  $("btnCreateRoute").addEventListener("click", function() { openRouteCreate(); });
 
   $("keyConnect").addEventListener("click", doConnect);
   $("keyInput").addEventListener("keydown", function(e) {
@@ -4628,10 +5021,24 @@ function initEvents() {
 
   var si = $("searchInput");
   si.addEventListener("input", function() {
+    var x = $("searchClear");
+    if (x) x.classList.toggle("hidden", !si.value.trim());
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(function() {
       app.search = si.value; renderGrid();
     }, 200);
+  });
+  $("searchClear").addEventListener("click", function() {
+    si.value = ""; app.search = "";
+    si.focus();
+    renderGrid();
+  });
+  $("viewSwitch").addEventListener("click", function(e) {
+    var b = e.target.closest && e.target.closest(".vs-btn");
+    if (b && b.getAttribute("data-view")) selectView(b.getAttribute("data-view"));
+  });
+  $("sortSel").addEventListener("change", function() {
+    app.sort = $("sortSel").value; renderGrid();
   });
 
   $("drawerClose").addEventListener("click", requestCloseDetail);

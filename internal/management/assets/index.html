@@ -72,15 +72,17 @@
     <div class="brand">
       <span class="brand-mark" id="brandMark" aria-hidden="true"></span>
       <h1 class="brand-name">Provider Hub</h1>
-      <p class="brand-sub" data-i18n="app.subtitle"></p>
     </div>
+    <span id="connPill" class="conn-pill connecting" aria-live="polite" role="status">
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span id="connTxt"></span>
+    </span>
     <div class="top-actions" id="topActions">
       <button id="btnLang" class="btn ghost sm" type="button" data-i18n-aria="header.langSwitch" data-i18n-title="header.langSwitch"></button>
       <button id="btnTheme" class="btn icon" type="button" data-i18n-aria="header.themeSwitch" data-i18n-title="header.themeSwitch"></button>
       <span id="cpamcBadge" class="badge soft hidden" data-i18n="header.cpamcSession"></span>
-      <button id="btnDisconnect" class="btn ghost sm no-auth" type="button" data-i18n="header.disconnect"></button>
-      <button id="btnRefresh" class="btn icon no-auth" type="button" aria-label="Refresh" data-i18n-aria="header.refresh" data-i18n-title="header.refresh" title=""></button>
-      <button id="btnAdd" class="btn primary no-auth" type="button" data-i18n="header.add"></button>
+      <button id="btnRefresh" class="btn icon no-auth" type="button" data-i18n-aria="header.refresh" data-i18n-title="header.refresh" title=""></button>
+      <button id="btnMore" class="btn icon no-auth" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n-aria="header.more" data-i18n-title="header.more"></button>
     </div>
   </header>
 
@@ -109,25 +111,62 @@
 
     <section id="screenApp" class="screen hidden">
       <div id="bannerSlot"></div>
-      <div class="summary" id="summary"></div>
-      <div class="hubtabs" id="hubTabs" role="tablist" data-i18n-aria="hubtab.label">
-        <button class="tab" id="hubtab-providers" type="button" role="tab" aria-selected="true" aria-controls="viewProviders" data-i18n="hubtab.providers"></button>
-        <button class="tab" id="hubtab-routing" type="button" role="tab" aria-selected="false" aria-controls="viewRouting" tabindex="-1" data-i18n="hubtab.routing"></button>
+      <div class="seg" id="hubTabs" role="tablist" data-i18n-aria="hubtab.label">
+        <button class="tab" id="hubtab-providers" type="button" role="tab" aria-selected="true" aria-controls="viewProviders">
+          <span class="hub-ic" id="hubIcProviders" aria-hidden="true"></span><span data-i18n="hubtab.providers"></span>
+        </button>
+        <button class="tab" id="hubtab-routing" type="button" role="tab" aria-selected="false" aria-controls="viewRouting" tabindex="-1">
+          <span class="hub-ic" id="hubIcRouting" aria-hidden="true"></span><span data-i18n="hubtab.routing"></span>
+        </button>
       </div>
+
       <div id="viewProviders" role="tabpanel" aria-labelledby="hubtab-providers">
+        <div class="page-head">
+          <div class="page-head-text">
+            <h2 class="page-title" data-i18n="page.providers.title"></h2>
+            <p class="page-sub" data-i18n="page.providers.sub"></p>
+          </div>
+          <div class="page-actions">
+            <button id="btnAdd" class="btn primary" type="button">
+              <span class="btn-ic" id="btnAddIc" aria-hidden="true"></span><span data-i18n="page.providers.add"></span>
+            </button>
+          </div>
+        </div>
+        <div class="summary" id="summary"></div>
         <div class="toolbar">
-          <label class="search" for="searchInput">
+          <div class="search">
             <span class="search-ic" id="searchIc" aria-hidden="true"></span>
             <input id="searchInput" class="input search-input" type="search" autocomplete="off" data-i18n-ph="filter.search" data-i18n-aria="filter.search">
-          </label>
+            <button id="searchClear" class="search-x hidden" type="button" data-i18n-aria="filter.clear" data-i18n-title="filter.clear">
+              <span id="searchClearIc" aria-hidden="true"></span>
+            </button>
+          </div>
           <div class="chips" id="statusChips" role="group"></div>
+          <div class="view-switch" id="viewSwitch" role="group" data-i18n-aria="view.switch"></div>
         </div>
         <div class="grid" id="grid" role="list"></div>
-        <div class="after-grid" id="afterGrid">
-          <button id="addGhost" class="btn ghost" type="button" data-i18n="app.addAnother"></button>
+        <div class="list-tools hidden" id="listTools">
+          <label class="sort-lbl" for="sortSel" data-i18n="sort.label"></label>
+          <select id="sortSel" class="input sort-sel"></select>
         </div>
+        <div class="plist hidden" id="list" role="list"></div>
       </div>
-      <div id="viewRouting" class="hidden" role="tabpanel" tabindex="0" aria-labelledby="hubtab-routing"></div>
+
+      <div id="viewRouting" class="hidden" role="tabpanel" tabindex="0" aria-labelledby="hubtab-routing">
+        <div class="page-head">
+          <div class="page-head-text">
+            <h2 class="page-title" data-i18n="page.routing.title"></h2>
+            <p class="page-sub" data-i18n="page.routing.sub"></p>
+          </div>
+          <div class="page-actions">
+            <button id="btnCreateRoute" class="btn primary" type="button">
+              <span class="btn-ic" id="btnRouteIc" aria-hidden="true"></span><span data-i18n="page.routing.add"></span>
+            </button>
+          </div>
+        </div>
+        <div class="summary" id="rtSummary"></div>
+        <div id="rtBody"></div>
+      </div>
     </section>
   </main>
 </div>

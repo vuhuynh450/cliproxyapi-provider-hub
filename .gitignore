@@ -7,6 +7,9 @@ provider-hub*.so
 bin/
 dist/
 
+# UI redesign baseline / capture artifacts (screenshots + measurements)
+artifacts/
+
 # POC runtime artifacts
 poc/runtime/
 poc/mocks/mock-upstream
