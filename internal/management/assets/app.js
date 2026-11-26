@@ -1487,13 +1487,13 @@ function initHeader() {
 }
 function setConn(state) {
   if (state !== "connected" && state !== "connecting") state = "offline";
-  var changed = app.conn !== state;
   app.conn = state;
   var pill = $("connPill"), txt = $("connTxt");
   if (!pill || !txt) return;
   pill.className = "conn-pill " + state;
   txt.textContent = t("conn." + state);
-  if (changed) announce(t("conn." + state));
+  // The pill itself is aria-live="polite" role="status" — announcing again
+  // through #live would read every connection change twice.
 }
 function themeIsDark() {
   return document.documentElement.getAttribute("data-theme") === "dark";
@@ -1900,6 +1900,7 @@ function renderGrid() {
 
   if (app.loading && !app.status) {
     host.appendChild(listMode ? skeletonRows(6) : skeletonCards(6));
+    restoreFocusToken(host, tk);
     return;
   }
   var total = insts.length;
@@ -1907,6 +1908,7 @@ function renderGrid() {
   if (!total) {
     host.appendChild(emptyState("layers", t("empty.none.title"), t("empty.none.sub"),
       t("empty.none.cta"), function() { openAdd(); }));
+    restoreFocusToken(host, tk);
     return;
   }
   if (!items.length) {
@@ -1918,6 +1920,7 @@ function renderGrid() {
       host.appendChild(emptyState("search", t("empty.filter.title"),
         t("empty.filter.sub"), t("empty.filter.clear"), resetFilters));
     }
+    restoreFocusToken(host, tk);
     return;
   }
   items.forEach(function(inst) {
@@ -4240,6 +4243,7 @@ var hub = {
   modelDefsAt: 0,         // Date.now() of last defs sweep (TTL'd)
   modelDefsBusy: false,
   eventsOpen: false,
+  pubOpen: {},             // per-alias "Public model IDs" disclosure state
   routingSig: null,        // skip list rebuilds when poll data is unchanged
   pubIds: loadPubIds()     // last known public IDs per alias
 };
@@ -4701,11 +4705,13 @@ function renderRouting() {
     var sk = el("div", "rt-skel");
     sk.appendChild(skeletonCards(2));
     p.appendChild(sk);
+    restoreFocusToken(p, tk);
     return;
   }
   if (hub.routingError && !aliases.length) {
     p.appendChild(emptyState("warn", t("rt.fetchFail"), hub.routingError,
       t("rt.retry"), function() { hub.routingError = null; fetchRouting(false); }));
+    restoreFocusToken(p, tk);
     return;
   }
   if (hub.routingError) {
@@ -4721,6 +4727,7 @@ function renderRouting() {
   if (!aliases.length) {
     p.appendChild(emptyState("route", t("rt.empty.title"), t("rt.empty.sub"),
       t("rt.empty.cta"), function() { openRouteCreate(); }));
+    restoreFocusToken(p, tk);
     return;
   }
   aliases.forEach(function(vm) { p.appendChild(aliasCard(vm, rt)); });
@@ -4787,6 +4794,9 @@ function deleteAlias(vm) {
       api("/routing/aliases", { method: "DELETE",
         body: JSON.stringify({ alias: alias }) })
         .then(function() {
+          delete hub.pubIds[alias];
+          delete hub.pubOpen[alias];
+          savePubIds();
           toast(t("rt.deleted", { alias: alias }), "ok");
           fetchRouting(true);
         })
@@ -4934,8 +4944,11 @@ function aliasCard(vm, rt) {
   });
   card.appendChild(chain);
 
-  // --- public ids: collapsed <details>, copy per id ---
+  // --- public ids: collapsed <details>, copy per id; open state survives
+  // poll rebuilds (same as the events disclosure). ---
   var pubDet = el("details", "adv rt-pub");
+  if (hub.pubOpen[alias]) pubDet.setAttribute("open", "");
+  pubDet.addEventListener("toggle", function() { hub.pubOpen[alias] = pubDet.open; });
   var pubSum = el("summary", "adv-sum");
   pubSum.setAttribute("data-fid", "rt-pub-" + alias);
   var pubChev = el("span", "adv-chev"); pubChev.innerHTML = ICONS.chevRight;
@@ -5672,7 +5685,14 @@ function initEvents() {
           if (muts[i].attributeName === "lang") {
             var ov = null;
             try { ov = sessionStorage.getItem("provider-hub-lang"); } catch (e) {}
-            if (!ov) { LANG = resolveLang(); applyI18n(); initHeader(); if (app.authed) renderAll(); }
+            if (!ov) {
+              LANG = resolveLang(); applyI18n(); initHeader();
+              if (app.authed) renderAll();
+              // Same follow-up renders as cycleLang(): open drawers would
+              // otherwise keep the previous language until reopened.
+              if (detail.open && detail.inst) renderDetail();
+              renderAddStrings();
+            }
             break;
           }
         }
