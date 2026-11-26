@@ -405,6 +405,7 @@ var I18N = {
     "rt.reasoning": "Reasoning effort",
     "rt.reasoningDefault": "Default",
     "rt.reasoningModelHint": "Follows the selected model. An unsupported effort was reset to Default.",
+    "rt.reasoningPickModel": "Pick a model first.",
     "rt.targetEnabled": "Enabled",
     "rt.moveUp": "Move target up",
     "rt.moveDown": "Move target down",
@@ -762,6 +763,7 @@ var I18N = {
     "rt.reasoning": "Mức reasoning",
     "rt.reasoningDefault": "Mặc định",
     "rt.reasoningModelHint": "Theo model đã chọn. Mức không được hỗ trợ đã đặt lại về Mặc định.",
+    "rt.reasoningPickModel": "Chọn model trước.",
     "rt.targetEnabled": "Bật",
     "rt.moveUp": "Đưa target lên",
     "rt.moveDown": "Đưa target xuống",
@@ -4263,6 +4265,26 @@ function rtFillReason(rs, levels, current, keepExtra) {
   rs.value = valid ? cur : "";
   return valid;
 }
+// One row's reasoning select follows its model field. Blank model → disabled
+// with only Default: a generic list there would read as the model's levels.
+// A model (picked or hand-typed) → enabled with its levels/generic fallback.
+// Returns true when `current` survived (see rtFillReason).
+function rtSyncReason(row, current, keepExtra) {
+  var mi = row ? row.querySelector(".rt-f-model") : null;
+  var rs = row ? row.querySelector(".rt-f-reason") : null;
+  if (!mi || !rs) return true;
+  var id = mi.value.trim();
+  if (!id) {
+    rs.disabled = true;
+    rs.setAttribute("title", t("rt.reasoningPickModel"));
+    rtFillReason(rs, [], "", false);
+    return false;
+  }
+  rs.disabled = false;
+  rs.removeAttribute("title");
+  var cur = current == null ? rs.value : current;
+  return rtFillReason(rs, rtReasonLevelsFor(id), cur, keepExtra);
+}
 // Rebuild every open row's select — after a defs sweep lands the options
 // become model-aware without touching what the user picked.
 function rtRefreshReasonRows() {
@@ -4270,10 +4292,9 @@ function rtRefreshReasonRows() {
   if (!box) return;
   var rows = box.querySelectorAll(".rt-trow");
   for (var i = 0; i < rows.length; i++) {
-    var mi = rows[i].querySelector(".rt-f-model");
     var rs = rows[i].querySelector(".rt-f-reason");
-    if (!mi || !rs) continue;
-    rtFillReason(rs, rtReasonLevelsFor(mi.value.trim()), rs.value, true);
+    if (!rs) continue;
+    rtSyncReason(rows[i], rs.value, true);
     var hint = rows[i].querySelector(".rt-f-reason-hint");
     if (hint) hint.classList.add("hidden");
   }
@@ -4324,8 +4345,6 @@ function rtRow(target, idx) {
   var rs = document.createElement("select");
   rs.className = "input rt-f-reason";
   rs.setAttribute("aria-label", t("rt.reasoning"));
-  rtFillReason(rs, rtReasonLevelsFor(String(target.model || "").trim()),
-    target.reasoning || "", true);
   var en = el("label", "check");
   var enc = document.createElement("input");
   enc.type = "checkbox"; enc.className = "rt-f-enabled";
@@ -4336,18 +4355,21 @@ function rtRow(target, idx) {
   row.appendChild(sub);
   var reasonHint = el("p", "hint rt-f-reason-hint hidden", t("rt.reasoningModelHint"));
   row.appendChild(reasonHint);
+  rtSyncReason(row, target.reasoning || "", true);
   [model, prov].forEach(function(inp) {
     inp.addEventListener("input", function() { routeState.dirty = true; });
   });
-  // Model picked (datalist commits via "change"): rebuild the reasoning
-  // options for that model first — an effort it does not support resets to
-  // Default with a hint — then autofill a single-serving provider.
+  // Model picked (datalist commits via "change"): sync the reasoning select
+  // for that model — blank model disables it, an unsupported effort resets
+  // to Default with a hint — then autofill a single-serving provider.
   model.addEventListener("change", function() {
     var id = model.value.trim();
     var cur = rs.value;
-    var kept = rtFillReason(rs, rtReasonLevelsFor(id), cur, false);
-    reasonHint.classList.toggle("hidden", kept || !cur);
-    if (!kept && cur) routeState.dirty = true;
+    rtSyncReason(row, cur, false);
+    // A reset is only worth a hint while a model is still selected; a
+    // cleared field already carries its own "pick a model" title.
+    reasonHint.classList.toggle("hidden", !id || !cur || rs.value !== "");
+    if (id && cur && rs.value === "") routeState.dirty = true;
     if (!id || prov.value.trim() || !hub.modelIds) return;
     for (var i = 0; i < hub.modelIds.length; i++) {
       var m = hub.modelIds[i];
