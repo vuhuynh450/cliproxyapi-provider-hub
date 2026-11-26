@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-26
+
+### Added — Smart Model Routing (phương án B: 1 plugin, `model.for_auth`)
+
+- **Virtual model aliases** `<instance>/smart/<alias>` publish trên
+  `/v1/models` dưới mọi credential provider-hub; request tới alias đi theo
+  target list theo **thứ tự ưu tiên** qua `host.model.execute{,_stream}`
+  (conductor native: credential selection, per-auth cooldown, quota — không
+  tự gọi upstream, không round-robin, không giới hạn targets).
+- **Fallback an toàn**: chỉ trước khi output commit ra client — kể cả khi
+  upstream trả 200 rồi chunk đầu là `{"error":…}` hoặc stream rỗng; sau
+  commit stream đóng sạch, không replay.
+- **Cooldown `(provider|model)` shared** giữa aliases + exponential backoff
+  `max(retry_after, min(30s<<failures, 300s))` + **half-open probe
+  single-flight** (CAS — concurrent requests chỉ tạo 1 probe) +
+  **quota gate** `host.auth.list.next_retry_after` tại expiry (fail-open).
+- **`targets[].reasoning`** → `reasoning_effort`; catalog khai `Thinking`
+  cho alias (bắt buộc — host strip effort cho model không khai Thinking).
+  `targets[].provider` → `forced_provider`.
+- **Typed `HostError`** từ bridge (`code/http_status/retryable/
+  retry_after_seconds`) thay `fmt.Errorf` — nền của error classification.
+- **Config** `routing.virtual-models` + validation (charset, collision,
+  no nested alias) + **overlay `routing:` persist** — mgmt writes sống qua
+  restart/reconfigure.
+- **Management API**: `GET|PUT /routing`, `POST|PUT|DELETE /routing/aliases`
+  (+ live state, history ring 256, `stream_reads` counter).
+- **Management UI**: tab hub-level **Routing** — toggle, alias cards với
+  live cooldown/probing/failures, targets editor, recent events, i18n en+vi.
+- Router history ring 256 in-memory; `Prune()` khi reconfigure; in-flight
+  giữ snapshot config (hot-reload không gián đoạn).
+
+### Verification (host CLIProxyAPI **v8.1.4** — khớp production)
+
+- PoC suites: `routing_poc.sh` **15/15**, `routing_phase2.sh` **11/11**,
+  `routing_mgmt.sh` **14/14**; `go test -race ./...` PASS; regression
+  `integration.sh` 104/106 (2 fail = fixture stateful pre-existing).
+- Gates: **không double-count usage** trên nested exec; `stream_read`
+  ~6 reads/stream (blocking, không busy-poll).
+
+### Known limits
+
+- `Retry-After` không qua error envelope → cooldown floor 30s (dùng
+  `host.auth.list.next_retry_after` khi có).
+- `reasoning_effort` trên target native (non-openai-compat) chưa verify.
+- Deferred: `auth_id` pinning, per-target `exit_protocol`, `reset_cooldown`
+  admin endpoint, persistent history.
+
 ## [0.2.4] - 2026-10-21
 
 ### Fixed

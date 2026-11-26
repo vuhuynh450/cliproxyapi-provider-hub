@@ -59,3 +59,31 @@ Implement xong:
 - Tests: `management_test.go` route table + 15 case route-level; `manage_test.go` service-level create→persist→reconfigure→publish→delete, partial update, toggle, codes. `go test -race ./...` PASS.
 - PoC `poc/tests/routing_mgmt.sh` trên host **v8.1.4** (`CLIPROXY_BIN=/tmp/opencode/cliproxy-8.1.4/cli-proxy-api`): **14/14 PASS** — POST create `api-auto` → publish `<inst>/smart/api-auto` mọi instance qua catalog push (~2s), chat resolve provider-b/m1, disable→retract→re-enable→republish, 409/invalid_target/404, overlay persist, DELETE→retract, config-owned aliases vẫn publish.
 - Production naming note: client dùng `<instance>/smart/coding-auto` → đề xuất OpenCode model id tương ứng.
+
+## Phase 4 — Management UI (DONE — commit `9a49d94`)
+
+- Hub-level tab switcher **Providers | Routing** trên `screenApp` (routing là hub-level, không per-instance).
+- Global `enabled` toggle (PUT /routing), refresh, alias count, nút Add.
+- Alias cards: `public_id` copy-able, targets thứ tự ưu tiên, model+provider, reasoning chip, per-target enabled, **live state** (Probing/Cooldown countdown/failures/Healthy) poll 5s khi view active.
+- `routeDrawer`: alias kebab validate client-side, targets editor add/remove/↑↓ reorder, model+provider datalist, reasoning select ("" / none/low/high/max).
+- Recent events collapsible (50 latest), empty state CTA + hint id.
+- i18n en+vi; `node --check` PASS; boot stub PASS; API shape tolerant (`public_ids[]`/`recent`/`recent_events`).
+- Verify thực tế trên host v8.1.4: `/v0/resource/plugins/provider-hub/ui` 200 chứa đầy đủ code mới; CRUD qua đúng UI calls → 201/200/200/200/200.
+
+## Phase 5 — Tests (đã gộp từng phase)
+
+- `go test -race ./...` PASS toàn repo (8 pkgs có test; router/config/mgmt coverage đủ).
+- Runtime suites trên host v8.1.4: `routing_poc.sh` 15/15, `routing_phase2.sh` 11/11, `routing_mgmt.sh` 14/14; regression `integration.sh` 104/106 (2 fail fixture cc-pause stateful — pre-existing, không liên quan).
+
+## Phase 6 — OpenCode compat (DONE — xem SMART_ROUTING_PLAN §Compat)
+
+- Model id client: `<provider-prefix>/<instance>/smart/<alias>` trong OpenCode (provider = CLIProxyAPI entry trỏ host; model = id đã publish trên `/v1/models`, e.g. `ollama-cloud/smart/coding-auto`).
+- Đã chứng minh trên PoC: `/v1/models` publish + `POST /v1/chat/completions` non-stream + `stream:true` SSE tới [DONE] — đủ surface OpenCode cần (chat-completions entry protocol).
+- Known limits: reasoning override chỉ verify trên openai-compat targets (native chưa test); stream fallback chỉ trước chunk đầu.
+
+## Phase 7 — Docs & release candidate (DONE)
+
+- `docs/SMART_ROUTING.md` — usage/deploy/OpenCode config/limits.
+- `CHANGELOG.md` v0.3.0 entry; `Makefile` VERSION → 0.3.0.
+- Release candidate: `make release VERSION=0.3.0` khi được duyệt (build dist/, manylinux nếu có docker); KHÔNG tag/push/publish.
+- Deploy prod: swap `.so` cần restart container; routing cấu hình qua UI/overlay sau khi plugin mới chạy (không sửa config.yaml gốc).
