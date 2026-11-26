@@ -284,27 +284,41 @@
     </div>
     <div id="routeAlert" class="form-alert hidden" role="alert"></div>
     <div class="drawer-body" id="routeBody">
-      <div class="field">
-        <label class="lbl" for="rAlias"><span data-i18n="rt.alias"></span> <span class="req" aria-hidden="true">*</span></label>
-        <input id="rAlias" name="rAlias" class="input mono-input" type="text" autocomplete="off" spellcheck="false" maxlength="128" data-i18n-aria="rt.alias">
-        <p id="rAliasErr" class="err hidden" role="alert"></p>
-        <p class="hint" data-i18n="rt.aliasHint"></p>
-      </div>
-      <div class="field">
-        <label class="lbl" for="rName" data-i18n="rt.displayName"></label>
-        <input id="rName" name="rName" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="rt.displayName">
-      </div>
-      <div class="field">
-        <span class="lbl" id="rtTargetsLbl" data-i18n="rt.targets"></span>
+      <section class="rt-sec">
+        <h3 class="sec-label" data-i18n="rt.general"></h3>
+        <div class="field">
+          <label class="lbl" for="rAlias"><span data-i18n="rt.alias"></span> <span class="req" aria-hidden="true">*</span></label>
+          <input id="rAlias" name="rAlias" class="input mono-input" type="text" autocomplete="off" spellcheck="false" maxlength="128" data-i18n-aria="rt.alias">
+          <p id="rAliasErr" class="err hidden" role="alert"></p>
+          <p class="hint" data-i18n="rt.aliasHint"></p>
+          <p id="rAliasLocked" class="hint hidden" data-i18n="rt.aliasLocked"></p>
+        </div>
+        <div class="field">
+          <label class="lbl" for="rName" data-i18n="rt.displayName"></label>
+          <input id="rName" name="rName" class="input" type="text" autocomplete="off" spellcheck="false" data-i18n-aria="rt.displayName">
+        </div>
+      </section>
+      <section class="rt-sec">
+        <h3 class="sec-label" id="rtTargetsLbl" data-i18n="rt.targets"></h3>
+        <p class="hint" data-i18n="rt.targetsHint"></p>
         <div id="rtRows" role="group" aria-labelledby="rtTargetsLbl"></div>
         <p id="rtRowsErr" class="err hidden" role="alert"></p>
         <button id="rtAddRow" class="btn link" type="button"><span id="rtAddRowIc" aria-hidden="true"></span> <span data-i18n="rt.addTarget"></span></button>
-      </div>
-      <div class="field">
-        <label class="check"><input id="rEnabled" type="checkbox" data-i18n-aria="rt.enabledForm"><span data-i18n="rt.enabledForm"></span></label>
-      </div>
+      </section>
+      <details id="routeAdv" class="adv">
+        <summary class="adv-sum">
+          <span class="adv-chev" aria-hidden="true"></span>
+          <span data-i18n="rt.advanced"></span>
+        </summary>
+        <div class="adv-body">
+          <label class="tswitch">
+            <input id="rEnabled" type="checkbox" data-i18n-aria="rt.enabledForm">
+            <span class="tsw"></span>
+            <span data-i18n="rt.enabledForm"></span>
+          </label>
+        </div>
+      </details>
       <datalist id="rtModelList"></datalist>
-      <datalist id="rtProvList"></datalist>
     </div>
     <div class="drawer-foot">
       <button id="routeCancel" class="btn ghost" type="button" data-i18n="common.cancel"></button>

@@ -269,6 +269,8 @@ var I18N = {
     "models.copied": "Copied",
     "models.include": "Include list",
     "models.exclude": "Exclude list",
+    "models.count": "{n} models",
+    "models.shown": "{shown} of {total}",
     "models.disabled": "Instance is disabled — models are retracted.",
 
     "keys.add": "Add key",
@@ -418,10 +420,23 @@ var I18N = {
     "rt.delTitle": "Delete virtual model?",
     "rt.delText": "“{alias}” will be removed. Clients using its public model ID stop resolving.",
     "rt.delBtn": "Delete",
-    "rt.state.healthy": "Healthy",
-    "rt.state.probing": "Probing",
+    "rt.state.healthy": "Available",
+    "rt.state.active": "Active",
+    "rt.state.probing": "Recovering",
     "rt.state.cooldown": "Cooldown {t}",
+    "rt.state.quota": "Quota exceeded",
+    "rt.state.unknown": "Unknown",
     "rt.state.failures": "{n} failed",
+    "rt.state.disabled": "Disabled",
+    "rt.role.primary": "Primary",
+    "rt.role.fallback": "Fallback",
+    "rt.reason": "Reason",
+    "rt.publicIds": "Public model IDs",
+    "rt.noPublicIds": "No public ID yet — enable smart routing and this virtual model to publish it.",
+    "rt.chainEmpty": "No targets yet. Add one so this virtual model can route.",
+    "rt.aliasToggle": "Enable or disable this virtual model",
+    "rt.modelClear": "Clear selected model",
+    "rt.smartSub": "Picks targets in order and fails over automatically.",
     "rt.events": "Recent events",
     "rt.evTime": "Time",
     "rt.evAlias": "Alias",
@@ -432,9 +447,15 @@ var I18N = {
     "rt.evEmpty": "No routing events recorded yet.",
     "rt.alias": "Alias",
     "rt.aliasHint": "Lowercase letters, digits and “-”. Clients call it as <instance>/smart/<alias>.",
+    "rt.aliasLocked": "The alias can't change after creation.",
     "rt.displayName": "Display name",
+    "rt.general": "General",
+    "rt.advanced": "Advanced",
     "rt.targets": "Targets (fallback order)",
     "rt.enabledForm": "Virtual model enabled",
+    "rt.providerAuto": "Auto (from model)",
+    "rt.targetsHint": "Requests try targets top to bottom and fail over automatically.",
+    "rt.usage": "{id} · {e}/{n} targets enabled",
     "rt.targetModel": "Target model",
     "rt.targetModelPh": "Pick a model or type an ID",
     "rt.targetProvider": "Provider (optional)",
@@ -454,8 +475,10 @@ var I18N = {
     "rt.discard": "Discard changes?",
     "rt.err.aliasRequired": "Alias is required.",
     "rt.err.alias": "Alias must start with a lowercase letter or digit and use only lowercase letters, digits and “-”.",
+    "rt.err.aliasExists": "A virtual model with this alias already exists.",
     "rt.err.targetRequired": "Add at least one target.",
     "rt.err.modelRequired": "Every target needs a model.",
+    "rt.err.modelField": "Pick a model for this target.",
     "rt.created": "Virtual model “{alias}” created.",
     "rt.saved": "Virtual model “{alias}” saved.",
     "rt.deleted": "Virtual model “{alias}” deleted.",
@@ -663,6 +686,8 @@ var I18N = {
     "models.copied": "Đã chép",
     "models.include": "Chỉ gồm",
     "models.exclude": "Loại trừ",
+    "models.count": "{n} model",
+    "models.shown": "{shown}/{total}",
     "models.disabled": "Nhà cung cấp đang tắt — model đã bị rút.",
 
     "keys.add": "Thêm khóa",
@@ -694,7 +719,7 @@ var I18N = {
     "quota.fetchFail": "Không tải được hạn mức",
     "quota.unsupported": "Nhà cung cấp này không hỗ trợ thông tin hạn mức.",
     "quota.error": "Không đọc được hạn mức",
-    "quota.noKeys": "Không có dữ liệu hạn mức.",
+    "quota.noKeys": "Chưa có dữ liệu quota.",
     "quota.sessionRemaining": "Còn lại (session)",
     "quota.weeklyRemaining": "Còn lại (tuần)",
     "quota.balanceUsd": "Số dư (USD)",
@@ -812,10 +837,23 @@ var I18N = {
     "rt.delTitle": "Xóa model ảo?",
     "rt.delText": "“{alias}” sẽ bị xóa. Client đang dùng public model ID của nó sẽ không resolve được nữa.",
     "rt.delBtn": "Xóa",
-    "rt.state.healthy": "Khỏe",
-    "rt.state.probing": "Đang thăm dò",
+    "rt.state.healthy": "Sẵn sàng",
+    "rt.state.active": "Hoạt động",
+    "rt.state.probing": "Đang chờ phục hồi",
     "rt.state.cooldown": "Cooldown {t}",
+    "rt.state.quota": "Hết quota",
+    "rt.state.unknown": "Không rõ",
     "rt.state.failures": "{n} lỗi",
+    "rt.state.disabled": "Đã tắt",
+    "rt.role.primary": "Model chính",
+    "rt.role.fallback": "Dự phòng",
+    "rt.reason": "Lý do",
+    "rt.publicIds": "ID model công khai",
+    "rt.noPublicIds": "Chưa có public ID — bật định tuyến thông minh và model ảo này để công bố.",
+    "rt.chainEmpty": "Chưa có target. Thêm target để model ảo có thể định tuyến.",
+    "rt.aliasToggle": "Bật hoặc tắt model ảo này",
+    "rt.modelClear": "Xóa model đã chọn",
+    "rt.smartSub": "Tự chọn target theo thứ tự và chuyển dự phòng khi lỗi.",
     "rt.events": "Sự kiện gần đây",
     "rt.evTime": "Thời gian",
     "rt.evAlias": "Alias",
@@ -825,10 +863,18 @@ var I18N = {
     "rt.evReason": "Lý do",
     "rt.evEmpty": "Chưa ghi nhận sự kiện định tuyến nào.",
     "rt.alias": "Alias",
+    "rt.err.aliasExists": "Đã có model ảo dùng alias này.",
+    "rt.err.modelField": "Chọn model cho target này.",
     "rt.aliasHint": "Chữ thường, số và “-”. Client gọi nó bằng <instance>/smart/<alias>.",
+    "rt.aliasLocked": "Alias không thể đổi sau khi tạo.",
     "rt.displayName": "Tên hiển thị",
+    "rt.general": "Chung",
+    "rt.advanced": "Nâng cao",
     "rt.targets": "Chuỗi ưu tiên (thứ tự dự phòng)",
     "rt.enabledForm": "Model ảo đang bật",
+    "rt.providerAuto": "Tự động (theo model)",
+    "rt.targetsHint": "Request thử target từ trên xuống và tự chuyển dự phòng khi lỗi.",
+    "rt.usage": "{id} · {e}/{n} target đang bật",
     "rt.targetModel": "Model chính",
     "rt.targetModelPh": "Chọn model hoặc nhập ID",
     "rt.targetProvider": "Provider (tùy chọn)",
@@ -1371,6 +1417,7 @@ function initHeader() {
   $("addIcon").innerHTML = ICONS.plus;
   $("drawerClose").innerHTML = ICONS.x;
   $("addClose").innerHTML = ICONS.x;
+  $("routeClose").innerHTML = ICONS.x;
   $("advChev").innerHTML = ICONS.chevRight;
   $("rtAddRowIc").innerHTML = ICONS.plus;
   $("hubIcProviders").innerHTML = ICONS.server;
@@ -1925,13 +1972,15 @@ function listRow(inst) {
 
   var logo = el("span", "glogo"); logo.innerHTML = ICONS[adapterIcon(inst.adapter)];
   var main = el("div", "lrow-main");
-  main.appendChild(el("div", "lrow-name", adapterLabel(inst.adapter)));
+  var head = el("div", "lrow-head");
+  head.appendChild(el("div", "lrow-name", adapterLabel(inst.adapter)));
+  head.appendChild(statusPill(statusOf(inst)));
+  main.appendChild(head);
   var sub = el("div", "lrow-sub", (hostOf(inst.base_url) || "—") + " · " + inst.id);
   sub.title = inst.base_url || "";
   main.appendChild(sub);
   row.appendChild(logo);
   row.appendChild(main);
-  row.appendChild(statusPill(statusOf(inst)));
 
   var cat = inst.catalog || {};
   var meta = el("div", "lrow-meta");
@@ -1943,9 +1992,11 @@ function listRow(inst) {
   meta.appendChild(el("span", null, parts.join(" · ")));
   meta.appendChild(el("span", "lrow-sync",
     t("card.lastSync", { t: relTime(cat.fetched_at) })));
-  row.appendChild(meta);
+
+  var side = el("div", "lrow-side");
+  side.appendChild(meta);
   if (cat.error) {
-    row.appendChild(el("span", "badge bad",
+    side.appendChild(el("span", "badge bad",
       String(cat.error).length > 60 ? String(cat.error).slice(0, 57) + "…" : String(cat.error)));
   }
 
@@ -1959,7 +2010,8 @@ function listRow(inst) {
   manage.textContent = t("card.manage");
   manage.addEventListener("click", function() { openDetail(inst.id, "overview"); });
   acts.appendChild(view); acts.appendChild(manage); acts.appendChild(menuBtnFor(inst));
-  row.appendChild(acts);
+  side.appendChild(acts);
+  row.appendChild(side);
   return row;
 }
 
@@ -2146,6 +2198,9 @@ function renderAdapterCards() {
     var desc = (I18N[LANG][descKey] || I18N.en[descKey]) ? t(descKey) : t("adapter.generic.desc", { id: a });
     mid.appendChild(el("div", "sel-desc", desc));
     b.appendChild(ic); b.appendChild(mid);
+    var chk = el("span", "sel-check"); chk.setAttribute("aria-hidden", "true");
+    chk.innerHTML = ICONS.check;
+    b.appendChild(chk);
     b.addEventListener("click", function() {
       if (addState.adapter === a) return;
       addState.adapter = a; addState.dirty = true;
@@ -2776,6 +2831,7 @@ function renderModels(inst, p) {
   searchWrap.appendChild(sic);
   searchWrap.appendChild(inp);
   p.appendChild(searchWrap);
+  p.appendChild(el("div", "model-count muted"));
   var rowsBox = el("div", "model-rows");
   p.appendChild(rowsBox);
   renderModelRows(inst, p);
@@ -2791,6 +2847,7 @@ function renderModelRows(inst, p) {
   var cat = data.catalog || inst.catalog || {};
   var ctx = cat.context_lengths || {};
   var shown = 0;
+  var countEl = p.querySelector(".model-count");
   models.forEach(function(m) {
     var upstream = String(m);
     if (upstream.indexOf(inst.id + "/") === 0) upstream = upstream.slice(inst.id.length + 1);
@@ -2826,6 +2883,11 @@ function renderModelRows(inst, p) {
     row.appendChild(copy);
     rowsBox.appendChild(row);
   });
+  if (countEl) {
+    countEl.textContent = shown === models.length
+      ? t("models.count", { n: models.length })
+      : t("models.shown", { shown: shown, total: models.length });
+  }
   if (!shown) {
     if (models.length) {
       rowsBox.appendChild(emptyState("search", t("models.noMatchTitle"),
@@ -4179,7 +4241,7 @@ function fetchRouteModels() {
     out.sort(function(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
     hub.modelIds = out;
     fetchRouteModelDefs();
-    if (routeDrawerOpen()) { rtResetDatalists(); rtRefreshReasonRows(); }
+    if (routeDrawerOpen()) { rtResetDatalists(); rtRefreshProvRows(); rtRefreshReasonRows(); }
   }).catch(function(e) {
     hub.modelIdsBusy = false;
     // Same TTL as a backoff — keep the last good list when it exists.
@@ -4346,9 +4408,10 @@ function renderRouting() {
   var rt = hub.routing || {};
   var aliases = routingAliases(rt);
 
-  // --- Header: global toggle + count + refresh + add ---
+  // --- Header: master switch + count + refresh ---
   var top = el("div", "rt-top");
-  var tog = el("label", "check");
+  var togWrap = el("div", "rt-toggle");
+  var tog = el("label", "tswitch");
   var tcb = document.createElement("input");
   tcb.type = "checkbox";
   tcb.checked = !!rt.enabled;
@@ -4365,8 +4428,11 @@ function renderRouting() {
       .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); fetchRouting(true); });
   });
   tog.appendChild(tcb);
+  tog.appendChild(el("span", "tsw"));
   tog.appendChild(document.createTextNode(t("rt.enabled")));
-  top.appendChild(tog);
+  togWrap.appendChild(tog);
+  togWrap.appendChild(el("div", "rt-toggle-sub", t("rt.smartSub")));
+  top.appendChild(togWrap);
   top.appendChild(el("span", "rt-count muted",
     plural("rt.aliasesOne", "rt.aliasesMany", aliases.length)));
   var ref = document.createElement("button");
@@ -4425,28 +4491,123 @@ function renderRouting() {
   p.appendChild(eventsSection(rt));
 }
 
+// Last recorded event for one alias+target — the cooldown "reason" the
+// status surface does not carry itself.
+function rtLastEventFor(rt, alias, target) {
+  var evs = routingEvents(rt);
+  var model = target && target.model ? String(target.model) : "";
+  var prov = target && target.provider ? String(target.provider) : "";
+  for (var i = evs.length - 1; i >= 0; i--) {
+    var ev = evs[i] || {};
+    if (ev.alias !== alias) continue;
+    var et = String(ev.target || "");
+    if (et === model || (prov && et === prov + "/" + model) ||
+        (model && et.slice(-model.length - 1) === "/" + model) ||
+        (model && et === model)) return ev;
+  }
+  return null;
+}
+
+// Per-target live badge — always dot + text (never color-only):
+// disabled | cooldown(+countdown) | quota | recovering | failures | available.
+function rtTargetPill(st, now) {
+  if (!st || typeof st !== "object") {
+    return statusPill({ cls: "ok", label: t("rt.state.healthy") });
+  }
+  var fails = stateNum(st.failures);
+  var until = st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
+  var inCool = !isNaN(until) && until > now;
+  if (st.probing) return statusPill({ cls: "stale", label: t("rt.state.probing") });
+  if (inCool) return statusPill({ cls: "bad",
+    label: t("rt.state.cooldown", { t: fmtCountdown(until - now) }) });
+  if (fails > 0) return statusPill({ cls: "stale",
+    label: t("rt.state.failures", { n: fails }) });
+  return statusPill({ cls: "ok", label: t("rt.state.healthy") });
+}
+
+function rtAliasMenu(anchor, vm) {
+  if (menuEl && menuAnchor === anchor) { closeMenu(); return; }
+  closeMenu();
+  var m = el("div", "menu");
+  m.setAttribute("role", "menu");
+  m.appendChild(menuItem("route", t("rt.edit"), false, function() { openRouteEdit(vm); }));
+  m.appendChild(el("div", "menu-sep"));
+  m.appendChild(menuItem("trash", t("rt.delete"), true, function() { deleteAlias(vm); }));
+  showMenu(m, anchor);
+}
+
+function deleteAlias(vm) {
+  var alias = String(vm.alias || "");
+  openConfirm({
+    title: t("rt.delTitle"),
+    text: t("rt.delText", { alias: alias }),
+    danger: true, dangerText: t("rt.delBtn"),
+    onConfirm: function() {
+      // DELETE takes the alias via ?alias= or a {"alias":…} body.
+      api("/routing/aliases", { method: "DELETE",
+        body: JSON.stringify({ alias: alias }) })
+        .then(function() {
+          toast(t("rt.deleted", { alias: alias }), "ok");
+          fetchRouting(true);
+        })
+        .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+    }
+  });
+}
+
+/* Virtual-model card = the alias + its ordered fallback chain: name row
+   (icon · alias · display name · status · enable switch · copy · overflow),
+   then numbered target rows joined by a dashed connector, then the public
+   ids inside a <details> so multi-instance cards stay short. */
 function aliasCard(vm, rt) {
   var alias = String(vm.alias || "");
-  var card = el("div", "qcard");
+  var vmOff = vm.enabled === false;
+  var card = el("div", "rt-card" + (vmOff ? " rt-off" : ""));
 
-  var head = el("div", "qhead");
-  var ic = el("span", "key-ic"); ic.innerHTML = ICONS.route;
+  var head = el("div", "rt-card-head");
+  var ic = el("span", "rt-card-ic"); ic.innerHTML = ICONS.route;
   head.appendChild(ic);
-  var names = el("div", "key-main");
-  names.appendChild(el("div", "key-label", alias || "—"));
-  // public_id (contract) or public_ids[] (manage.go) — first published id.
+  var main = el("div", "rt-card-main");
+  var nameRow = el("div", "rt-card-name");
+  nameRow.appendChild(el("span", "rt-alias", "smart/" + (alias || "—")));
+  if (vm.display_name) nameRow.appendChild(el("span", "rt-dname", String(vm.display_name)));
+  nameRow.appendChild(statusPill(vmOff
+    ? { cls: "bad", label: t("rt.state.disabled") }
+    : { cls: "ok", label: t("rt.state.active") }));
+  main.appendChild(nameRow);
+  var targets = Array.isArray(vm.targets) ? vm.targets : [];
+  var nEnabled = targets.filter(function(tg) { return !tg || tg.enabled !== false; }).length;
+  main.appendChild(el("div", "rt-card-sub",
+    t("rt.usage", { id: "<instance>/smart/" + alias, e: nEnabled, n: targets.length })));
+  head.appendChild(main);
+
+  var acts = el("div", "rt-card-actions");
+  // Enable switch — optimistic with rollback on error.
+  var tog = el("label", "tswitch");
+  var tin = document.createElement("input");
+  tin.type = "checkbox"; tin.checked = !vmOff;
+  tin.setAttribute("aria-label", t("rt.aliasToggle"));
+  tog.appendChild(tin); tog.appendChild(el("span", "tsw"));
+  tin.addEventListener("change", function() {
+    var want = tin.checked;
+    tin.disabled = true;
+    api("/routing/aliases", { method: "PUT",
+      body: JSON.stringify({ alias: alias, enabled: want }) })
+      .then(function() {
+        toast(t(want ? "rt.aliasEnabled" : "rt.aliasDisabled", { alias: alias }), "ok");
+        fetchRouting(true);
+      })
+      .catch(function(e) {
+        tin.checked = !want;             // rollback
+        tin.disabled = false;
+        if (!isAuthErr(e)) toast(e.message, "err");
+      });
+  });
+  acts.appendChild(tog);
+
   var pubIds = Array.isArray(vm.public_ids) ? vm.public_ids : [];
   var pub = (typeof vm.public_id === "string" && vm.public_id)
     ? vm.public_id : (pubIds[0] || "smart/" + alias);
-  names.appendChild(el("div", "rt-sub", pub));
-  head.appendChild(names);
-  if (vm.display_name) head.appendChild(el("span", "badge soft", String(vm.display_name)));
-  var badge = el("span", "status-badge");
-  badge.appendChild(el("span", "dot " + (vm.enabled === false ? "bad" : "ok")));
-  badge.appendChild(document.createTextNode(
-    vm.enabled === false ? t("status.disabled") : t("status.active")));
-  head.appendChild(badge);
-  var acts = el("div", "rt-head-actions");
   var cp = document.createElement("button");
   cp.className = "btn icon copy-btn"; cp.type = "button";
   cp.innerHTML = ICONS.copy;
@@ -4459,150 +4620,151 @@ function aliasCard(vm, rt) {
       setTimeout(function() { cp.innerHTML = ICONS.copy; cp.classList.remove("copied"); }, 1500);
     });
   });
-  var edit = document.createElement("button");
-  edit.className = "btn ghost sm"; edit.type = "button";
-  edit.textContent = t("rt.edit");
-  edit.addEventListener("click", function() { openRouteEdit(vm); });
-  var tog = document.createElement("button");
-  tog.className = "btn ghost sm"; tog.type = "button";
-  tog.textContent = vm.enabled === false ? t("rt.enable") : t("rt.disable");
-  tog.addEventListener("click", function() {
-    var want = vm.enabled === false;
-    api("/routing/aliases", { method: "PUT",
-      body: JSON.stringify({ alias: alias, enabled: want }) })
-      .then(function() {
-        toast(t(want ? "rt.aliasEnabled" : "rt.aliasDisabled", { alias: alias }), "ok");
-        fetchRouting(true);
-      })
-      .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
+  acts.appendChild(cp);
+
+  var ov = document.createElement("button");
+  ov.className = "btn icon"; ov.type = "button";
+  ov.innerHTML = ICONS.dots;
+  ov.setAttribute("aria-label", t("card.menu"));
+  ov.setAttribute("aria-haspopup", "menu");
+  ov.setAttribute("aria-expanded", "false");
+  ov.addEventListener("click", function(e) {
+    e.stopPropagation();
+    rtAliasMenu(ov, vm);
   });
-  var del = document.createElement("button");
-  del.className = "btn danger sm"; del.type = "button";
-  del.textContent = t("rt.delete");
-  del.addEventListener("click", function() {
-    openConfirm({
-      title: t("rt.delTitle"),
-      text: t("rt.delText", { alias: alias }),
-      danger: true, dangerText: t("rt.delBtn"),
-      onConfirm: function() {
-        // DELETE takes the alias via ?alias= or a {"alias":…} body.
-        api("/routing/aliases", { method: "DELETE",
-          body: JSON.stringify({ alias: alias }) })
-          .then(function() {
-            toast(t("rt.deleted", { alias: alias }), "ok");
-            fetchRouting(true);
-          })
-          .catch(function(e) { if (!isAuthErr(e)) toast(e.message, "err"); });
-      }
-    });
-  });
-  acts.appendChild(cp); acts.appendChild(edit); acts.appendChild(tog); acts.appendChild(del);
+  acts.appendChild(ov);
   head.appendChild(acts);
   card.appendChild(head);
 
-  // --- targets, ordered = fallback priority ---
-  var targets = Array.isArray(vm.targets) ? vm.targets : [];
-  var rows = el("div", "rt-targets");
+  // --- priority chain: ordered targets with a connector line ---
+  var now = Date.now();
+  var chain = el("div", "rt-chain");
+  if (!targets.length) chain.appendChild(el("div", "rt-chain-empty", t("rt.chainEmpty")));
   targets.forEach(function(tgt, i) {
     tgt = tgt || {};
-    var row = el("div", "rt-target" + (tgt.enabled === false ? " rt-off" : ""));
+    var tOff = tgt.enabled === false;
+    var row = el("div", "rt-chain-row" + (tOff ? " rt-off" : ""));
     row.appendChild(el("span", "rt-prio", String(i + 1)));
-    var mname = el("span", "rt-model",
-      String(tgt.model || "—") + (tgt.provider ? "  ·  " + tgt.provider : ""));
-    row.appendChild(mname);
-    var tags = el("span", "rt-tags");
-    if (tgt.reasoning) tags.appendChild(el("span", "info-chip", String(tgt.reasoning)));
-    if (tgt.enabled === false) tags.appendChild(el("span", "info-chip", t("status.disabled")));
-    var st = liveTargetState(tgt, i, vm, rt);
-    if (st && typeof st === "object") {
-      var fails = stateNum(st.failures);
-      var until = st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
-      var inCool = !isNaN(until) && until > Date.now();
-      if (st.probing) {
-        var pb = el("span", "status-badge");
-        pb.appendChild(el("span", "dot stale"));
-        pb.appendChild(document.createTextNode(t("rt.state.probing")));
-        tags.appendChild(pb);
-      } else if (inCool) {
-        var cb2 = el("span", "status-badge");
-        cb2.appendChild(el("span", "dot bad"));
-        cb2.appendChild(document.createTextNode(
-          t("rt.state.cooldown", { t: fmtCountdown(until - Date.now()) })));
-        tags.appendChild(cb2);
-      } else if (fails > 0) {
-        tags.appendChild(el("span", "info-chip", t("rt.state.failures", { n: fails })));
+    var cn = el("div", "rt-cname");
+    cn.appendChild(el("span", "rt-cmodel", String(tgt.model || "—")));
+    var meta = el("span", "rt-cmeta");
+    meta.appendChild(el("span", "rt-role",
+      t(i === 0 ? "rt.role.primary" : "rt.role.fallback")));
+    if (tgt.provider) meta.appendChild(el("span", "rt-prov", rtProvName(String(tgt.provider))));
+    if (tgt.reasoning) meta.appendChild(el("span", "chip-id", String(tgt.reasoning)));
+    cn.appendChild(meta);
+    row.appendChild(cn);
+    var stBox = el("span", "rt-cstatus");
+    if (tOff) {
+      stBox.appendChild(statusPill({ cls: "bad", label: t("rt.state.disabled") }));
+    } else {
+      var st = liveTargetState(tgt, i, vm, rt);
+      var lev = rtLastEventFor(rt, alias, tgt);
+      var reason = lev && lev.reason ? String(lev.reason) : "";
+      var until = st && st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
+      var inCool = st && st.probing ? true : (!isNaN(until) && until > now);
+      if (inCool && reason.toLowerCase().indexOf("quota") !== -1) {
+        stBox.appendChild(statusPill({ cls: "bad", label: t("rt.state.quota") }));
       } else {
-        var hb = el("span", "status-badge");
-        hb.appendChild(el("span", "dot ok"));
-        hb.appendChild(document.createTextNode(t("rt.state.healthy")));
-        tags.appendChild(hb);
+        stBox.appendChild(rtTargetPill(st, now));
+      }
+      if (inCool && reason) {
+        var rl = el("span", "rt-creason", t("rt.reason") + ": " + reason);
+        rl.title = reason;
+        stBox.appendChild(rl);
       }
     }
-    row.appendChild(tags);
-    rows.appendChild(row);
+    row.appendChild(stBox);
+    chain.appendChild(row);
   });
-  card.appendChild(rows);
-  var usage = pubIds.length > 1 ? pubIds.join("   ") : "<instance>/smart/" + alias;
-  card.appendChild(el("div", "rt-usage", usage));
+  card.appendChild(chain);
+
+  // --- public ids: collapsed <details>, copy per id ---
+  var pubDet = el("details", "adv rt-pub");
+  var pubSum = el("summary", "adv-sum");
+  var pubChev = el("span", "adv-chev"); pubChev.innerHTML = ICONS.chevRight;
+  pubSum.appendChild(pubChev);
+  pubSum.appendChild(el("span", null, t("rt.publicIds") + " (" + pubIds.length + ")"));
+  pubDet.appendChild(pubSum);
+  var pubBody = el("div", "adv-body");
+  if (!pubIds.length) {
+    pubBody.appendChild(el("p", "muted", t("rt.noPublicIds")));
+  } else {
+    pubIds.forEach(function(pid) {
+      var prow = el("div", "rt-pub-row");
+      prow.appendChild(el("span", "rt-pub-id", String(pid)));
+      var pb = document.createElement("button");
+      pb.className = "btn icon copy-btn"; pb.type = "button";
+      pb.innerHTML = ICONS.copy;
+      pb.setAttribute("aria-label", t("rt.copyId"));
+      pb.setAttribute("title", t("rt.copyId"));
+      pb.addEventListener("click", function() {
+        copyText(String(pid), function() {
+          pb.innerHTML = ICONS.check; pb.classList.add("copied");
+          announce(t("models.copied") + ": " + pid);
+          setTimeout(function() { pb.innerHTML = ICONS.copy; pb.classList.remove("copied"); }, 1500);
+        });
+      });
+      prow.appendChild(pb);
+      pubBody.appendChild(prow);
+    });
+  }
+  pubDet.appendChild(pubBody);
+  card.appendChild(pubDet);
   return card;
 }
 
+function rtProvName(id) {
+  var list = (app.status && app.status.instances) || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].id === id) return list[i].display_name || list[i].id;
+  }
+  return id;
+}
+
+/* Recent routing events — grid rows (TIME / ALIAS / TARGET / EVENT /
+   STATUS / REASON) collapsing to compact 3-line rows on phones; reason
+   clamps with the full text on title. Lives in a disclosure. */
 function eventsSection(rt) {
   var evs = routingEvents(rt);
-  var det = el("details", "adv");
+  var det = el("details", "adv rt-events");
   if (hub.eventsOpen) det.setAttribute("open", "");
   det.addEventListener("toggle", function() { hub.eventsOpen = det.open; });
   var sum = el("summary", "adv-sum");
   var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
   sum.appendChild(chev);
-  sum.appendChild(el("span", null, t("rt.events")));
+  sum.appendChild(el("span", null, t("rt.events") + " (" + evs.length + ")"));
   det.appendChild(sum);
   var body = el("div", "adv-body");
   if (!evs.length) {
     body.appendChild(el("p", "muted", t("rt.evEmpty")));
   } else {
     var wrap = el("div", "rt-scroll");
-    var table = document.createElement("table");
-    table.className = "rt-evtable";
-    var head = document.createElement("thead");
-    var htr = document.createElement("tr");
+    var grid = el("div", "rt-evgrid");
+    var headRow = el("div", "evhead");
     ["rt.evTime", "rt.evAlias", "rt.evTarget", "rt.evEvent", "rt.evStatus", "rt.evReason"]
-      .forEach(function(k) {
-        var th = document.createElement("th");
-        th.textContent = t(k); htr.appendChild(th);
-      });
-    head.appendChild(htr);
-    table.appendChild(head);
-    var tb = document.createElement("tbody");
+      .forEach(function(k) { headRow.appendChild(el("span", null, t(k))); });
+    grid.appendChild(headRow);
     evs.forEach(function(ev) {
       ev = ev || {};
-      var tr = document.createElement("tr");
-      [
-        { v: relTime(ev.ts), cls: "" },
-        { v: ev.alias || "—", cls: "mono" },
-        { v: ev.target || "—", cls: "mono" },
-        { v: ev.event || "—", cls: "" },
-        { v: ev.status || "—", cls: "" },
-        { v: ev.reason || "", cls: "" }
-      ].forEach(function(c) {
-        var td = document.createElement("td");
-        if (c.cls) td.className = c.cls;
-        td.textContent = String(c.v);
-        tr.appendChild(td);
-      });
-      // Reason text can be long — clamp to 3 lines, full text on title.
-      var last = tr.lastChild;
-      if (last && last.textContent) {
-        var rtxt = last.textContent;
-        clear(last);
-        var rdiv = el("div", "rt-evr", rtxt);
-        rdiv.title = rtxt;
-        last.appendChild(rdiv);
-      }
-      tb.appendChild(tr);
+      var row = el("div", "evrow");
+      var stTxt = String(ev.status || "");
+      var stCls = stTxt === "ok" ? "ok" : (stTxt === "down" || stTxt === "error" ? "bad" : "stale");
+      var st = el("span", "ev-status " + stCls);
+      st.appendChild(el("span", "dot " + (stCls === "ok" ? "ok" : stCls)));
+      st.appendChild(document.createTextNode(stTxt || "—"));
+      if (stTxt) st.title = stTxt;
+      var reason = el("span", "ev-r", ev.reason || "—");
+      if (ev.reason) reason.title = String(ev.reason);
+      row.appendChild(el("span", "ev-time", relTime(ev.ts)));
+      row.appendChild(el("span", "mono ev-alias", ev.alias || "—"));
+      row.appendChild(el("span", "mono ev-target", ev.target || "—"));
+      row.appendChild(el("span", "ev-event", ev.event || "—"));
+      row.appendChild(st);
+      row.appendChild(reason);
+      grid.appendChild(row);
     });
-    table.appendChild(tb);
-    wrap.appendChild(table);
+    wrap.appendChild(grid);
     body.appendChild(wrap);
   }
   det.appendChild(body);
@@ -4669,6 +4831,14 @@ function rtSyncReason(row, current, keepExtra) {
   var cur = current == null ? rs.value : current;
   return rtFillReason(rs, rtReasonLevelsFor(id), cur, keepExtra);
 }
+// Rebuild every open row's provider select — a late /routing/models
+// arrival adds native-provider options without touching the current pick.
+function rtRefreshProvRows() {
+  var box = $("rtRows");
+  if (!box) return;
+  var sels = box.querySelectorAll(".rt-f-prov");
+  for (var i = 0; i < sels.length; i++) rtFillProv(sels[i], sels[i].value);
+}
 // Rebuild every open row's select — after a defs sweep lands the options
 // become model-aware without touching what the user picked.
 function rtRefreshReasonRows() {
@@ -4684,11 +4854,49 @@ function rtRefreshReasonRows() {
   }
 }
 
+// Provider choices for one row's select: instance ids + every provider
+// named by /routing/models (a forced_provider may be a native provider
+// with no provider-hub instance). `current` is kept as an extra option
+// when the stored pick isn't in the known list.
+function rtProvChoices(current) {
+  var out = [], seen = {};
+  var push = function(p) {
+    p = String(p || "").trim();
+    if (!p || seen[p]) return;
+    seen[p] = 1; out.push(p);
+  };
+  var list = (app.status && app.status.instances) || [];
+  list.forEach(function(inst) { push(inst.id); });
+  (hub.modelIds || []).forEach(function(m) {
+    (m.providers || []).forEach(push);
+  });
+  out.sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
+  if (current && !seen[current]) out.unshift(current);
+  return out;
+}
+// Rebuild a provider select's options, preserving its current value.
+function rtFillProv(sel, keep) {
+  var cur = keep == null ? sel.value : keep;
+  clear(sel);
+  var auto = document.createElement("option");
+  auto.value = ""; auto.textContent = t("rt.providerAuto");
+  sel.appendChild(auto);
+  rtProvChoices(cur).forEach(function(p) {
+    var o = document.createElement("option");
+    o.value = p; o.textContent = rtProvName(p);
+    sel.appendChild(o);
+  });
+  sel.value = cur || "";
+}
+
 function rtRow(target, idx) {
   target = target || {};
   var row = el("div", "rt-trow");
   var top = el("div", "rt-trow-top");
   top.appendChild(el("span", "rt-prio", String(idx + 1)));
+  // Searchable model picker: input + shared datalist (filters on type,
+  // no dependency) + clear button.
+  var mwrap = el("span", "rt-mwrap");
   var model = document.createElement("input");
   model.className = "input mono-input rt-f-model"; model.type = "text";
   model.autocomplete = "off"; model.spellcheck = false;
@@ -4696,6 +4904,14 @@ function rtRow(target, idx) {
   model.setAttribute("list", "rtModelList");
   model.setAttribute("aria-label", t("rt.targetModel"));
   model.value = target.model || "";
+  mwrap.appendChild(model);
+  var mclear = document.createElement("button");
+  mclear.className = "rt-mclear"; mclear.type = "button";
+  mclear.innerHTML = ICONS.x;
+  mclear.setAttribute("aria-label", t("rt.modelClear"));
+  mclear.setAttribute("title", t("rt.modelClear"));
+  mwrap.appendChild(mclear);
+  top.appendChild(mwrap);
   var mv = el("span", "rt-rowmove");
   var up = document.createElement("button");
   up.className = "btn icon rt-up"; up.type = "button"; up.innerHTML = ICONS.chevDown;
@@ -4713,36 +4929,69 @@ function rtRow(target, idx) {
   rm.addEventListener("click", function() {
     var box = $("rtRows");
     if (box.children.length > 1) { box.removeChild(row); rtRenumber(box); }
-    else model.value = "";
+    else { model.value = ""; rtSyncReason(row, "", false); mclear.classList.remove("vis"); }
     routeState.dirty = true;
   });
-  top.appendChild(model); top.appendChild(mv); top.appendChild(rm);
+  top.appendChild(mv); top.appendChild(rm);
   row.appendChild(top);
   var sub = el("div", "rt-trow-sub");
-  var prov = document.createElement("input");
-  prov.className = "input mono-input rt-f-prov"; prov.type = "text";
-  prov.autocomplete = "off"; prov.spellcheck = false;
-  prov.placeholder = t("rt.targetProvider");
-  prov.setAttribute("list", "rtProvList");
+  var prov = document.createElement("select");
+  prov.className = "input rt-f-prov";
   prov.setAttribute("aria-label", t("rt.targetProvider"));
-  prov.value = target.provider || "";
+  prov.title = t("rt.providerAuto");
+  rtFillProv(prov, target.provider || "");
   var rs = document.createElement("select");
   rs.className = "input rt-f-reason";
   rs.setAttribute("aria-label", t("rt.reasoning"));
-  var en = el("label", "check");
+  var en = el("label", "tswitch");
   var enc = document.createElement("input");
   enc.type = "checkbox"; enc.className = "rt-f-enabled";
   enc.checked = target.enabled !== false;
   en.appendChild(enc);
+  en.appendChild(el("span", "tsw"));
   en.appendChild(document.createTextNode(t("rt.targetEnabled")));
   sub.appendChild(prov); sub.appendChild(rs); sub.appendChild(en);
   row.appendChild(sub);
   var reasonHint = el("p", "hint rt-f-reason-hint hidden", t("rt.reasoningModelHint"));
   row.appendChild(reasonHint);
+  var rowErr = el("p", "err rt-row-err hidden");
+  rowErr.id = "rt-row-err-" + (++rtRowErrSeq);
+  row.appendChild(rowErr);
+  mclear.classList.toggle("vis", !!model.value.trim());
   rtSyncReason(row, target.reasoning || "", true);
-  [model, prov].forEach(function(inp) {
-    inp.addEventListener("input", function() { routeState.dirty = true; });
+  model.addEventListener("input", function() {
+    routeState.dirty = true;
+    mclear.classList.toggle("vis", !!model.value.trim());
+    fieldErr(model, rowErr, null);
+    // Typing is also "picking": enable/disable the reasoning select on the
+    // fly so a fully typed (not datalist-committed) id already unlocks it.
+    var id = model.value.trim();
+    if (!id && !rs.disabled) rtSyncReason(row, "", false);
+    else if (id && rs.disabled) rtSyncReason(row, rs.value, true);
+    else if (id) autofillProv(id);
   });
+  mclear.addEventListener("click", function() {
+    model.value = ""; mclear.classList.remove("vis");
+    fieldErr(model, rowErr, null);
+    rtSyncReason(row, "", false);
+    model.focus();
+    routeState.dirty = true;
+  });
+  prov.addEventListener("change", function() { routeState.dirty = true; });
+  // Model matched by the models union with exactly one provider → prefill
+  // that provider (still an explicit Auto pick; editable afterwards).
+  var autofillProv = function(id) {
+    if (prov.value || !hub.modelIds) return;
+    for (var i = 0; i < hub.modelIds.length; i++) {
+      var m = hub.modelIds[i];
+      if (m.id === id && m.providers && m.providers.length === 1) {
+        rtFillProv(prov, m.providers[0]);
+        prov.value = m.providers[0];
+        routeState.dirty = true;
+        break;
+      }
+    }
+  };
   // Model picked (datalist commits via "change"): sync the reasoning select
   // for that model — blank model disables it, an unsupported effort resets
   // to Default with a hint — then autofill a single-serving provider.
@@ -4754,15 +5003,7 @@ function rtRow(target, idx) {
     // cleared field already carries its own "pick a model" title.
     reasonHint.classList.toggle("hidden", !id || !cur || rs.value !== "");
     if (id && cur && rs.value === "") routeState.dirty = true;
-    if (!id || prov.value.trim() || !hub.modelIds) return;
-    for (var i = 0; i < hub.modelIds.length; i++) {
-      var m = hub.modelIds[i];
-      if (m.id === id && m.providers && m.providers.length === 1) {
-        prov.value = m.providers[0];
-        routeState.dirty = true;
-        break;
-      }
-    }
+    autofillProv(id);
   });
   rs.addEventListener("change", function() {
     reasonHint.classList.add("hidden");
@@ -4771,6 +5012,7 @@ function rtRow(target, idx) {
   enc.addEventListener("change", function() { routeState.dirty = true; });
   return row;
 }
+var rtRowErrSeq = 0;
 function rtRenumber(box) {
   var rows = box.querySelectorAll(".rt-trow");
   for (var i = 0; i < rows.length; i++) {
@@ -4816,27 +5058,11 @@ function rtResetDatalists() {
     });
   }
   ids.sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
-  var ml = $("rtModelList"); clear(ml);
+  var ml = $("rtModelList"); if (!ml) return;
+  clear(ml);
   ids.forEach(function(id) {
     var o = document.createElement("option"); o.value = id;
     ml.appendChild(o);
-  });
-  // Provider ids: instance ids plus every provider named by /routing/models —
-  // a forced_provider may be a native provider with no provider-hub instance.
-  var provs = [], provSeen = {};
-  var pushProv = function(p) {
-    if (!p || provSeen[p]) return;
-    provSeen[p] = 1; provs.push(String(p));
-  };
-  list.forEach(function(inst) { pushProv(inst.id); });
-  (hub.modelIds || []).forEach(function(m) {
-    (m.providers || []).forEach(pushProv);
-  });
-  provs.sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
-  var pl = $("rtProvList"); clear(pl);
-  provs.forEach(function(id) {
-    var o = document.createElement("option"); o.value = id;
-    pl.appendChild(o);
   });
 }
 function openRouteForm(mode, vm) {
@@ -4851,6 +5077,10 @@ function openRouteForm(mode, vm) {
   $("rEnabled").checked = vm ? vm.enabled !== false : true;
   $("rAliasErr").classList.add("hidden"); $("rAliasErr").textContent = "";
   a.removeAttribute("aria-invalid"); a.removeAttribute("aria-describedby");
+  var lock = $("rAliasLocked");
+  if (lock) lock.classList.toggle("hidden", mode !== "edit");
+  var rowsErr = $("rtRowsErr");
+  rowsErr.classList.add("hidden"); rowsErr.textContent = "";
   hideRouteAlert();
   rtResetDatalists();
   fetchRouteModels(); // lazy: fills #rtModelList with the host-wide union
@@ -4899,23 +5129,43 @@ function submitRoute() {
     ? routeState.alias : $("rAlias").value.trim();
   var ok = true;
   if (routeState.mode === "create") {
-    ok = !fieldErr($("rAlias"), $("rAliasErr"),
-      !alias ? t("rt.err.aliasRequired")
-        : !/^[a-z0-9][a-z0-9-]*$/.test(alias) ? t("rt.err.alias") : null) && ok;
+    var msg = !alias ? t("rt.err.aliasRequired")
+      : !/^[a-z0-9][a-z0-9-]*$/.test(alias) ? t("rt.err.alias")
+      : routingAliases(hub.routing || {}).some(function(vm) {
+          return String(vm.alias || "") === alias;
+        }) ? t("rt.err.aliasExists")
+      : null;
+    ok = !fieldErr($("rAlias"), $("rAliasErr"), msg) && ok;
+  }
+  // Per-target inline validation: every row must carry a model.
+  var rowEls = $("rtRows").querySelectorAll(".rt-trow");
+  var firstBad = null;
+  for (var i = 0; i < rowEls.length; i++) {
+    var mi = rowEls[i].querySelector(".rt-f-model");
+    var me = rowEls[i].querySelector(".rt-row-err");
+    if (!mi) continue;
+    if (!mi.value.trim()) {
+      if (me) fieldErr(mi, me, t("rt.err.modelField"));
+      else { mi.setAttribute("aria-invalid", "true"); }
+      if (!firstBad) firstBad = mi;
+      ok = false;
+    } else if (me) {
+      fieldErr(mi, me, null);
+    }
   }
   var targets = collectRouteTargets();
   var rowsErr = $("rtRowsErr");
   var rowsMsg = null;
-  if (!targets.length) rowsMsg = t("rt.err.targetRequired");
-  else if (!targets.every(function(x) { return x.model; }))
-    rowsMsg = t("rt.err.modelRequired");
+  // A blank row is already flagged inline ("Pick a model for this target");
+  // only complain about the group when the editor has no row at all.
+  if (!rowEls.length) rowsMsg = t("rt.err.targetRequired");
   if (rowsMsg) {
     rowsErr.textContent = rowsMsg; rowsErr.classList.remove("hidden");
     ok = false;
   } else { rowsErr.classList.add("hidden"); rowsErr.textContent = ""; }
   if (!ok) {
-    var bad = $("routeDrawer").querySelector('[aria-invalid="true"]');
-    if (bad) bad.focus();
+    var bad = firstBad || $("routeDrawer").querySelector('[aria-invalid="true"]');
+    if (bad) { bad.focus(); bad.scrollIntoView({ block: "nearest" }); }
     else if (rowsMsg) $("rtRows").scrollIntoView({ block: "nearest" });
     return;
   }
@@ -5046,9 +5296,16 @@ function initEvents() {
   $("addCancel").addEventListener("click", requestCloseAdd);
   $("addSubmit").addEventListener("click", submitAdd);
   $("addKeyRow").addEventListener("click", function() { addKeyRow(""); addState.dirty = true; });
-  $("fId").addEventListener("input", function() { addState.idEdited = true; addState.dirty = true; });
+  $("fId").addEventListener("input", function() {
+    addState.idEdited = true; addState.dirty = true;
+    fieldErr($("fId"), $("fIdErr"), null);
+  });
   ["fBase", "fRefresh", "fInclude", "fExclude", "fCustomBase"].forEach(function(id) {
-    $(id).addEventListener("input", function() { addState.dirty = true; });
+    $(id).addEventListener("input", function() {
+      addState.dirty = true;
+      var errId = id + "Err";
+      if ($(errId)) fieldErr($(id), $(errId), null);
+    });
   });
   $("fPrivate").addEventListener("change", function() { addState.dirty = true; });
 
@@ -5082,13 +5339,18 @@ function initEvents() {
     var box = $("rtRows");
     box.appendChild(rtRow({}, box.children.length));
     rtRenumber(box);
+    var err = $("rtRowsErr");
+    if (err) { err.classList.add("hidden"); err.textContent = ""; }
     routeState.dirty = true;
     var inputs = box.lastChild.querySelectorAll("input");
     if (inputs[0]) inputs[0].focus();
   });
-  ["rAlias", "rName"].forEach(function(id) {
-    $(id).addEventListener("input", function() { routeState.dirty = true; });
+  $("rAlias").addEventListener("input", function() {
+    routeState.dirty = true;
+    // a stale required/regex/duplicate error clears as soon as it is re-edited
+    fieldErr($("rAlias"), $("rAliasErr"), null);
   });
+  $("rName").addEventListener("input", function() { routeState.dirty = true; });
   $("rEnabled").addEventListener("change", function() { routeState.dirty = true; });
   $("routeDrawer").addEventListener("pointerdown", function(e) {
     if (e.target.classList && e.target.classList.contains("backdrop")) requestCloseRoute();
