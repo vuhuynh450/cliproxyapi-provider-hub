@@ -99,6 +99,7 @@ var I18N = {
     "page.routing.title": "Model routing",
     "page.routing.sub": "Virtual models fan out to preferred targets with automatic fallback.",
     "page.routing.add": "Create virtual model",
+    "page.refreshed": "Data refreshed.",
 
     "view.switch": "Layout",
     "view.grid": "Grid view",
@@ -428,6 +429,7 @@ var I18N = {
     "rt.state.unknown": "Unknown",
     "rt.state.failures": "{n} failed",
     "rt.state.disabled": "Disabled",
+    "rt.state.paused": "Paused",
     "rt.role.primary": "Primary",
     "rt.role.fallback": "Fallback",
     "rt.reason": "Reason",
@@ -445,6 +447,19 @@ var I18N = {
     "rt.evStatus": "Status",
     "rt.evReason": "Reason",
     "rt.evEmpty": "No routing events recorded yet.",
+    "rt.evRecentOnly": "Only the {n} most recent events are shown.",
+    "rt.evOk": "Success",
+    "rt.evWarn": "Warning",
+    "rt.evError": "Error",
+    "rt.evUnknown": "Unknown",
+    "rt.evName.success": "Success",
+    "rt.evName.fallback": "Fallback",
+    "rt.evName.cooldown": "Cooldown",
+    "rt.evName.error": "Error",
+    "rt.evName.probe_start": "Probe started",
+    "rt.evName.probe_fail": "Probe failed",
+    "rt.reasonUnknown": "Upstream error (no details)",
+    "rt.masterOff": "Smart routing is off — virtual models are not served.",
     "rt.alias": "Alias",
     "rt.aliasHint": "Lowercase letters, digits and “-”. Clients call it as <instance>/smart/<alias>.",
     "rt.aliasLocked": "The alias can't change after creation.",
@@ -516,6 +531,7 @@ var I18N = {
     "page.routing.title": "Định tuyến model",
     "page.routing.sub": "Model ảo gọi lần lượt các target ưu tiên và tự chuyển khi lỗi.",
     "page.routing.add": "Tạo model ảo",
+    "page.refreshed": "Đã làm mới dữ liệu.",
 
     "view.switch": "Kiểu hiển thị",
     "view.grid": "Dạng lưới",
@@ -538,7 +554,7 @@ var I18N = {
 
     "auth.title": "Nhập management key",
     "auth.help": "Trang này quản lý các provider instance qua Management API của host. Khóa chỉ được giữ trong phiên của tab này.",
-    "auth.label": "Management key",
+    "auth.label": "Khóa quản trị",
     "auth.connect": "Kết nối",
     "auth.importCpamc": "Nhập từ phiên CPAMC",
     "auth.keyRequired": "Cần nhập management key.",
@@ -558,7 +574,7 @@ var I18N = {
     "rt.stats.vms": "Model ảo",
     "rt.stats.on": "Đang bật",
     "rt.stats.targets": "Tổng target",
-    "rt.stats.cooldown": "Đang cooldown",
+    "rt.stats.cooldown": "Đang tạm nghỉ",
 
     "banner.title": "Cần chú ý",
 
@@ -752,8 +768,8 @@ var I18N = {
     "quota.tokensIn": "Token đầu vào",
     "quota.tokensOut": "Token đầu ra",
     "quota.usageFail": "Không tải được dữ liệu sử dụng",
-    "quota.reqOne": "{n} request",
-    "quota.reqMany": "{n} request",
+    "quota.reqOne": "{n} yêu cầu",
+    "quota.reqMany": "{n} yêu cầu",
 
     "acc.login": "Đăng nhập Command Code",
     "acc.enterKey": "Nhập API key",
@@ -840,11 +856,12 @@ var I18N = {
     "rt.state.healthy": "Sẵn sàng",
     "rt.state.active": "Hoạt động",
     "rt.state.probing": "Đang chờ phục hồi",
-    "rt.state.cooldown": "Cooldown {t}",
+    "rt.state.cooldown": "Tạm nghỉ {t}",
     "rt.state.quota": "Hết quota",
     "rt.state.unknown": "Không rõ",
     "rt.state.failures": "{n} lỗi",
     "rt.state.disabled": "Đã tắt",
+    "rt.state.paused": "Tạm dừng",
     "rt.role.primary": "Model chính",
     "rt.role.fallback": "Dự phòng",
     "rt.reason": "Lý do",
@@ -862,6 +879,19 @@ var I18N = {
     "rt.evStatus": "Trạng thái",
     "rt.evReason": "Lý do",
     "rt.evEmpty": "Chưa ghi nhận sự kiện định tuyến nào.",
+    "rt.evRecentOnly": "Chỉ hiển thị {n} sự kiện gần nhất.",
+    "rt.evOk": "Thành công",
+    "rt.evWarn": "Cảnh báo",
+    "rt.evError": "Lỗi",
+    "rt.evUnknown": "Không rõ",
+    "rt.evName.success": "Thành công",
+    "rt.evName.fallback": "Chuyển dự phòng",
+    "rt.evName.cooldown": "Tạm nghỉ",
+    "rt.evName.error": "Lỗi",
+    "rt.evName.probe_start": "Bắt đầu kiểm tra",
+    "rt.evName.probe_fail": "Kiểm tra thất bại",
+    "rt.reasonUnknown": "Lỗi upstream (không có chi tiết)",
+    "rt.masterOff": "Định tuyến thông minh đang tắt — model ảo không được phục vụ.",
     "rt.alias": "Alias",
     "rt.err.aliasExists": "Đã có model ảo dùng alias này.",
     "rt.err.modelField": "Chọn model cho target này.",
@@ -1116,7 +1146,7 @@ var detail = {
   conn: null             // commandcode connect session — see account section
 };
 var statusPollTimer = null;
-var menuEl = null, menuAnchor = null;
+var menuEl = null, menuAnchor = null, menuSeq = 0;
 var layerStack = [];   // {el, kind}
 var lastFocus = null;
 
@@ -1126,6 +1156,7 @@ function pushLayer(el_, kind) {
   layerStack.push({ el: el_, kind: kind });
   el_.classList.add("open");
   el_.setAttribute("aria-hidden", "false");
+  syncToastTop();
 }
 function removeLayer(el_) {
   for (var i = layerStack.length - 1; i >= 0; i--) {
@@ -1133,6 +1164,7 @@ function removeLayer(el_) {
   }
   el_.classList.remove("open");
   el_.setAttribute("aria-hidden", "true");
+  syncToastTop();
 }
 function topLayer() { return layerStack.length ? layerStack[layerStack.length - 1] : null; }
 
@@ -1180,10 +1212,28 @@ document.addEventListener("focusin", function(e) {
 
 /* ---------- toasts ---------- */
 
+// Keep the top-center stack under whatever chrome is visible: the app
+// topbar normally, or the open sheet's head (so a toast never covers the
+// drawer title). Uses viewport coordinates — no extra chrome offset.
+function syncToastTop() {
+  var head = document.querySelector(".drawer.open .drawer-head");
+  var base = null;
+  if (head) base = head.getBoundingClientRect().bottom;
+  else {
+    var bar = $("topbar");
+    if (bar && bar.getClientRects().length) base = bar.getBoundingClientRect().bottom;
+  }
+  if (base == null) base = chromeTop;
+  document.documentElement.style.setProperty(
+    "--toast-top", Math.round(base + 12) + "px");
+}
+
 function toast(msg, kind) {
   kind = kind || "info";
+  syncToastTop();
   var box = $("toasts");
   var t_ = el("div", "toast " + kind);
+  t_.setAttribute("role", kind === "err" ? "alert" : "status");
   var ic = el("span", "toast-ic");
   ic.innerHTML = kind === "ok" ? ICONS.check : (kind === "err" ? ICONS.warn : ICONS.info);
   var body = el("div", "toast-msg", msg);
@@ -1194,6 +1244,7 @@ function toast(msg, kind) {
   x.addEventListener("click", function() { dismiss(); });
   t_.appendChild(ic); t_.appendChild(body); t_.appendChild(x);
   box.appendChild(t_);
+  announce(msg);
   var timer = setTimeout(dismiss, 4200);
   function dismiss() {
     clearTimeout(timer);
@@ -1376,7 +1427,7 @@ function relTime(iso) {
   var diff = Date.now() - ts;
   if (diff < 0) diff = 0;
   var s = Math.floor(diff / 1000);
-  if (s < 45) return t("time.justNow");
+  if (s < 60) return t("time.justNow");
   var m = Math.floor(s / 60);
   if (m < 60) return t("time.minAgo", { n: m });
   var h = Math.floor(m / 60);
@@ -1436,11 +1487,13 @@ function initHeader() {
 }
 function setConn(state) {
   if (state !== "connected" && state !== "connecting") state = "offline";
+  var changed = app.conn !== state;
   app.conn = state;
   var pill = $("connPill"), txt = $("connTxt");
   if (!pill || !txt) return;
   pill.className = "conn-pill " + state;
   txt.textContent = t("conn." + state);
+  if (changed) announce(t("conn." + state));
 }
 function themeIsDark() {
   return document.documentElement.getAttribute("data-theme") === "dark";
@@ -1531,7 +1584,9 @@ function syncDetailAfterLoad() {
 
 // Shared stat-strip renderer — providers and routing both render 4 tiles.
 function renderStatCards(boxId, defs, loading) {
-  var box = $(boxId); if (!box) return; clear(box);
+  var box = $(boxId); if (!box) return;
+  box.setAttribute("aria-busy", loading ? "true" : "false");
+  clear(box);
   defs.forEach(function(d) {
     var card = el("div", "stat" + (loading ? " loading" : ""));
     var ic = el("span", "stat-ic"); ic.innerHTML = ICONS[d.ic];
@@ -1539,7 +1594,7 @@ function renderStatCards(boxId, defs, loading) {
     mid.appendChild(el("div", "stat-label", d.label));
     var v = el("div", "stat-value");
     if (loading) v.innerHTML = '<span class="skel s-val">&nbsp;</span>';
-    else v.textContent = d.val;
+    else v.textContent = typeof d.val === "number" ? fmtNum(d.val) : d.val;
     mid.appendChild(v);
     card.appendChild(ic); card.appendChild(mid);
     box.appendChild(card);
@@ -1673,7 +1728,9 @@ function hasInstanceError(inst) {
 }
 
 function renderChips() {
-  var box = $("statusChips"); if (!box) return; clear(box);
+  var box = $("statusChips"); if (!box) return;
+  var tk = captureFocusToken(box);
+  clear(box);
   var pairs = [["all", "filter.all"], ["active", "filter.active"],
     ["disabled", "filter.disabled"]];
   var anyErr = ((app.status && app.status.instances) || []).some(hasInstanceError);
@@ -1684,12 +1741,14 @@ function renderChips() {
     b.className = "chip" + (pair[0] === "error" ? " is-error" : "");
     b.type = "button";
     b.textContent = t(pair[1]);
+    b.setAttribute("data-fid", "chip-" + pair[0]);
     b.setAttribute("aria-pressed", app.filter === pair[0] ? "true" : "false");
     b.addEventListener("click", function() {
       app.filter = pair[0]; renderChips(); renderGrid();
     });
     box.appendChild(b);
   });
+  restoreFocusToken(box, tk);
 }
 
 var searchDebounce = null;
@@ -1814,14 +1873,36 @@ function renderGrid() {
   if (tools) tools.classList.toggle("hidden", !listMode);
   var x = $("searchClear");
   if (x) x.classList.toggle("hidden", !app.search.trim());
-  clear(grid); clear(list);
   var host = listMode ? list : grid;
+  host.setAttribute("aria-busy",
+    app.loading && !app.status ? "true" : "false");
+
+  // Rebuilding the whole grid every status poll would drop focus/hover —
+  // skip when the rendered state is unchanged (fields the cards read).
+  var insts = ((app.status && app.status.instances) || []).map(function(i) {
+    var cat = i.catalog || {};
+    return [i.id, i.disabled, i.managed, i.adapter, i.base_url,
+      (i.models || []).length, (i.keys || []).length, acctCount(i),
+      cat.error, cat.stale, cat.fetched_at,
+      i.account && i.account.connected];
+  });
+  var sig = viewSig({ lang: LANG, filter: app.filter, q: app.search,
+    view: app.view, sort: app.sort, skel: app.loading && !app.status,
+    // relative "last sync" labels advance by the minute, not by the poll
+    min: Math.floor(Date.now() / 60000), insts: insts });
+  if (sig === app.gridSig && host.childNodes.length) return;
+  app.gridSig = sig;
+  var tk = captureFocusToken(host);
+  if (menuEl && host.contains(menuAnchor)) {
+    closeMenu(); tk = captureFocusToken(host);
+  }
+  clear(grid); clear(list);
 
   if (app.loading && !app.status) {
     host.appendChild(listMode ? skeletonRows(6) : skeletonCards(6));
     return;
   }
-  var total = ((app.status && app.status.instances) || []).length;
+  var total = insts.length;
   var items = filteredInstances();
   if (!total) {
     host.appendChild(emptyState("layers", t("empty.none.title"), t("empty.none.sub"),
@@ -1842,6 +1923,7 @@ function renderGrid() {
   items.forEach(function(inst) {
     host.appendChild(listMode ? listRow(inst) : providerCard(inst));
   });
+  restoreFocusToken(host, tk);
 }
 
 function emptyState(icn, title, sub, ctaLabel, onCta) {
@@ -2033,9 +2115,11 @@ function positionMenu(m, anchor) {
 }
 function showMenu(m, anchor) {
   positionMenu(m, anchor);
+  m.id = "hub-menu-" + (++menuSeq);
   pushLayer(m, "menu");
   menuEl = m; menuAnchor = anchor;
   anchor.setAttribute("aria-expanded", "true");
+  anchor.setAttribute("aria-controls", m.id);
   var first = m.querySelector(".menu-item"); if (first) first.focus();
 }
 function menuItem(icon, label, danger, cb) {
@@ -2083,6 +2167,7 @@ function closeMenu() {
   }
   if (menuAnchor) {
     menuAnchor.setAttribute("aria-expanded", "false");
+    menuAnchor.removeAttribute("aria-controls");
     try { menuAnchor.focus(); } catch (e) {}
   }
   menuEl = null; menuAnchor = null;
@@ -3567,6 +3652,7 @@ function renderQuotaPanel() {
 }
 
 function renderQuota(inst, p) {
+  p.setAttribute("aria-busy", detail.quotaBusy ? "true" : "false");
   clear(p);
   var q = inst.quota;
   var has = q && typeof q === "object" && Object.keys(q).length;
@@ -3663,8 +3749,14 @@ function renderQuota(inst, p) {
 /* ---- normalized quota (frozen contract: every field optional) ---- */
 
 function numOrNull(v) { return (typeof v === "number" && isFinite(v)) ? v : null; }
+// Locale-aware display number (stat tiles, percentages). Falls back to a
+// plain string when Intl is unavailable.
+function fmtNum(v) {
+  try { return Number(v).toLocaleString(LANG === "vi" ? "vi-VN" : "en-US"); }
+  catch (e) { return String(v); }
+}
 function fmtUsd(v) { return "$" + v.toFixed(2); }
-function fmtPct(v) { return (Math.round(v * 10) / 10).toString(); }
+function fmtPct(v) { return fmtNum(Math.round(v * 10) / 10); }
 // toLocaleDateString failure is near-impossible; the raw server string is
 // still truncated so it can't blow out unconstrained layouts.
 function isoFallback(iso) { return String(iso).slice(0, 40); }
@@ -4133,7 +4225,9 @@ var hub = {
   modelDefs: null,        // {modelId: {levels[], zeroAllowed}} from model-definitions
   modelDefsAt: 0,         // Date.now() of last defs sweep (TTL'd)
   modelDefsBusy: false,
-  eventsOpen: false
+  eventsOpen: false,
+  routingSig: null,        // skip list rebuilds when poll data is unchanged
+  pubIds: {}               // last known public IDs per alias
 };
 var routePollTimer = null;
 var RT_POLL_MS = 5000;
@@ -4187,6 +4281,7 @@ function stopRoutePoll() {
 }
 function rtTick() {
   if (hub.view !== "routing" || !app.authed) { stopRoutePoll(); return; }
+  if (menuEl) return; // keep an open overflow menu anchored — poll next tick
   fetchRouting(true);
 }
 
@@ -4201,6 +4296,17 @@ function fetchRouting(silent) {
   api("/routing").then(function(r) {
     hub.routingBusy = false;
     hub.routing = r || {};
+    // Server clears public_ids while routing is paused; keep the last known
+    // real IDs so cards still show/copy "<instance>/smart/<alias>" (the IDs
+    // themselves don't change when routing is paused — only serving stops).
+    var vms = routingAliases(hub.routing);
+    for (var i = 0; i < vms.length; i++) {
+      var vm = vms[i], alias = vm && String(vm.alias || "");
+      var ids = vm && Array.isArray(vm.public_ids) ? vm.public_ids.filter(Boolean) : [];
+      if (ids.length) hub.pubIds[alias] = ids;
+      else if (alias && hub.pubIds[alias] && hub.pubIds[alias].length)
+        vm.public_ids = hub.pubIds[alias];
+    }
     hub.routingLoaded = true;
     hub.routingError = null;
     fetchRouteModels();
@@ -4346,6 +4452,45 @@ function routingEvents(rt) {
   var ev = rt && (rt.recent_events || rt.recent);
   return Array.isArray(ev) ? ev.slice(0, 50) : [];
 }
+// Upstream errors arrive as prose with an embedded JSON blob:
+//   '... stream error: {"message":"insufficient_quota: ...","type":"..."}'
+// Never show the raw object. Pull `.message` (also nested error.message /
+// detail), squeeze whitespace, and keep the raw string for title/tooltip.
+// Unparseable JSON -> a short generic summary; plain prose -> one line,
+// truncated for the row with the full text still in title.
+function jsonErrMessage(raw) {
+  var start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      var o = JSON.parse(raw.slice(start, end + 1));
+      var m = "";
+      if (o && typeof o === "object") {
+        if (typeof o.message === "string") m = o.message;
+        else if (typeof o.detail === "string") m = o.detail;
+        else if (typeof o.error === "string") m = o.error;
+        else if (o.error && typeof o.error === "object" &&
+                 typeof o.error.message === "string") m = o.error.message;
+      }
+      if (m) return m;
+    } catch (e) { /* fall through to the quoted-message regex */ }
+  }
+  var q = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(raw);
+  if (q) {
+    try { return JSON.parse('"' + q[1] + '"'); } catch (e2) { return q[1]; }
+  }
+  return "";
+}
+function humanizeReason(raw) {
+  var s = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim();
+  if (!s) return { text: "", raw: "" };
+  var msg = jsonErrMessage(s);
+  if (msg) return { text: msg.trim(), raw: s };
+  // JSON without a message (or an empty object) must not leak braces.
+  if (s.indexOf("{") >= 0) return { text: t("rt.reasonUnknown"), raw: s };
+  var short = s.length > 180 ? s.slice(0, 177).replace(/[ ,;:]+$/, "") + "…" : s;
+  return { text: short, raw: s };
+}
+
 function targetStateOf(tgt, vmState) {
   var st = tgt && tgt.state;
   if (st && typeof st === "object") return st;
@@ -4392,11 +4537,49 @@ function stateNum(v) {
   var n = Number(v);
   return (isFinite(n) && n > 0) ? Math.floor(n) : 0;
 }
+// JSON.stringify is a stable signature here (plain API payloads); if it ever
+// throws, a time-based fallback still lets the view rebuild rather than
+// silently freezing on a stale signature.
+function viewSig(obj) {
+  try { return JSON.stringify(obj); } catch (e) { return "sig" + Date.now(); }
+}
+// Focus preservation across poll-driven rebuilds: remember the focused
+// element by data-fid (routing controls) or by card id + class (provider
+// cards/list rows) and restore to the rebuilt counterpart.
+function captureFocusToken(root) {
+  var a = document.activeElement;
+  if (!a || a === document.body || !root.contains(a)) return null;
+  var fid = a.getAttribute ? a.getAttribute("data-fid") : null;
+  var inst = a.closest ? a.closest("[data-inst]") : null;
+  var cls = a.className && typeof a.className === "string" ? a.className : "";
+  return { fid: fid || null,
+    inst: inst ? inst.getAttribute("data-inst") : null, cls: cls };
+}
+function restoreFocusToken(root, tk) {
+  if (!tk) return;
+  var n = null;
+  if (tk.fid) {
+    n = root.querySelector('[data-fid="' + tk.fid.replace(/"/g, "") + '"]');
+  }
+  if (!n && tk.inst) {
+    var scope = root.querySelector(
+      '[data-inst="' + tk.inst.replace(/"/g, "") + '"]');
+    if (scope) {
+      var cls = (tk.cls || "").split(/\s+/).filter(Boolean);
+      n = cls.length ? scope.querySelector("." + cls[0]) : scope;
+    }
+  }
+  if (n && n.focus) {
+    try { n.focus({ preventScroll: true }); }
+    catch (e) { try { n.focus(); } catch (e2) {} }
+  }
+}
 
 function renderRouting() {
   if (hub.view !== "routing") return;
   var p = $("rtBody");
   if (!p) return;
+  p.setAttribute("aria-busy", !hub.routingLoaded ? "true" : "false");
   renderRouteSummary();
   // After a re-auth the poll is dead and routingLoaded was reset — the
   // first paint after load() must re-arm the fetch itself.
@@ -4404,9 +4587,21 @@ function renderRouting() {
     fetchRouting(true);
     startRoutePoll();
   }
-  clear(p);
   var rt = hub.routing || {};
   var aliases = routingAliases(rt);
+  // Poll data is often identical between ticks (5s cadence): rebuilding the
+  // DOM would drop focus/hover and re-announce. Skip when the rendered state
+  // did not change; the minute bucket lets a cooldown countdown refresh
+  // without a new event. Language/view are part of the signature.
+  var sig = viewSig({
+    lang: LANG, loaded: hub.routingLoaded, busy: hub.routingBusy,
+    err: hub.routingError, rt: rt, min: Math.floor(Date.now() / 60000)
+  });
+  if (sig === hub.routingSig && p.childNodes.length) return;
+  hub.routingSig = sig;
+  var tk = captureFocusToken(p);
+  if (menuEl && p.contains(menuAnchor)) { closeMenu(); tk = captureFocusToken(p); }
+  clear(p);
 
   // --- Header: master switch + count + refresh ---
   var top = el("div", "rt-top");
@@ -4417,6 +4612,7 @@ function renderRouting() {
   tcb.checked = !!rt.enabled;
   tcb.disabled = hub.routingBusy && !hub.routingLoaded;
   tcb.setAttribute("aria-label", t("rt.enabled"));
+  tcb.setAttribute("data-fid", "rt-master");
   tcb.addEventListener("change", function() {
     var want = tcb.checked;
     tcb.disabled = true;
@@ -4440,6 +4636,7 @@ function renderRouting() {
   ref.innerHTML = ICONS.refresh;
   ref.setAttribute("aria-label", t("rt.refresh"));
   ref.setAttribute("title", t("rt.refresh"));
+  ref.setAttribute("data-fid", "rt-refresh");
   ref.addEventListener("click", function() {
     ref.classList.add("spin-ic");
     var done = function() { ref.classList.remove("spin-ic"); };
@@ -4459,6 +4656,17 @@ function renderRouting() {
   });
   top.appendChild(ref);
   p.appendChild(top);
+
+  // Master switch off is a page-level state: alias config is untouched but
+  // nothing is served. Say so, and let aliasCard render Paused (not Active).
+  if (rt.enabled === false) {
+    var offNote = el("div", "rt-master-off");
+    offNote.setAttribute("role", "status");
+    var offIc = el("span"); offIc.innerHTML = ICONS.warn;
+    offNote.appendChild(offIc);
+    offNote.appendChild(el("span", null, t("rt.masterOff")));
+    p.appendChild(offNote);
+  }
 
   // --- Body states ---
   if (!hub.routingLoaded) {
@@ -4489,6 +4697,7 @@ function renderRouting() {
   }
   aliases.forEach(function(vm) { p.appendChild(aliasCard(vm, rt)); });
   p.appendChild(eventsSection(rt));
+  restoreFocusToken(p, tk);
 }
 
 // Last recorded event for one alias+target — the cooldown "reason" the
@@ -4513,6 +4722,9 @@ function rtLastEventFor(rt, alias, target) {
 function rtTargetPill(st, now) {
   if (!st || typeof st !== "object") {
     return statusPill({ cls: "ok", label: t("rt.state.healthy") });
+  }
+  if (!Object.keys(st).length) {
+    return statusPill({ cls: "stale", label: t("rt.state.unknown") });
   }
   var fails = stateNum(st.failures);
   var until = st.cooldown_until ? Date.parse(st.cooldown_until) : NaN;
@@ -4562,7 +4774,17 @@ function deleteAlias(vm) {
 function aliasCard(vm, rt) {
   var alias = String(vm.alias || "");
   var vmOff = vm.enabled === false;
-  var card = el("div", "rt-card" + (vmOff ? " rt-off" : ""));
+  var routingOff = !!(rt && rt.enabled === false);
+  // Master switch off: an enabled alias is paused by the page switch —
+  // the card dims and its pill says Paused instead of claiming Active.
+  var paused = !vmOff && routingOff;
+  var card = el("div",
+    "rt-card" + (vmOff ? " rt-off" : paused ? " rt-paused" : ""));
+  card.setAttribute("data-alias", alias);
+
+  var pubIds = Array.isArray(vm.public_ids) ? vm.public_ids : [];
+  var pub = (typeof vm.public_id === "string" && vm.public_id)
+    ? vm.public_id : (pubIds[0] || "smart/" + alias);
 
   var head = el("div", "rt-card-head");
   var ic = el("span", "rt-card-ic"); ic.innerHTML = ICONS.route;
@@ -4573,20 +4795,24 @@ function aliasCard(vm, rt) {
   if (vm.display_name) nameRow.appendChild(el("span", "rt-dname", String(vm.display_name)));
   nameRow.appendChild(statusPill(vmOff
     ? { cls: "bad", label: t("rt.state.disabled") }
+    : paused
+    ? { cls: "paused", label: t("rt.state.paused") }
     : { cls: "ok", label: t("rt.state.active") }));
   main.appendChild(nameRow);
   var targets = Array.isArray(vm.targets) ? vm.targets : [];
   var nEnabled = targets.filter(function(tg) { return !tg || tg.enabled !== false; }).length;
   main.appendChild(el("div", "rt-card-sub",
-    t("rt.usage", { id: "<instance>/smart/" + alias, e: nEnabled, n: targets.length })));
+    t("rt.usage", { id: pub, e: nEnabled, n: targets.length })));
   head.appendChild(main);
 
   var acts = el("div", "rt-card-actions");
-  // Enable switch — optimistic with rollback on error.
+  // Enable switch — optimistic with rollback on error. When the master
+  // switch is off this stays editable config (not a served-state claim).
   var tog = el("label", "tswitch");
   var tin = document.createElement("input");
   tin.type = "checkbox"; tin.checked = !vmOff;
   tin.setAttribute("aria-label", t("rt.aliasToggle"));
+  tin.setAttribute("data-fid", "rt-tog-" + alias);
   tog.appendChild(tin); tog.appendChild(el("span", "tsw"));
   tin.addEventListener("change", function() {
     var want = tin.checked;
@@ -4605,14 +4831,12 @@ function aliasCard(vm, rt) {
   });
   acts.appendChild(tog);
 
-  var pubIds = Array.isArray(vm.public_ids) ? vm.public_ids : [];
-  var pub = (typeof vm.public_id === "string" && vm.public_id)
-    ? vm.public_id : (pubIds[0] || "smart/" + alias);
   var cp = document.createElement("button");
   cp.className = "btn icon copy-btn"; cp.type = "button";
   cp.innerHTML = ICONS.copy;
   cp.setAttribute("aria-label", t("rt.copyId"));
   cp.setAttribute("title", t("rt.copyId"));
+  cp.setAttribute("data-fid", "rt-copy-" + alias);
   cp.addEventListener("click", function() {
     copyText(pub, function() {
       cp.innerHTML = ICONS.check; cp.classList.add("copied");
@@ -4628,6 +4852,7 @@ function aliasCard(vm, rt) {
   ov.setAttribute("aria-label", t("card.menu"));
   ov.setAttribute("aria-haspopup", "menu");
   ov.setAttribute("aria-expanded", "false");
+  ov.setAttribute("data-fid", "rt-menu-" + alias);
   ov.addEventListener("click", function(e) {
     e.stopPropagation();
     rtAliasMenu(ov, vm);
@@ -4668,9 +4893,11 @@ function aliasCard(vm, rt) {
       } else {
         stBox.appendChild(rtTargetPill(st, now));
       }
-      if (inCool && reason) {
-        var rl = el("span", "rt-creason", t("rt.reason") + ": " + reason);
-        rl.title = reason;
+      var hrc = humanizeReason(reason);
+      var showReason = inCool || stateNum(st && st.failures) > 0;
+      if (showReason && hrc.text) {
+        var rl = el("span", "rt-creason", t("rt.reason") + ": " + hrc.text);
+        rl.title = hrc.raw || hrc.text;
         stBox.appendChild(rl);
       }
     }
@@ -4682,6 +4909,7 @@ function aliasCard(vm, rt) {
   // --- public ids: collapsed <details>, copy per id ---
   var pubDet = el("details", "adv rt-pub");
   var pubSum = el("summary", "adv-sum");
+  pubSum.setAttribute("data-fid", "rt-pub-" + alias);
   var pubChev = el("span", "adv-chev"); pubChev.innerHTML = ICONS.chevRight;
   pubSum.appendChild(pubChev);
   pubSum.appendChild(el("span", null, t("rt.publicIds") + " (" + pubIds.length + ")"));
@@ -4725,12 +4953,32 @@ function rtProvName(id) {
 /* Recent routing events — grid rows (TIME / ALIAS / TARGET / EVENT /
    STATUS / REASON) collapsing to compact 3-line rows on phones; reason
    clamps with the full text on title. Lives in a disclosure. */
+// Known event names get a localized label; unknown values stay raw (tech
+// detail, never invented). The raw status code stays in the row title.
+function evEventLabel(v) {
+  var s = String(v || "").trim();
+  if (!s) return "—";
+  var k = "rt.evName." + s.toLowerCase();
+  return (I18N[LANG][k] || I18N.en[k]) ? t(k) : s;
+}
+function evStatusInfo(ev) {
+  var raw = String((ev && ev.status) || "").trim();
+  var s = raw.toLowerCase();
+  if (!s) return { cls: "stale", label: t("rt.evUnknown"), raw: "" };
+  if (s === "ok" || s === "success" || s === "stream" || /^2\d\d$/.test(s))
+    return { cls: "ok", label: t("rt.evOk"), raw: raw };
+  if (s === "fallback" || s === "warn" || s === "warning" || s === "429")
+    return { cls: "stale", label: t("rt.evWarn"), raw: raw };
+  return { cls: "bad", label: t("rt.evError"), raw: raw };
+}
+
 function eventsSection(rt) {
   var evs = routingEvents(rt);
   var det = el("details", "adv rt-events");
   if (hub.eventsOpen) det.setAttribute("open", "");
   det.addEventListener("toggle", function() { hub.eventsOpen = det.open; });
   var sum = el("summary", "adv-sum");
+  sum.setAttribute("data-fid", "rt-events");
   var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
   sum.appendChild(chev);
   sum.appendChild(el("span", null, t("rt.events") + " (" + evs.length + ")"));
@@ -4739,6 +4987,9 @@ function eventsSection(rt) {
   if (!evs.length) {
     body.appendChild(el("p", "muted", t("rt.evEmpty")));
   } else {
+    // The payload is a bounded recent-events list, not paginated history —
+    // say so instead of faking a history screen.
+    body.appendChild(el("p", "rt-events-note", t("rt.evRecentOnly", { n: evs.length })));
     var wrap = el("div", "rt-scroll");
     var grid = el("div", "rt-evgrid");
     var headRow = el("div", "evhead");
@@ -4748,20 +4999,31 @@ function eventsSection(rt) {
     evs.forEach(function(ev) {
       ev = ev || {};
       var row = el("div", "evrow");
-      var stTxt = String(ev.status || "");
-      var stCls = stTxt === "ok" ? "ok" : (stTxt === "down" || stTxt === "error" ? "bad" : "stale");
-      var st = el("span", "ev-status " + stCls);
-      st.appendChild(el("span", "dot " + (stCls === "ok" ? "ok" : stCls)));
-      st.appendChild(document.createTextNode(stTxt || "—"));
-      if (stTxt) st.title = stTxt;
-      var reason = el("span", "ev-r", ev.reason || "—");
-      if (ev.reason) reason.title = String(ev.reason);
+      var stInfo = evStatusInfo(ev);
+      var st = el("span", "ev-status " + stInfo.cls);
+      st.appendChild(el("span", "dot " + stInfo.cls));
+      st.appendChild(document.createTextNode(stInfo.label));
+      if (stInfo.raw) st.title = stInfo.raw;
+      var h = humanizeReason(ev.reason);
+      var reason = el("span", "ev-r", h.text || "—");
+      if (h.raw) reason.title = h.raw;
+      var flow = el("span", "ev-flow");
+      flow.appendChild(el("span", "mono", ev.alias || "—"));
+      flow.appendChild(el("span", "ev-flow-arrow", " → "));
+      flow.appendChild(el("span", "mono", ev.target || "—"));
+      // The event column is redundant when its label already equals the
+      // status ("… · Success" next to a Success dot) — keep it only for
+      // meaningful transitions like fallback/cooldown/probe.
+      var evLabel = evEventLabel(ev.event);
+      if (evLabel !== "—" && evLabel !== stInfo.label)
+        flow.appendChild(el("span", "ev-flow-ev", " · " + evLabel));
       row.appendChild(el("span", "ev-time", relTime(ev.ts)));
       row.appendChild(el("span", "mono ev-alias", ev.alias || "—"));
       row.appendChild(el("span", "mono ev-target", ev.target || "—"));
-      row.appendChild(el("span", "ev-event", ev.event || "—"));
+      row.appendChild(el("span", "ev-event", evEventLabel(ev.event)));
       row.appendChild(st);
       row.appendChild(reason);
+      row.appendChild(flow);
       grid.appendChild(row);
     });
     wrap.appendChild(grid);
@@ -5222,6 +5484,9 @@ function startStatusPoll() {
   stopStatusPoll();
   statusPollTimer = setInterval(function() {
     if (!detail.open) { stopStatusPoll(); return; }
+    // An open dropdown lives outside the layer re-render; rebuilding now
+    // would detach its anchor. Let the user finish, poll next tick.
+    if (menuEl) return;
     api("/status").then(function(st) {
       app.status = st;
       app.adapters = st.adapters || [];
@@ -5245,7 +5510,11 @@ function initEvents() {
   $("btnRefresh").addEventListener("click", function() {
     var b = $("btnRefresh");
     b.classList.add("spin-ic");
-    load().catch(function(){}).then(function() { b.classList.remove("spin-ic"); });
+    var ok = false;
+    load().then(function() { ok = true; }).catch(function(){}).then(function() {
+      b.classList.remove("spin-ic");
+      if (ok) announce(t("page.refreshed"));
+    });
   });
   $("btnMore").addEventListener("click", function(e) {
     e.stopPropagation();
@@ -5403,6 +5672,8 @@ function doConnect() {
   initEvents();
   initChromeOffset();
   window.addEventListener("resize", initChromeOffset);
+  window.addEventListener("resize", syncToastTop);
+  syncToastTop();
 
   if (mgmtKey()) {
     if (keySrc() === "cpamc") {

@@ -391,7 +391,7 @@ body:not(.authed) #connPill { display: none; }
 }
 .btn.primary-danger:not(:disabled):hover { filter: brightness(.93); }
 .btn.icon {
-  width: 38px; min-height: 38px; padding: 0;
+  width: 40px; min-height: 40px; padding: 0;
   border: 1px solid transparent; color: var(--text-secondary);
 }
 .btn.icon:not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
@@ -452,6 +452,12 @@ body:not(.authed) #connPill { display: none; }
 .status-pill.stale {
   background: var(--amber-10); color: var(--amber-text);
   border-color: var(--amber-30);
+}
+/* Master routing switch off: aliases keep their own config
+   (enabled/disabled) but are paused by the page-level switch. */
+.status-pill.paused {
+  background: var(--bg-tertiary); color: var(--text-secondary);
+  border-color: var(--border-primary);
 }
 .status-pill .dot { background: currentColor; }
 
@@ -648,7 +654,7 @@ body:not(.authed) #connPill { display: none; }
 .search-x svg { width: 13px; height: 13px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
-  min-height: 36px; padding: 6px 14px; border-radius: var(--radius-full);
+  min-height: 40px; padding: 7px 14px; border-radius: var(--radius-full);
   border: 1px solid var(--border-color); background: var(--bg-card);
   color: var(--text-secondary); font-size: var(--fs-body); font-weight: 600;
   cursor: pointer; transition: all var(--dur-press) ease;
@@ -667,7 +673,7 @@ body:not(.authed) #connPill { display: none; }
   background: var(--bg-tertiary); border-radius: var(--radius-md);
 }
 .vs-btn {
-  width: 32px; height: 30px; border: 0; border-radius: 6px;
+  width: 40px; height: 40px; border: 0; border-radius: 7px;
   background: none; color: var(--text-tertiary); cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: background-color var(--dur-press) ease, color var(--dur-press) ease;
@@ -757,7 +763,10 @@ body:not(.authed) #connPill { display: none; }
   border-color: var(--border-color);
 }
 .card-btn.primary-act:hover { background: var(--bg-hover); border-color: var(--border-hover); }
-.card-btn.menu-btn { margin-left: auto; padding: 6px 9px; color: var(--text-secondary); }
+.card-btn.menu-btn {
+  margin-left: auto; padding: 6px 10px; min-width: 40px; min-height: 40px;
+  justify-content: center; color: var(--text-secondary);
+}
 .card-btn.menu-btn svg { width: 16px; height: 16px; }
 .lrow .status-pill { flex: none; }
 .lrow .badge.bad {
@@ -956,7 +965,7 @@ body:not(.authed) #connPill { display: none; }
 .tablist::-webkit-scrollbar { display: none; }
 .tablist .tab {
   flex: 0 0 auto;
-  min-height: 36px; padding: 7px 14px; border: 0; border-radius: 7px;
+  min-height: 40px; padding: 8px 14px; border: 0; border-radius: 7px;
   background: transparent;
   font-size: var(--fs-body); font-weight: 500; color: var(--text-secondary);
   cursor: pointer; position: relative; white-space: nowrap;
@@ -966,6 +975,19 @@ body:not(.authed) #connPill { display: none; }
 .tablist .tab[aria-selected="true"] {
   color: var(--text-primary); background: var(--bg-tertiary);
   font-weight: 600; box-shadow: var(--shadow);
+}
+/* Phones: 6 tabs wrap into a 3×2 grid instead of scrolling. Every label
+   stays visible (no "Quo…"), the strip remains sticky, and 40px targets
+   leave room for "Settings" at 360px. */
+@media (max-width: 639px) {
+  .tablist {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px; padding: 6px 10px; overflow: visible;
+  }
+  .tablist .tab {
+    min-height: 40px; padding: 7px 4px; text-align: center;
+    white-space: nowrap; font-size: var(--fs-meta);
+  }
 }
 .panel { outline: none; padding: var(--sp-5); }
 
@@ -981,7 +1003,7 @@ body:not(.authed) #connPill { display: none; }
 .seg .tab {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; gap: 7px;
-  min-height: 34px; padding: 6px 14px;
+  min-height: 40px; padding: 7px 14px;
   border: 0; border-radius: 7px; background: transparent;
   color: var(--text-secondary); font-size: var(--fs-body); font-weight: 500;
   cursor: pointer; white-space: nowrap;
@@ -1297,15 +1319,20 @@ body:not(.authed) #connPill { display: none; }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: 18px; }
 
 /* ============================ toasts ============================ */
+/* CPAMC §5.10 — top-center floating stack. --toast-top is set in JS to the
+   visible header's bottom edge + 12 (app topbar, or the open sheet's head)
+   so a toast never covers the header or a drawer title. */
 #toasts {
-  position: fixed; top: calc(var(--chrome-top, 0px) + 14px); right: 14px;
+  position: fixed; inset-inline: 0; margin-inline: auto;
+  top: var(--toast-top, calc(var(--chrome-top, 0px) + 67px));
   z-index: var(--z-toast);
   display: flex; flex-direction: column; gap: var(--sp-2);
-  width: min(360px, calc(100vw - 28px)); pointer-events: none;
+  width: min(26rem, calc(100vw - 24px)); pointer-events: none;
 }
 .toast {
   pointer-events: auto;
   display: flex; align-items: flex-start; gap: 10px;
+  width: 100%;
   background: var(--bg-raised); border: 1px solid var(--border-color);
   border-radius: var(--radius-lg); box-shadow: var(--floating-shadow);
   padding: 11px 12px; font-size: var(--fs-body); color: var(--text-primary);
@@ -1313,11 +1340,22 @@ body:not(.authed) #connPill { display: none; }
 }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } }
 .toast.out { opacity: 0; transform: translateY(-4px); transition: all var(--dur-press) ease; }
-.toast-ic { flex: none; margin-top: 1px; display: inline-flex; }
-.toast.ok .toast-ic { color: var(--success-strong); }
-.toast.err .toast-ic { color: var(--error-color); }
-.toast.info .toast-ic { color: var(--info-color); }
-.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast-ic {
+  flex: none; margin-top: 0; display: inline-flex;
+  width: 24px; height: 24px; border-radius: 50%;
+  align-items: center; justify-content: center;
+}
+.toast-ic svg { width: 13px; height: 13px; }
+.toast.ok .toast-ic {
+  background: var(--success-badge-bg); color: var(--success-badge-text);
+}
+.toast.err .toast-ic {
+  background: var(--failure-badge-bg); color: var(--failure-badge-text);
+}
+.toast.info .toast-ic {
+  background: var(--count-badge-bg); color: var(--count-badge-text);
+}
+.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; align-self: center; }
 .toast-x {
   flex: none; border: 0; background: none; cursor: pointer;
   color: var(--text-tertiary); padding: 7px; border-radius: 5px;
@@ -1392,6 +1430,16 @@ body:not(.authed) #connPill { display: none; }
   margin: 2px 0 0 54px;
 }
 .rt-top .rt-count { flex: 1; min-width: 0; }
+/* Page-level switch off: aliases remain configured but are not served. */
+.rt-master-off {
+  display: flex; align-items: flex-start; gap: 10px;
+  margin: 0 0 var(--sp-3); padding: 10px 12px;
+  border: 1px solid var(--warning-border); border-radius: var(--radius-md);
+  background: var(--warning-bg); color: var(--warning-text);
+  font-size: var(--fs-body);
+}
+.rt-master-off svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+.rt-master-off b { font-weight: 650; }
 /* Route drawer sections: General / Chain / Advanced. */
 .rt-sec { margin-bottom: var(--sp-4); }
 .rt-sec > .sec-label { margin: 0 0 2px; }
@@ -1406,6 +1454,7 @@ body:not(.authed) #connPill { display: none; }
   box-shadow: var(--shadow); margin-bottom: var(--sp-3);
 }
 .rt-card.rt-off { opacity: .62; }
+.rt-card.rt-paused { opacity: .72; }
 .rt-card-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
 .rt-card-ic {
   width: 34px; height: 34px; flex: none; border-radius: var(--radius-md);
@@ -1469,7 +1518,7 @@ body:not(.authed) #connPill { display: none; }
 .rt-creason {
   font-size: var(--fs-meta); color: var(--warning-text); max-width: 300px;
   /* clamp long upstream errors — the full text stays in the element title */
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
 }
 /* Phone overrides live after the base rules (equal specificity → source
@@ -1525,7 +1574,24 @@ body:not(.authed) #connPill { display: none; }
 .ev-status.ok { color: var(--success-strong); }
 .ev-status.bad { color: var(--danger-text); }
 .ev-status.stale { color: var(--amber-text); }
-.ev-r { color: var(--text-muted); overflow-wrap: anywhere; }
+.ev-r {
+  color: var(--text-muted); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* Phone-only merged flow line: alias → target · event. Hidden on desktop
+   where those are their own columns. */
+.ev-flow {
+  display: none; min-width: 0; overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.ev-flow .mono { color: var(--text-primary); }
+.ev-flow-arrow { color: var(--text-tertiary); }
+.ev-flow-ev { color: var(--text-muted); }
+.rt-events-note {
+  font-size: var(--fs-meta); color: var(--text-muted);
+  margin: 0 0 8px;
+}
 /* Event grid responsive rules live after the base grid on purpose: equal
    specificity means source order decides, so a media query placed above
    the base `display:grid` would lose. */
@@ -1543,16 +1609,17 @@ body:not(.authed) #connPill { display: none; }
   .evhead { display: none; }
   .evrow {
     grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 2px; padding: 9px 12px;
+    row-gap: 4px; padding: 9px 12px;
   }
-  .evrow .ev-alias { grid-column: 1; grid-row: 1; }
+  /* line 1: status + time — line 2: merged alias → target · event —
+     line 3: reason, clamped to one line (full text in the title) */
+  .evrow .ev-status { grid-column: 1; grid-row: 1; justify-self: start; }
   .evrow .ev-time { grid-column: 2; grid-row: 1; text-align: right; white-space: nowrap; }
-  .evrow .ev-target { grid-column: 1; grid-row: 2; }
-  .evrow .ev-status { grid-column: 2; grid-row: 2; justify-self: end; }
-  .evrow .ev-event { grid-column: 1; grid-row: 3; color: var(--text-muted); }
+  .evrow .ev-flow { grid-column: 1 / -1; grid-row: 2; display: block; }
+  .evrow .ev-alias, .evrow .ev-target, .evrow .ev-event { display: none; }
   .evrow .ev-r {
-    grid-column: 2; grid-row: 3; justify-self: end;
-    max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    grid-column: 1 / -1; grid-row: 3; max-width: 100%;
+    -webkit-line-clamp: 1;
   }
 }
 /* --- target editor rows (route drawer) --- */
