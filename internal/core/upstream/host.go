@@ -34,6 +34,15 @@ const (
 	MethodHostModelStreamClose   = "host.model.stream_close"
 )
 
+// host.auth.* callbacks reached through the generic Caller (the bridge's
+// name table in internal/cliproxy carries the same constants).
+//
+// MethodHostAuthModels (host v8.1.4+, pluginabi/types.go) returns the
+// models every credential registered in the host's global model
+// registry — the routing UI's target datalist (native provider models
+// and plugin-published models alike).
+const MethodHostAuthModels = "host.auth.models"
+
 // Caller performs one plugin->host RPC and returns the result payload of
 // the host's success envelope (internal/cliproxy provides the cgo impl).
 type Caller func(method string, payload any) (json.RawMessage, error)

@@ -14,11 +14,12 @@ import (
 func errRaw(msg string) error { return errors.New(msg) }
 
 type fakeBackend struct {
-	status    map[string]any
-	instances map[string]any
-	calls     []string
-	err       error
-	view      map[string]any
+	status        map[string]any
+	instances     map[string]any
+	calls         []string
+	err           error
+	view          map[string]any
+	routingModels []RoutingModel
 }
 
 func (f *fakeBackend) StatusPayload() map[string]any { return f.status }
@@ -99,6 +100,10 @@ func (f *fakeBackend) DeleteVirtualModel(alias string) error {
 	f.calls = append(f.calls, "routing:delete:"+alias)
 	return f.err
 }
+func (f *fakeBackend) RoutingCandidateModels() ([]RoutingModel, error) {
+	f.calls = append(f.calls, "routing:models")
+	return f.routingModels, f.err
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -136,6 +141,7 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + RoutingAliasesPath:        "",
 		"PUT " + RoutingAliasesPath:         "",
 		"DELETE " + RoutingAliasesPath:      "",
+		"GET " + RoutingModelsPath:          "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -1052,5 +1058,67 @@ func TestRoutingEndpoints(t *testing.T) {
 	resp = Handle(context.Background(), http.MethodGet, base+"/routing/nope", nil, nil, newBackend())
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("/routing/nope: status = %d", resp.StatusCode)
+	}
+}
+
+// TestHandleRoutingModels covers GET /routing/models: the backend's
+// candidate list renders as {"models":[{id,providers}]}, a nil list keeps
+// the [] shape, non-GET methods 405 without reaching the backend, and a
+// backend 502 host_models_unavailable surfaces unchanged.
+func TestHandleRoutingModels(t *testing.T) {
+	base := "/v0/management"
+
+	b := newBackend()
+	b.routingModels = []RoutingModel{{ID: "inst-a/m1", Providers: []string{"provider-hub"}}, {ID: "gpt-4o", Providers: []string{"copilot", "oauth"}}}
+	resp := Handle(context.Background(), http.MethodGet, base+RoutingModelsPath, nil, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "routing:models" {
+		t.Fatalf("GET models: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		t.Fatalf("body not JSON: %v", err)
+	}
+	models, _ := doc["models"].([]any)
+	if len(models) != 2 {
+		t.Fatalf("models = %s", resp.Body)
+	}
+	first, _ := models[0].(map[string]any)
+	if first["id"] != "inst-a/m1" {
+		t.Fatalf("first model = %s", resp.Body)
+	}
+	second, _ := models[1].(map[string]any)
+	provs, _ := second["providers"].([]any)
+	if len(provs) != 2 {
+		t.Fatalf("providers = %s", resp.Body)
+	}
+
+	// Nil list → [] (datalist never sees null).
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+RoutingModelsPath, nil, nil, b)
+	if !strings.Contains(string(resp.Body), `"models":[]`) {
+		t.Fatalf("empty body = %s", resp.Body)
+	}
+
+	// Non-GET → 405, backend untouched.
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		b = newBackend()
+		if resp = Handle(context.Background(), m, base+RoutingModelsPath, nil, nil, b); resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s models: status = %d", m, resp.StatusCode)
+		}
+		if len(b.calls) != 0 {
+			t.Fatalf("%s models reached backend: %v", m, b.calls)
+		}
+	}
+
+	// Backend 502 host_models_unavailable passes through (no fallback).
+	b = newBackend()
+	b.err = Err(http.StatusBadGateway, "host_models_unavailable", "host.auth.models failed")
+	resp = Handle(context.Background(), http.MethodGet, base+RoutingModelsPath, nil, nil, b)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("host error: status = %d", resp.StatusCode)
+	}
+	_ = json.Unmarshal(resp.Body, &doc)
+	if e, _ := doc["error"].(map[string]any); e["code"] != "host_models_unavailable" {
+		t.Fatalf("error = %s", resp.Body)
 	}
 }

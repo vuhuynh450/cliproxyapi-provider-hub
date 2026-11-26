@@ -17,6 +17,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
 
 // snapshot is the immutable view of plugin state swapped atomically on
@@ -121,6 +122,14 @@ type Service struct {
 	// plan lookup for the account view (single-flight, 60 s TTL).
 	planMu    sync.Mutex
 	planCache map[string]*ccPlanEntry
+
+	// candMu guards the routing-candidate cache (host.auth.models view for
+	// GET /routing/models): a short-TTL snapshot so a management render
+	// does not round-trip the host on every call. candAt zero means cold.
+	// The lock never wraps the host call itself.
+	candMu    sync.Mutex
+	candCache []management.RoutingModel
+	candAt    time.Time
 }
 
 // New constructs the service singleton.
@@ -246,6 +255,11 @@ func (s *Service) applyEffective(cfg config.Config, baseYAML []byte, issues []Is
 	s.mu.Lock()
 	s.snap.Store(snap)
 	s.mu.Unlock()
+
+	// The routing-candidate view follows the host's registry, which a
+	// reconfigure rewrites (catalog pushes, disabled instances): drop the
+	// snapshot so the next /routing/models render re-reads host.auth.models.
+	s.dropRoutingCandidates()
 
 	// Cooldown state survives reconfigures; drop only records whose
 	// (provider,model) is no longer an enabled target.

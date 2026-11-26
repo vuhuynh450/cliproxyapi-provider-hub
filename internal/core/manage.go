@@ -17,6 +17,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
@@ -841,6 +842,127 @@ func routingValidationErr(err error) error {
 		code = "invalid_target"
 	}
 	return management.Err(400, code, err.Error())
+}
+
+// ---------------------------------------------------------------------------
+// routing candidate models (GET /routing/models via host.auth.models)
+// ---------------------------------------------------------------------------
+
+// routingCandidatesTTL bounds how stale the cached host model view may
+// get: the registry changes on credential/catalog events outside this
+// plugin's control, so a short TTL trades freshness for not re-calling
+// host.auth.models on every management render.
+const routingCandidatesTTL = 20 * time.Second
+
+// hostAuthModelsResponse mirrors the result payload of host.auth.models
+// (pluginapi.HostAuthModelsResponse): one entry per credential known to
+// the host, with the model ids that credential registered globally.
+type hostAuthModelsResponse struct {
+	Credentials []struct {
+		ID       string   `json:"id"`
+		Provider string   `json:"provider"`
+		Models   []string `json:"models"`
+	} `json:"credentials"`
+}
+
+// RoutingCandidateModels implements management.Backend: the union of
+// model ids every credential on the host serves (native providers and
+// plugin-published credentials alike), each entry tagged with the
+// distinct provider keys offering it. Virtual alias ids
+// ("<inst>/smart/<alias>") are dropped — a nested alias can never be a
+// routing target.
+//
+// A nil host channel (out-of-host builds, smoke tests) yields an empty
+// list; a failed host call maps to 502 host_models_unavailable. Results
+// cache for routingCandidatesTTL and reset on every applyEffective
+// (reconfigure rewrites the registry); candMu never wraps the host call.
+func (s *Service) RoutingCandidateModels() ([]management.RoutingModel, error) {
+	caller := s.host.ModelCaller()
+	if caller == nil {
+		return []management.RoutingModel{}, nil
+	}
+	s.candMu.Lock()
+	if !s.candAt.IsZero() && time.Since(s.candAt) < routingCandidatesTTL {
+		cached := s.candCache
+		s.candMu.Unlock()
+		return cached, nil
+	}
+	s.candMu.Unlock()
+
+	raw, err := caller(upstream.MethodHostAuthModels, struct{}{})
+	if err != nil {
+		return nil, management.Err(502, "host_models_unavailable",
+			"host.auth.models failed: "+err.Error())
+	}
+	var resp hostAuthModelsResponse
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, management.Err(502, "host_models_unavailable",
+				"decode host.auth.models: "+err.Error())
+		}
+	}
+	models := mergeRoutingCandidates(resp)
+
+	s.candMu.Lock()
+	s.candCache = models
+	s.candAt = time.Now()
+	s.candMu.Unlock()
+	return models, nil
+}
+
+// dropRoutingCandidates clears the cached host model view; called from
+// applyEffective on every accepted config.
+func (s *Service) dropRoutingCandidates() {
+	s.candMu.Lock()
+	s.candCache = nil
+	s.candAt = time.Time{}
+	s.candMu.Unlock()
+}
+
+// mergeRoutingCandidates flattens the per-credential host view into one
+// entry per model id: distinct serving provider keys, virtual aliases
+// excluded, ids sorted.
+func mergeRoutingCandidates(resp hostAuthModelsResponse) []management.RoutingModel {
+	byModel := map[string]map[string]struct{}{}
+	for _, cred := range resp.Credentials {
+		provider := strings.TrimSpace(cred.Provider)
+		for _, m := range cred.Models {
+			id := strings.TrimSpace(m)
+			if id == "" || isVirtualModelID(id) {
+				continue
+			}
+			set := byModel[id]
+			if set == nil {
+				set = map[string]struct{}{}
+				byModel[id] = set
+			}
+			set[provider] = struct{}{}
+		}
+	}
+	ids := make([]string, 0, len(byModel))
+	for id := range byModel {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]management.RoutingModel, 0, len(ids))
+	for _, id := range ids {
+		provs := make([]string, 0, len(byModel[id]))
+		for p := range byModel[id] {
+			provs = append(provs, p)
+		}
+		sort.Strings(provs)
+		out = append(out, management.RoutingModel{ID: id, Providers: provs})
+	}
+	return out
+}
+
+// isVirtualModelID reports whether a registered model id is a routing
+// virtual alias — the same shape BuildRouting refuses as a target:
+// "smart/<x>", "<inst>/smart/<x>" (or the degenerate bare "smart").
+func isVirtualModelID(id string) bool {
+	return strings.HasPrefix(id, config.SmartModelPrefix) ||
+		strings.Contains(id, "/"+config.SmartModelPrefix) ||
+		id == "smart"
 }
 
 // instanceQuota renders the masked per-key quota map of an instance, or

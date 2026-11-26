@@ -108,6 +108,10 @@ const (
 	// routes exactly, so the alias travels in the JSON body's "alias"
 	// field (or ?alias= on DELETE).
 	RoutingAliasesPath = RoutingPath + "/aliases"
+	// RoutingModelsPath lists (GET) the REAL models registered on the host
+	// — the target datalist of the routing UI. Virtual aliases are
+	// excluded server-side (nested routing is not allowed).
+	RoutingModelsPath = RoutingPath + "/models"
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -264,6 +268,15 @@ type RoutingToggleRequest struct {
 	Enabled *bool `json:"enabled"`
 }
 
+// RoutingModel is one candidate target model (GET /routing/models): the
+// model id as registered in the host's global registry plus the distinct
+// provider keys of the credentials serving it (the UI hints
+// forced_provider with these).
+type RoutingModel struct {
+	ID        string   `json:"id"`
+	Providers []string `json:"providers"`
+}
+
 // Normalize folds kebab-case aliases.
 func (p *InstancePatch) Normalize() {
 	if p.BaseURL == nil {
@@ -341,6 +354,11 @@ type Backend interface {
 	// overlay spec replaces the base routing section, so config-owned
 	// aliases can be deleted through the API as well.
 	DeleteVirtualModel(alias string) error
+	// RoutingCandidateModels lists the real models registered on the host
+	// (via host.auth.models), unioned by model id; virtual aliases are
+	// filtered out. 502 host_models_unavailable when the host callback
+	// fails; a nil host channel yields an empty list.
+	RoutingCandidateModels() ([]RoutingModel, error)
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -371,6 +389,7 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: RoutingAliasesPath, Description: "create a virtual-model alias"},
 			{Method: http.MethodPut, Path: RoutingAliasesPath, Description: "update an alias (?alias=)"},
 			{Method: http.MethodDelete, Path: RoutingAliasesPath, Description: "delete an alias (?alias=)"},
+			{Method: http.MethodGet, Path: RoutingModelsPath, Description: "host-registered target models for routing targets"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -396,7 +415,7 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 		"/instances/keys", "/instances/connect-status",
 		"/instances/connect-cancel", "/instances/connect",
 		"/instances/disconnect", "/instances", "/status",
-		"/routing/aliases", "/routing",
+		"/routing/aliases", "/routing/models", "/routing",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -705,6 +724,20 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return JSON(http.StatusOK, map[string]any{"status": "deleted", "alias": alias})
 		}
 		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST/PUT/DELETE only"))
+
+	case suffix == "/routing/models":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
+		}
+		models, err := b.RoutingCandidateModels()
+		if err != nil {
+			return errResp(err)
+		}
+		if models == nil {
+			// Keep the wire shape {"models":[]} even on an empty host view.
+			models = []RoutingModel{}
+		}
+		return JSON(http.StatusOK, map[string]any{"models": models})
 	}
 	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
 }

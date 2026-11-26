@@ -53,6 +53,12 @@ const (
 	MethodHostAuthList    = "host.auth.list"
 	MethodHostAuthSave    = "host.auth.save"
 
+	// host.auth.models (host v8.1.4+): models registered per credential
+	// in the global registry — backs GET /plugins/provider-hub/
+	// routing/models. The canonical name lives in internal/core/upstream
+	// (shared host-wire table); this aliases it for the dispatch boundary.
+	MethodHostAuthModels = upstream.MethodHostAuthModels
+
 	// host.model.* executes a request against a REAL model through the
 	// host conductor (auth selection, cooldown, quota, retry). Used by the
 	// smart-routing virtual model path (internal/core/router). The
