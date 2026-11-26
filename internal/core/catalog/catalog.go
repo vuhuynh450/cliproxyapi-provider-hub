@@ -44,6 +44,14 @@ type ThinkingSupport struct {
 	Levels         []string `json:"Levels,omitempty"`
 }
 
+// ThinkingLevelsPublished is the effort-level set advertised on models a
+// routing target applies a reasoning override to (and on virtual aliases
+// themselves). Verified against host v8.1.4: applyThinking strips
+// reasoning_effort for models whose published ModelInfo has no Thinking
+// support, so routing targets must declare levels or the override never
+// reaches the upstream.
+var ThinkingLevelsPublished = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
 // Source resolves the published upstream model names for one instance.
 // Implementations must be safe for concurrent use and return copies
 // (never shared slices).
@@ -91,6 +99,10 @@ func Info(inst *config.Instance, upstream string) ModelInfo {
 // is what keeps per-credential model scoping from laundering models
 // across instances. Runtime-added keys may widen the list via the
 // credential's models field (applied after the source list).
+//
+// Smart-routing virtual aliases publish as "<inst>/smart/<alias>" on EVERY
+// enabled instance's auth: routing resolves targets globally, the instance
+// prefix only namespaces the public id.
 func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byte) []ModelInfo {
 	inst := cfg.Instances[instanceID]
 	if inst == nil {
@@ -100,9 +112,74 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 	if extra := auth.ExtraModels(storageJSON); len(extra) > 0 {
 		models = mergeStrings(models, extra)
 	}
+	reasoningTargets := reasoningTargetIDs(cfg)
 	out := make([]ModelInfo, 0, len(models))
 	for _, m := range models {
-		out = append(out, infoFor(src, inst, m))
+		info := infoFor(src, inst, m)
+		if info.Thinking == nil && reasoningTargets[info.ID] {
+			// Declare thinking levels so the host's thinking pipeline
+			// forwards the router's reasoning_effort instead of
+			// stripping it (applyThinking: modelInfo.Thinking == nil
+			// && config present -> strip).
+			info.Thinking = &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
+		}
+		out = append(out, info)
+	}
+	out = appendVirtualModels(out, cfg, inst)
+	return out
+}
+
+// reasoningTargetIDs returns the set of public model ids ("<inst>/<m>")
+// configured as routing targets carrying a reasoning override.
+func reasoningTargetIDs(cfg config.Config) map[string]bool {
+	if !cfg.Routing.Enabled {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, vm := range cfg.Routing.VirtualModels {
+		if vm == nil || !vm.Enabled {
+			continue
+		}
+		for _, t := range vm.Targets {
+			if t.Enabled && strings.TrimSpace(t.Reasoning) != "" {
+				out[t.Model] = true
+			}
+		}
+	}
+	return out
+}
+
+// appendVirtualModels appends the configured smart aliases (enabled
+// routing only) to one instance's model list.
+func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instance) []ModelInfo {
+	if inst.Disabled || !cfg.Routing.Enabled {
+		return out
+	}
+	aliases := make([]string, 0, len(cfg.Routing.VirtualModels))
+	for alias, vm := range cfg.Routing.VirtualModels {
+		if vm != nil && vm.Enabled {
+			aliases = append(aliases, alias)
+		}
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		vm := cfg.Routing.VirtualModels[alias]
+		name := config.SmartModelPrefix + alias
+		info := ModelInfo{
+			ID:      inst.ID + "/" + name,
+			Object:  "model",
+			OwnedBy: ProviderID,
+			Name:    name,
+			// Aliases are reasoning-aware by definition; declaring levels
+			// also keeps a client-supplied reasoning_effort from being
+			// stripped on the virtual model's own apply pass.
+			Thinking: &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true},
+		}
+		info.DisplayName = info.ID
+		if vm.DisplayName != "" {
+			info.DisplayName = vm.DisplayName
+		}
+		out = append(out, info)
 	}
 	return out
 }

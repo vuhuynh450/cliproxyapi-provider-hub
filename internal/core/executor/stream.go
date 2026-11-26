@@ -82,6 +82,12 @@ func (e *Executor) ExecuteStream(ctx context.Context, req ExecRequest, streamID 
 	return http.Header{"Content-Type": []string{"text/event-stream"}}, nil
 }
 
+// RewriteChunkModel is the exported form of rewriteChunkModel, shared by
+// the smart router's host-model stream pump (same payload semantics).
+func RewriteChunkModel(data, public string, warnf func(string, ...any)) []byte {
+	return rewriteChunkModel(data, public, warnf)
+}
+
 // rewriteChunkModel stamps the public "<instance>/<model>" id onto one SSE
 // data payload so clients never see the upstream model name. Rules:
 //   - "[DONE]" and data that does not parse as a JSON object pass through

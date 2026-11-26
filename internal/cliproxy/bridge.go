@@ -15,7 +15,9 @@ import (
 type RawCaller func(method string, payload []byte) ([]byte, int)
 
 // Call invokes a host callback and unwraps its envelope. It is the
-// upstream.Caller behind upstream.HostHTTP.
+// upstream.Caller behind upstream.HostHTTP and the router's
+// host.model.* transport. Envelope failures surface as *upstream.HostError
+// so callers can classify on {code, http_status, retryable} (errors.As).
 func Call(raw RawCaller) upstream.Caller {
 	return func(method string, payload any) (json.RawMessage, error) {
 		rawReq, err := json.Marshal(payload)
@@ -35,7 +37,15 @@ func Call(raw RawCaller) upstream.Caller {
 		}
 		if !env.OK {
 			if env.Error != nil {
-				return nil, fmt.Errorf("host callback %s: %s", method, env.Error.Message)
+				return nil, &upstream.HostError{
+					Method:            method,
+					Code:              env.Error.Code,
+					Message:           env.Error.Message,
+					HTTPStatus:        env.Error.HTTPStatus,
+					Retryable:         env.Error.Retryable,
+					RetryAfterSeconds: env.Error.RetryAfterSeconds,
+					CredentialScoped:  env.Error.CredentialScoped,
+				}
 			}
 			return nil, fmt.Errorf("host callback %s failed", method)
 		}
@@ -99,6 +109,10 @@ type hostAuthSaveResponse struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 }
+
+// ModelCaller implements core.Host: the upstream.Caller the smart-routing
+// layer uses for host.model.* executions (same envelope codec as Call).
+func (b *HostBridge) ModelCaller() upstream.Caller { return b.Call }
 
 // EmitStream implements core.Host.
 func (b *HostBridge) EmitStream(streamID string, payload []byte) error {

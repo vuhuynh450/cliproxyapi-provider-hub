@@ -9,6 +9,7 @@ import (
 	"net/url"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
 // SchemaVersion is the host plugin RPC schema level implemented here.
@@ -51,6 +52,21 @@ const (
 	MethodHostLog         = "host.log"
 	MethodHostAuthList    = "host.auth.list"
 	MethodHostAuthSave    = "host.auth.save"
+
+	// host.model.* executes a request against a REAL model through the
+	// host conductor (auth selection, cooldown, quota, retry). Used by the
+	// smart-routing virtual model path (internal/core/router). The
+	// canonical names live in internal/core/upstream (shared host-wire
+	// table); these alias them for the dispatch boundary.
+	MethodHostModelExecute       = upstream.MethodHostModelExecute
+	MethodHostModelExecuteStream = upstream.MethodHostModelExecuteStream
+	MethodHostModelStreamRead    = upstream.MethodHostModelStreamRead
+	MethodHostModelStreamClose   = upstream.MethodHostModelStreamClose
+
+	// Reserved for later smart-routing phases (quota awareness / admin
+	// cooldown reset) — declared so call sites share one name table.
+	MethodHostAuthGetRuntime       = "host.auth.get_runtime"
+	MethodHostRoutingResetCooldown = "host.routing.reset_cooldown"
 )
 
 // Envelope mirrors pluginabi.Envelope on the wire.
@@ -60,12 +76,17 @@ type Envelope struct {
 	Error  *EnvelopeError  `json:"error,omitempty"`
 }
 
-// EnvelopeError mirrors pluginabi.EnvelopeError.
+// EnvelopeError mirrors pluginabi.Error (v8.0.35 EnvelopeError + the
+// v8.1.4 retry_after_seconds / credential_scoped extensions — decode
+// only; the plugin's own outbound errors keep the existing 4-field
+// shape for compatibility).
 type EnvelopeError struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Retryable  bool   `json:"retryable,omitempty"`
-	HTTPStatus int    `json:"http_status,omitempty"`
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	Retryable         bool   `json:"retryable,omitempty"`
+	HTTPStatus        int    `json:"http_status,omitempty"`
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	CredentialScoped  bool   `json:"credential_scoped,omitempty"`
 }
 
 // OKEnvelope marshals a success envelope.

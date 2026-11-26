@@ -16,6 +16,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/providers"
 )
@@ -730,7 +731,8 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 }
 
 // publishedIDs renders the public model IDs an instance publishes (empty
-// for disabled instances — they publish nothing).
+// for disabled instances — they publish nothing). Virtual smart aliases
+// publish under every enabled instance (they resolve targets globally).
 func (s *Service) publishedIDs(inst *config.Instance) []string {
 	if inst.Disabled {
 		return []string{}
@@ -739,6 +741,17 @@ func (s *Service) publishedIDs(inst *config.Instance) []string {
 	out := make([]string, 0, len(published))
 	for _, m := range published {
 		out = append(out, inst.ID+"/"+m)
+	}
+	rt := s.current().Config.Routing
+	if rt.Enabled {
+		aliases := make([]string, 0, len(rt.VirtualModels))
+		for alias, vm := range rt.VirtualModels {
+			if vm != nil && vm.Enabled {
+				aliases = append(aliases, config.VirtualModelID(inst.ID, alias))
+			}
+		}
+		sort.Strings(aliases)
+		out = append(out, aliases...)
 	}
 	return out
 }
@@ -755,6 +768,12 @@ func (s *Service) statusPayload() map[string]any {
 		"instances":     s.instanceViews(snap, s.loadOverlayList()),
 		"issues":        snap.Issues,
 		"adapters":      providers.Adapters(),
+	}
+	if rt := snap.Config.Routing; rt.Enabled || len(rt.VirtualModels) > 0 {
+		out["routing"] = map[string]any{
+			"enabled": rt.Enabled,
+			"models":  router.Status(rt, s.router),
+		}
 	}
 	if snap.ConfigError != "" {
 		out["config_error"] = snap.ConfigError

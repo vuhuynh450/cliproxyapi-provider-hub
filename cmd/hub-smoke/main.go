@@ -40,6 +40,10 @@ func (noopHost) AuthSave(_ string, _ json.RawMessage) (string, error) {
 	return "", fmt.Errorf("auth save unavailable out-of-host")
 }
 
+// ModelCaller has no host to call out-of-process; nil tells the router it
+// is unavailable (the smoke binary never configures virtual models anyway).
+func (noopHost) ModelCaller() upstream.Caller { return nil }
+
 func main() {
 	baseURL := flag.String("base-url", "http://127.0.0.1:9901", "upstream base URL")
 	key := flag.String("key", "oc-key-1", "upstream key")

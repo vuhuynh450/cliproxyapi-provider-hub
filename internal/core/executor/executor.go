@@ -110,32 +110,45 @@ func (e *Executor) warnf(format string, args ...any) {
 	}
 }
 
-// Prepare resolves the credential's instance, re-verifies the binding, and
-// rewrites the payload's model field to the upstream name.
-func (e *Executor) Prepare(req ExecRequest, stream bool) (Prepared, error) {
+// CheckBinding resolves the credential's instance + upstream key and
+// re-verifies the binding (contract §7.9) — the credential half of
+// Prepare, shared with the smart-routing path, which performs the same
+// credential checks but routes the model itself instead of rewriting it.
+// It returns the bound instance and key; the model is NOT examined.
+func (e *Executor) CheckBinding(req ExecRequest) (*config.Instance, string, error) {
 	if cfgErr := e.Deps.ConfigError(); cfgErr != "" {
-		return Prepared{}, statusf(http.StatusServiceUnavailable, "upstream_unavailable", "provider-hub: config rejected: %s", cfgErr)
+		return nil, "", statusf(http.StatusServiceUnavailable, "upstream_unavailable", "provider-hub: config rejected: %s", cfgErr)
 	}
 
 	instanceID := ResolveInstanceID(req.AuthAttributes, req.AuthMetadata, req.StorageJSON)
 	if instanceID == "" {
-		return Prepared{}, statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s has no instance binding", req.AuthID)
+		return nil, "", statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s has no instance binding", req.AuthID)
 	}
 	inst := e.Deps.Instance(instanceID)
 	if inst == nil {
-		return Prepared{}, statusf(http.StatusNotFound, "unknown_instance", "provider-hub: credential %s references unknown instance %q", req.AuthID, instanceID)
+		return nil, "", statusf(http.StatusNotFound, "unknown_instance", "provider-hub: credential %s references unknown instance %q", req.AuthID, instanceID)
 	}
 	key := ResolveUpstreamKey(req.AuthAttributes, req.AuthMetadata, req.StorageJSON)
 	if key == "" {
-		return Prepared{}, statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s carries no upstream_key", req.AuthID)
+		return nil, "", statusf(http.StatusBadRequest, "invalid_credential", "provider-hub: credential %s carries no upstream_key", req.AuthID)
 	}
 	// Defense in depth (contract §7.9): re-verify the credential binding at
 	// execution time — a valid sig or a config-trusted key for THIS
 	// instance. A credential that slipped past auth.parse (e.g. unsigned,
 	// hand-edited) still cannot execute against the wrong upstream.
 	if trust := e.Deps.Classify(instanceID, key, auth.SigOf(req.StorageJSON)); !trust.Accepted() {
-		return Prepared{}, statusf(http.StatusForbidden, "invalid_credential",
+		return nil, "", statusf(http.StatusForbidden, "invalid_credential",
 			"provider-hub: credential %s failed binding check (%s) for instance %q", req.AuthID, trust, instanceID)
+	}
+	return inst, key, nil
+}
+
+// Prepare resolves the credential's instance, re-verifies the binding, and
+// rewrites the payload's model field to the upstream name.
+func (e *Executor) Prepare(req ExecRequest, stream bool) (Prepared, error) {
+	inst, key, err := e.CheckBinding(req)
+	if err != nil {
+		return Prepared{}, err
 	}
 
 	// Defense in depth: the model prefix must match the credential's

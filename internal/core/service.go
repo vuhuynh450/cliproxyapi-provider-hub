@@ -15,6 +15,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
@@ -73,6 +74,10 @@ type Service struct {
 	sec *auth.Secrets
 
 	exec *executor.Executor
+	// router handles <instance>/smart/<alias> virtual models via the
+	// host.model.* callbacks; nil-caller builds still work (they report
+	// upstream_unavailable on smart requests).
+	router *router.Router
 
 	catalog catalog.Source
 	snap    atomic.Pointer[snapshot]
@@ -141,6 +146,14 @@ func New(host Host, version string, opts Options) *Service {
 		s.catalog = catalog.NewDynamic(opts.Upstream, s.pushCatalogModels, s.logf)
 	}
 	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream, Warnf: s.logf}
+	s.router = router.New(router.Options{
+		CallerFor: host.ModelCaller,
+		CheckBinding: func(req executor.ExecRequest) (*config.Instance, error) {
+			inst, _, err := s.exec.CheckBinding(req)
+			return inst, err
+		},
+		Logf: s.logf,
+	})
 	s.catalogRev.Store(uint64(time.Now().UnixNano()))
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
 	return s
@@ -348,8 +361,13 @@ type ExecRequest = executor.ExecRequest
 // ExecResponse aliases executor.ExecResponse.
 type ExecResponse = executor.ExecResponse
 
-// Execute proxies POST <base-url>/v1/chat/completions.
+// Execute proxies POST <base-url>/v1/chat/completions. Virtual model ids
+// ("<instance>/smart/<alias>") are routed through the host's own model
+// executor; everything else goes to the upstream transport.
 func (s *Service) Execute(ctx context.Context, req ExecRequest) (ExecResponse, error) {
+	if resp, handled, err := s.router.Execute(ctx, req, s.current().Config.Routing, s); handled {
+		return resp, err
+	}
 	return s.exec.Execute(ctx, req)
 }
 
@@ -372,8 +390,13 @@ func (s *Service) CountTokens(payload []byte) []byte {
 	return out
 }
 
-// ExecuteStream opens the upstream stream and pumps chunks to the host.
+// ExecuteStream opens the upstream stream and pumps chunks to the host;
+// virtual aliases open a host model stream instead (fallback allowed
+// only until the first chunk is emitted).
 func (s *Service) ExecuteStream(ctx context.Context, req ExecRequest, streamID string) (http.Header, error) {
+	if headers, handled, err := s.router.ExecuteStream(ctx, req, streamID, streamSink{host: s.host}, s.current().Config.Routing, s); handled {
+		return headers, err
+	}
 	return s.exec.ExecuteStream(ctx, req, streamID, streamSink{host: s.host})
 }
 

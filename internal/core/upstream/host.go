@@ -21,6 +21,19 @@ const (
 	methodHTTPStreamClose   = "host.http.stream_close"
 )
 
+// host.model.* callbacks (host v8.0.35+; verified against v8.1.4
+// internal/pluginhost/host_callbacks.go + host_model_stream_callbacks.go).
+// They run a request against a REAL published model through the host
+// conductor — the smart-routing layer's transport. Exported because both
+// internal/cliproxy (name table) and internal/core/router (call sites)
+// reference them.
+const (
+	MethodHostModelExecute       = "host.model.execute"
+	MethodHostModelExecuteStream = "host.model.execute_stream"
+	MethodHostModelStreamRead    = "host.model.stream_read"
+	MethodHostModelStreamClose   = "host.model.stream_close"
+)
+
 // Caller performs one plugin->host RPC and returns the result payload of
 // the host's success envelope (internal/cliproxy provides the cgo impl).
 type Caller func(method string, payload any) (json.RawMessage, error)

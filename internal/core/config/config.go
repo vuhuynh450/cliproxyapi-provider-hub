@@ -60,6 +60,9 @@ type Config struct {
 	Enabled   bool
 	Priority  int
 	Instances map[string]*Instance
+	// Routing carries the smart-routing section (Phase-1 PoC):
+	// virtual-model aliases with prioritized fallback targets.
+	Routing Routing
 }
 
 // IssueLevelInfo marks expected, informational notes the UI should not
@@ -83,6 +86,7 @@ type rawConfig struct {
 	Enabled   *bool                  `yaml:"enabled"`
 	Priority  *int                   `yaml:"priority"`
 	Instances map[string]rawInstance `yaml:"instances"`
+	Routing   rawRouting             `yaml:"routing"`
 }
 
 type rawInstance struct {
@@ -115,7 +119,7 @@ type rawInstance struct {
 }
 
 var knownTopLevelKeys = map[string]struct{}{
-	"enabled": {}, "priority": {}, "instances": {}, "store": {},
+	"enabled": {}, "priority": {}, "instances": {}, "store": {}, "routing": {},
 }
 
 // Adapter identifiers. AdapterOpenAICompat is the canonical generic
@@ -244,6 +248,13 @@ func Parse(data []byte) (Config, []Issue, error) {
 	if r.Instances != nil && len(cfg.Instances) == 0 {
 		return Config{}, nil, fmt.Errorf("instances: no valid instance configured")
 	}
+
+	routing, routingIssues, err := buildRouting(r.Routing, &cfg)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	cfg.Routing = routing
+	issues = append(issues, routingIssues...)
 
 	return cfg, issues, nil
 }

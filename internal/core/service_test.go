@@ -27,6 +27,9 @@ type fakeHost struct {
 	saves   int
 	saveErr error // when set, AuthSave fails (connect retry-path tests)
 	listErr error // when set, AuthList fails (transient scan-failure tests)
+	// modelCall answers host.model.* callbacks for smart-routing tests;
+	// nil means "no host transport" (router reports upstream_unavailable).
+	modelCall upstream.Caller
 	// canonical mirrors the production host's auth.save behavior: fields
 	// outside the credential schema are dropped on write (verified on
 	// host v8.0.35 — cc_* extras never survive). Default true; tests
@@ -103,6 +106,14 @@ func (h *fakeHost) AuthSave(name string, doc json.RawMessage) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// ModelCaller defaults to nil (router reports upstream_unavailable);
+// tests exercising smart routing set modelCall to a scripted caller.
+func (h *fakeHost) ModelCaller() upstream.Caller {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.modelCall
 }
 
 func (h *fakeHost) fileNames() []string {

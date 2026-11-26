@@ -18,3 +18,4 @@ poc/.run_poc.lock
 .env.*
 !.env.example
 .openchamber/
+.slim/deepwork/

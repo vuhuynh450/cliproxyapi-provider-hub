@@ -14,6 +14,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
 // ProviderID is the auth provider key and executor identifier claimed by
@@ -75,4 +76,8 @@ type Host interface {
 	// AuthSave persists a credential file in auth-dir (host.auth.save) and
 	// returns the absolute path written.
 	AuthSave(name string, doc json.RawMessage) (string, error)
+	// ModelCaller returns the RPC caller used for host.model.* executions
+	// (smart routing). It may be nil out-of-host — the router treats a nil
+	// caller as upstream_unavailable rather than panicking.
+	ModelCaller() upstream.Caller
 }
