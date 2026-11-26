@@ -63,6 +63,7 @@ function stopAll() {
   stopRoutePoll();
   hub.routing = null; hub.routingLoaded = false; hub.routingError = null;
   hub.modelIds = null; hub.modelIdsAt = 0; hub.modelIdsBusy = false;
+  hub.modelDefs = null; hub.modelDefsAt = 0; hub.modelDefsBusy = false;
 }
 
 /* ======================================================================
@@ -403,6 +404,7 @@ var I18N = {
     "rt.targetProvider": "Provider (optional)",
     "rt.reasoning": "Reasoning effort",
     "rt.reasoningDefault": "Default",
+    "rt.reasoningModelHint": "Follows the selected model. An unsupported effort was reset to Default.",
     "rt.targetEnabled": "Enabled",
     "rt.moveUp": "Move target up",
     "rt.moveDown": "Move target down",
@@ -759,6 +761,7 @@ var I18N = {
     "rt.targetProvider": "Provider (tùy chọn)",
     "rt.reasoning": "Mức reasoning",
     "rt.reasoningDefault": "Mặc định",
+    "rt.reasoningModelHint": "Theo model đã chọn. Mức không được hỗ trợ đã đặt lại về Mặc định.",
     "rt.targetEnabled": "Bật",
     "rt.moveUp": "Đưa target lên",
     "rt.moveDown": "Đưa target xuống",
@@ -1145,12 +1148,16 @@ function closeTop() {
 
 /* ---------- api ---------- */
 
-function api(path, opts) {
+function api(path, opts) { return apiFetch(API + path, opts); }
+// Host-level management API (not the plugin route prefix) — same origin,
+// same Bearer mgmt key. Used for /v8/management/routing/model-definitions.
+function apiHost(path, opts) { return apiFetch("/v8/management" + path, opts); }
+function apiFetch(url, opts) {
   opts = opts || {};
   opts.headers = Object.assign(
     { "Authorization": "Bearer " + mgmtKey(), "Content-Type": "application/json" },
     opts.headers || {});
-  return fetch(API + path, opts).then(function(r) {
+  return fetch(url, opts).then(function(r) {
     return r.text().then(function(txt) {
       var j = null; try { j = JSON.parse(txt); } catch (e) {}
       if (r.status === 401 || r.status === 403) {
@@ -3683,6 +3690,9 @@ var hub = {
   modelIds: null,         // [{id, providers[]}] from /routing/models
   modelIdsAt: 0,          // Date.now() of last successful fetch (TTL'd)
   modelIdsBusy: false,
+  modelDefs: null,        // {modelId: {levels[], zeroAllowed}} from model-definitions
+  modelDefsAt: 0,         // Date.now() of last defs sweep (TTL'd)
+  modelDefsBusy: false,
   eventsOpen: false
 };
 var routePollTimer = null;
@@ -3787,12 +3797,74 @@ function fetchRouteModels() {
     });
     out.sort(function(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
     hub.modelIds = out;
-    if (routeDrawerOpen()) rtResetDatalists();
+    fetchRouteModelDefs();
+    if (routeDrawerOpen()) { rtResetDatalists(); rtRefreshReasonRows(); }
   }).catch(function(e) {
     hub.modelIdsBusy = false;
     // Same TTL as a backoff — keep the last good list when it exists.
     hub.modelIdsAt = Date.now();
     if (isAuthErr(e)) return;
+  });
+}
+
+// API-SHAPE: verified on host v8.0.35 + v8.1.4 — GET
+// /v8/management/routing/model-definitions/<channel> →
+// {channel, models:[{id, thinking?:{zero_allowed,dynamic_allowed,levels[]}}]}.
+// channel == a provider id from /routing/models. Definitions make the
+// reasoning dropdown model-aware: only the levels a model really supports.
+// A provider that fails is skipped; everything else still lands, and models
+// without thinking levels stay on the generic fallback list.
+function fetchRouteModelDefs() {
+  if (hub.modelDefsBusy) return;
+  if (hub.modelDefsAt && Date.now() - hub.modelDefsAt < RT_MODELS_TTL_MS) return;
+  if (!app.authed) return;
+  var provs = [], seen = {};
+  (hub.modelIds || []).forEach(function(m) {
+    (m.providers || []).forEach(function(p) {
+      p = String(p || "").trim();
+      if (!p || seen[p]) return;
+      seen[p] = 1; provs.push(p);
+    });
+  });
+  if (!provs.length) return; // candidate models not loaded yet — retried on arrival
+  hub.modelDefsBusy = true;
+  var jobs = provs.map(function(p) {
+    return apiHost("/routing/model-definitions/" + encodeURIComponent(p))
+      .catch(function() { return null; });
+  });
+  Promise.all(jobs).then(function(results) {
+    hub.modelDefsBusy = false;
+    hub.modelDefsAt = Date.now();
+    // Start from the last good map: one failing provider keeps its previous
+    // levels (stale-while-error) instead of dropping its models to generic.
+    var map = {};
+    var old = hub.modelDefs || {};
+    Object.keys(old).forEach(function(k) { map[k] = old[k]; });
+    results.forEach(function(r) {
+      var models = r && (Array.isArray(r) ? r : r.models);
+      if (!Array.isArray(models)) return;
+      models.forEach(function(m) {
+        if (!m || typeof m !== "object" || !m.id) return;
+        var th = m.thinking;
+        if (!th || typeof th !== "object" || !Array.isArray(th.levels)) return;
+        var levels = [];
+        th.levels.forEach(function(lv) {
+          lv = String(lv || "").trim();
+          if (lv && levels.indexOf(lv) < 0) levels.push(lv);
+        });
+        if (!levels.length) return; // no level info → generic fallback
+        map[String(m.id)] = {
+          levels: levels,
+          zeroAllowed: th.zero_allowed === true
+        };
+      });
+    });
+    hub.modelDefs = map;
+    if (routeDrawerOpen()) rtRefreshReasonRows();
+  }).catch(function() {
+    hub.modelDefsBusy = false;
+    // Same TTL as a backoff — keep the last good map when it exists.
+    hub.modelDefsAt = Date.now();
   });
 }
 function routeDrawerOpen() {
@@ -4154,7 +4226,58 @@ function eventsSection(rt) {
 /* ---- virtual model create/edit drawer ---- */
 
 var routeState = { mode: "create", alias: null, dirty: false, submitting: false };
-var RT_REASONING = ["", "none", "low", "high", "max"];
+var RT_REASONING = ["", "none", "low", "high", "max"]; // generic fallback list
+
+// Levels for the reasoning dropdown of a row: the model's declared
+// thinking.levels when definitions were fetched for its provider channel —
+// plus "none" appended when zero_allowed and the catalog forgot it.
+// Models with no thinking info (undeclared or defs unreachable) keep the
+// generic list so a valid effort can still be typed via datalist/select.
+function rtReasonLevelsFor(id) {
+  var def = id && hub.modelDefs ? hub.modelDefs[id] : null;
+  if (!def || !def.levels || !def.levels.length) return RT_REASONING.slice(1);
+  var levels = def.levels.slice();
+  if (def.zeroAllowed && levels.indexOf("none") < 0) levels.push("none");
+  return levels;
+}
+// Rebuild the options of a reasoning select. `current` is preserved when it
+// is one of the levels; when it is not, keepExtra controls whether it is
+// kept as an extra option (initial render / defs refresh → round-trip the
+// stored override) or reset to "" (user picked a different model).
+// Returns true when `current` survived.
+function rtFillReason(rs, levels, current, keepExtra) {
+  clear(rs);
+  var add = function(v) {
+    var o = document.createElement("option");
+    o.value = v;
+    o.textContent = v === "" ? t("rt.reasoningDefault") : v;
+    rs.appendChild(o);
+  };
+  add("");
+  levels.forEach(function(lv) { add(lv); });
+  var cur = current == null ? "" : String(current);
+  var valid = !cur || levels.indexOf(cur) >= 0;
+  // A stored level outside this model's list still round-trips — dropping it
+  // silently on edit would clear the override on save.
+  if (!valid && keepExtra) add(cur);
+  rs.value = valid ? cur : "";
+  return valid;
+}
+// Rebuild every open row's select — after a defs sweep lands the options
+// become model-aware without touching what the user picked.
+function rtRefreshReasonRows() {
+  var box = $("rtRows");
+  if (!box) return;
+  var rows = box.querySelectorAll(".rt-trow");
+  for (var i = 0; i < rows.length; i++) {
+    var mi = rows[i].querySelector(".rt-f-model");
+    var rs = rows[i].querySelector(".rt-f-reason");
+    if (!mi || !rs) continue;
+    rtFillReason(rs, rtReasonLevelsFor(mi.value.trim()), rs.value, true);
+    var hint = rows[i].querySelector(".rt-f-reason-hint");
+    if (hint) hint.classList.add("hidden");
+  }
+}
 
 function rtRow(target, idx) {
   target = target || {};
@@ -4201,21 +4324,8 @@ function rtRow(target, idx) {
   var rs = document.createElement("select");
   rs.className = "input rt-f-reason";
   rs.setAttribute("aria-label", t("rt.reasoning"));
-  RT_REASONING.forEach(function(lv) {
-    var o = document.createElement("option");
-    o.value = lv;
-    o.textContent = lv === "" ? t("rt.reasoningDefault") : lv;
-    rs.appendChild(o);
-  });
-  // A stored level outside the common list still round-trips — dropping it
-  // silently on edit would clear the override on save.
-  if (target.reasoning && RT_REASONING.indexOf(target.reasoning) < 0) {
-    var extra = document.createElement("option");
-    extra.value = target.reasoning;
-    extra.textContent = target.reasoning;
-    rs.appendChild(extra);
-  }
-  rs.value = target.reasoning || "";
+  rtFillReason(rs, rtReasonLevelsFor(String(target.model || "").trim()),
+    target.reasoning || "", true);
   var en = el("label", "check");
   var enc = document.createElement("input");
   enc.type = "checkbox"; enc.className = "rt-f-enabled";
@@ -4224,13 +4334,20 @@ function rtRow(target, idx) {
   en.appendChild(document.createTextNode(t("rt.targetEnabled")));
   sub.appendChild(prov); sub.appendChild(rs); sub.appendChild(en);
   row.appendChild(sub);
+  var reasonHint = el("p", "hint rt-f-reason-hint hidden", t("rt.reasoningModelHint"));
+  row.appendChild(reasonHint);
   [model, prov].forEach(function(inp) {
     inp.addEventListener("input", function() { routeState.dirty = true; });
   });
-  // Picking a model that only one provider serves suggests that provider in
-  // the (blank) field — datalist selection commits via "change".
+  // Model picked (datalist commits via "change"): rebuild the reasoning
+  // options for that model first — an effort it does not support resets to
+  // Default with a hint — then autofill a single-serving provider.
   model.addEventListener("change", function() {
     var id = model.value.trim();
+    var cur = rs.value;
+    var kept = rtFillReason(rs, rtReasonLevelsFor(id), cur, false);
+    reasonHint.classList.toggle("hidden", kept || !cur);
+    if (!kept && cur) routeState.dirty = true;
     if (!id || prov.value.trim() || !hub.modelIds) return;
     for (var i = 0; i < hub.modelIds.length; i++) {
       var m = hub.modelIds[i];
@@ -4241,7 +4358,10 @@ function rtRow(target, idx) {
       }
     }
   });
-  rs.addEventListener("change", function() { routeState.dirty = true; });
+  rs.addEventListener("change", function() {
+    reasonHint.classList.add("hidden");
+    routeState.dirty = true;
+  });
   enc.addEventListener("change", function() { routeState.dirty = true; });
   return row;
 }
@@ -4328,6 +4448,7 @@ function openRouteForm(mode, vm) {
   hideRouteAlert();
   rtResetDatalists();
   fetchRouteModels(); // lazy: fills #rtModelList with the host-wide union
+  fetchRouteModelDefs(); // lazy: model-aware reasoning levels (TTL'd)
   var box = $("rtRows"); clear(box);
   var targets = vm && Array.isArray(vm.targets) && vm.targets.length
     ? vm.targets : [{}];
