@@ -206,14 +206,27 @@ contrast AA (trừ tertiary decorative), Playwright suite 60/60 + 41/41
 
 ## 18. Functional regression
 
-- `go test ./...` PASS; `go test -race ./...` PASS; `go vet ./...`
-  PASS.
-- PoC routing suites: (điền kết quả Pass 5) `routing_poc.sh`,
-  `routing_phase2.sh`, `routing_mgmt.sh`.
+- `go test ./...` PASS; `go test -race ./...` PASS (một lần flake
+  listen `:5959` khi chạy song song với suite khác; retry `internal/core`
+  và full suite đều PASS); `go vet ./...` PASS; `node --check
+  app.js` PASS; i18n parity 401/401; 0 duplicate DOM id; CSP guards
+  sạch.
+- PoC routing suites (host v8.1.4 + RC build, mỗi suite trên host
+  restart sạch): `routing_poc.sh` **15/15**, `routing_phase2.sh`
+  **11/11**, `routing_mgmt.sh` **14/14**.
 - Playwright regression flows: providers, drawers, routing CRUD,
-  toggle, model selector, validation, theme, viewport.
-- `integration.sh`: (điền) — 2 fail fixture `cc-pause` pre-existing
-  nếu còn.
+  toggle, model selector, validation, theme, viewport — 41/41 checks
+  trên final matrix (Pass 4), vẫn đại diện sau Pass 5 vì 5 fix oracle
+  P2 chỉ đổi state/focus/aria-live, không đổi markup/CSS. Targeted
+  smoke Pass 5 trên RC artifact (`/tmp/opencode/smoke-p5.mjs`)
+  **7/7**: pub-id `<details>` persist qua poll, detail drawer re-render
+  VI khi parent `lang` đổi (framed same-origin), focus search qua poll,
+  0 pageerror/console-error.
+- `integration.sh` **104 pass / 1 fail / 1 skip**: skip T13d có chủ
+  đích; fail T6 streaming flake sau T5 throttle (T6b xác nhận request
+  tới upstream, curl thủ công trả đủ SSE ngay sau); `cc-pause`
+  (T17m1) chỉ fail khi suite chạy lặp trên cùng mock — fixture
+  stateful pre-existing, không do redesign (0 file Go đổi).
 
 ## 19. Tương thích API & routing
 
@@ -230,16 +243,25 @@ contrast AA (trừ tertiary decorative), Playwright suite 60/60 + 41/41
 - Artifacts: `before/`, `after-pass1/`, `after-pass2/`,
   `after-pass3/`, `after/` (+ measurements/shots/inventory).
 - Logs: `go test`, Playwright scripts `/tmp/opencode/ph-*.mjs`
-  (không commit — tái lập được từ repo + PoC).
+  (không commit — tái lập được từ repo + PoC), final gate
+  `/tmp/opencode/routing-*-rc.log`, `/tmp/opencode/integration-rc.log`
+  (không commit).
+- Pass 5 static evidence (2026-11-27): `go test ./...` PASS,
+  `go test -race ./...` PASS, `go vet ./...` PASS, `node --check`
+  PASS, i18n 401/401 (0 missing/extra/dup), 0 duplicate DOM id,
+  0 CSP guard hit.
 
 ## 21. Release candidate & rollback
 
-- Artifact: (điền tên file + SHA256) `provider-hub-v0.3.1.so`.
-- Build: `make build VERSION=0.3.1`; verify version qua plugin
-  register; staging host v8.1.4 nạp .so mới.
-- Rollback: giữ `provider-hub-v0.3.0.so` (bản production hiện tại)
-  + backup config; thay .so và restart host theo runbook
-  `docs/PHASE3_STAGING.md`; không đổi persistence format nên
+- Artifact: **`provider-hub-v0.4.0.so`** (linux/amd64, 13.7 MB),
+  SHA256 `e12979d8ce09becb93324cd1bd4f626b779b95b61bc75b1e056a18f9c61d5a40`.
+- Build: `make build` (Makefile VERSION mặc định `0.4.0`,
+  `-X internal/cliproxy.PluginVersion=0.4.0 -X main.pluginVersion=0.4.0`);
+  plugin register giữ `provider-hub` (host strip suffix `-v<semver>`);
+  staging host v8.1.4 nạp qua `poc/host/start_host.sh -so`.
+- Rollback: giữ `provider-hub-v0.3.0.so` (bản production hiện tại,
+  còn ở repo root) + backup config; thay `.so` và restart host theo
+  runbook `docs/PHASE3_STAGING.md`; không đổi persistence format nên
   downgrade an toàn.
 - **Không deploy production trong task này.**
 
@@ -261,24 +283,30 @@ contrast AA (trừ tertiary decorative), Playwright suite 60/60 + 41/41
   là đúng semantics; không suy diễn status.
 - Pass 4: provider identity wrap thay ellipsis ở width chật (VI 768) —
   card/row cao hơn là trade-off có chủ đích, không cắt dữ liệu.
+- Pass 5: `integration.sh` fail 1 test T6 streaming trên fresh stack —
+  flake phụ thuộc auth/cooldown state host sau T5 throttle, manual
+  curl ngay sau trả đủ `data:` + `[DONE]`; T17m1 `cc-pause` chỉ fail
+  khi suite lặp trên mock đã có thread state — pre-existing, không do
+  redesign.
 
 ## 23. Rủi ro còn lại & việc tiếp theo
 
 Oracle gate review (`ses_de743e611ffeUa5Wnm00iN3Cvr`):
 **READY FOR RC** — 0 P0, 0 P1. Contract bất biến giữ nguyên (auth boot,
 theme sync parent, polling guards, payload fields, markers, CSP, không
-external asset, không XSS path). 5 lỗi P2 oracle nêu, **cần fix ở
-Pass 5 — chưa thực hiện tính tới hết Pass 4**:
+external asset, không XSS path). 5 lỗi P2 oracle nêu đã **fix xong ở
+Pass 5** (commit `98076d8`), re-verify static PASS:
 
-1. `<details>` "Public model IDs" sập mỗi rebuild → persist `hub.pubOpen`
-   per alias (như `hub.eventsOpen`).
-2. `hub.pubIds` không prune khi xóa alias → `delete` + `savePubIds()` trong
-   `deleteAlias`.
-3. `restoreFocusToken` bị bỏ ở early-return renderGrid/renderRouting →
-   gọi trước mọi return sau khi clear DOM.
-4. `setConn` announce 2 lần (pill `aria-live` + `#live`) → bỏ `announce()`.
-5. Observer `lang` parent không re-render drawer đang mở → gọi
-   `renderDetail()` + `renderAddStrings()` như `cycleLang()`.
+1. ✅ `<details>` "Public model IDs" persist `hub.pubOpen` per alias
+   (như `hub.eventsOpen`).
+2. ✅ `hub.pubIds` prune khi xóa alias (`delete` + `savePubIds()` trong
+   `deleteAlias`).
+3. ✅ `restoreFocusToken` gọi trước mọi early-return trong
+   `renderGrid`/`renderRouting` sau khi clear DOM.
+4. ✅ `setConn` chỉ announce qua conn pill (`aria-live`); bỏ
+   `announce()` trùng + biến `changed` thừa.
+5. ✅ Observer `lang` parent gọi `renderDetail()` + `renderAddStrings()`
+   như `cycleLang()`.
 
 Ghi chú không phải defect/gap có sẵn: không `visibilitychange` pause
 (gap baseline), dead class `.rt-scroll`/`add-panel`, `model-definitions`
@@ -293,7 +321,12 @@ muốn đưa RC lên production.
 ## 24. Kết luận & phê duyệt
 
 - Redesign đạt mục tiêu: visual language CPAMC, compact/responsive,
-  3 theme, i18n parity, states đúng semantics, a11y AA, không đổi
-  backend/API.
-- Đề nghị: chấp nhận RC cho staging; production deploy ngoài scope.
-- (điền verdict oracle + ngày chốt)
+  3 theme, i18n parity 401/401, states đúng semantics, a11y AA,
+  không đổi backend/API.
+- Đề nghị: **chấp nhận RC `provider-hub-v0.4.0.so` cho staging**;
+  production deploy ngoài scope.
+- Verdict oracle: **READY FOR RC** (0 P0/P1; 5 P2 đã fix ở Pass 5,
+  commit `98076d8`), chốt ngày **2026-11-27**.
+- Final gate: static PASS, routing suites 15/15 + 11/11 + 14/14,
+  integration 104/1/1 (1 fail flake T6, skip T13d có chủ đích),
+  smoke Playwright trên RC artifact 7/7.

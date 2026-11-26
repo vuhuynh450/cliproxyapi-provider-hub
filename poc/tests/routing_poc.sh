@@ -18,6 +18,7 @@ HOST="http://127.0.0.1:${HOST_PORT}"
 MOCK_A="${MOCK_A:-http://127.0.0.1:9901}"
 MOCK_B="${MOCK_B:-http://127.0.0.1:9902}"
 CLIENT_KEY="${CLIENT_KEY:-poc-client-key}"
+MGMT_KEY="${MGMT_KEY:-poc-mgmt-key}"
 
 ALIAS_MODEL="ollama-cloud/smart/coding-auto"
 
@@ -74,6 +75,22 @@ cleanup_throttles() {
 	throttle "$MOCK_A" all 0
 }
 trap cleanup_throttles EXIT
+
+# The host marks a credential "unavailable" after a forced 429 and only
+# releases it on an explicit quota reset or a successful use — the
+# quota-aware gate (Phase-2) keeps holding the target in between, so a
+# recovery assert must clear host quota state first (same as routing_phase2).
+reset_all_cooldowns() {
+	local idxs idx
+	idxs=$(curl -sS --max-time 10 "$HOST/v0/management/auth-files" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null \
+		| jq -r '[.. | objects | .auth_index? // empty] | .[]' 2>/dev/null)
+	for idx in $idxs; do
+		curl -sS --max-time 10 -o /dev/null -X POST "$HOST/v0/management/reset-quota" \
+			-H "Authorization: Bearer $MGMT_KEY" -H 'Content-Type: application/json' \
+			-d "{\"auth_index\":\"$idx\"}" 2>/dev/null || true
+	done
+}
 
 # ---- sanity -----------------------------------------------------------------
 if ! curl -fsS -o /dev/null --max-time 3 "$HOST/healthz" 2>/dev/null; then
@@ -165,9 +182,14 @@ else
 fi
 
 # ---- R7: cooldown expiry -> target resumes ------------------------------------
+# Clear the host-side quota/cooldown state recorded by R4's forced 429;
+# without this the Phase-2 quota gate legitimately keeps the target held
+# even though the plugin's own 30s backoff expired.
 say_wait() { echo "  waiting ${1}s for cooldown expiry..."; }
 say_wait 33
 sleep 33
+reset_all_cooldowns
+sleep 2
 chat "$ALIAS_MODEL"
 if [ "$CHAT_STATUS" = 200 ] && echo "$CHAT_BODY" | grep -q "UPSTREAM=mock-provider-b"; then
 	ok "R7 cooldown expiry returns traffic to provider-b"

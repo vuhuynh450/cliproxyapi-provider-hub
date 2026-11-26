@@ -1,10 +1,11 @@
 # UI/UX Redesign — Test Report
 
 Baseline: commit `219e685` (v0.3.0-dev). Redesign passes committed:
-`6176e88` (Pass 1), `8eb021e` (Pass 2), `d7bc51f` (Pass 3); Pass 4
-visual QA đang ở working tree (chưa commit). PoC stack: host `cli-proxy-api`
-v8.1.4 (`/tmp/opencode/cliproxy-8.1.4/cli-proxy-api`), mocks :9901–9903,
-mgmt key `poc-mgmt-key`; Playwright 1.65 + Chromium headless.
+`6176e88` (Pass 1), `8eb021e` (Pass 2), `d7bc51f` (Pass 3), `9f1693f`
+(Pass 4), `98076d8` (oracle P2 + Pass 5 harness fix). PoC stack: host
+`cli-proxy-api` v8.1.4 (`/tmp/opencode/cliproxy-8.1.4/cli-proxy-api`),
+mocks :9901–9903, mgmt key `poc-mgmt-key`; Playwright 1.65 + Chromium
+headless.
 
 ## 1. Baseline (trước redesign)
 
@@ -26,6 +27,7 @@ mgmt key `poc-mgmt-key`; Playwright 1.65 + Chromium headless.
 | 2 | Drawers + routing chain + route editor | same static set ✅ | 40/40 checks (`/tmp/opencode/ph-pass2.mjs`): drawer body-only scroll, footer visible, full-width 390, alias toggle optimistic on/off, events expand, copy public id, validation alias/duplicate/per-row + first-invalid focus, reasoning gating + provider autofill, edit prefill, VI "Model chính"/"Dự phòng" | `artifacts/ui-redesign/after-pass2/` 34 PNG + measurements/shots |
 | 3 | States + theme + responsive + a11y | node --check ✅, `go test ./internal/management` ✅, `go vet` ✅, `make build` ✅, 0 pageerror/console-error | **60/60 checks** (`/tmp/opencode/ph-pass3.mjs`): toast top-center + không đè header/drawer head, reason humanized + title raw, master off note/pill/card dim/public IDs cache + restore, events labels + recent-only + mobile flow, tablist 3×2 sticky 360/390, detail/route drawer full-width + footer, theme 3 × 1440/768/390 + deep 360/390 + 1024/1920 no overflow, focus qua poll, aria-busy, menu aria-controls, VI new labels + events, framed hides controls | `artifacts/ui-redesign/after-pass3/` 50 PNG + measurements/shots |
 | 4 | Visual QA final + fixes | node --check ✅ (`app.js`), `go test ./internal/management` ✅, `go vet` ✅, `make build VERSION=0.3.0` ✅; i18n 401/401; 0 pageerror/console-error | **41/41 checks** (`/tmp/opencode/ph-final.mjs`): matrix providers grid/list × dark/light/white × 1440/768/390 + 1024/360, routing chain/events/master-off/empty × 3 theme × 3 width, detail 6 tab 1440/390, add drawer, route create/edit × 3 theme + 390, toast over drawer 1440/390, validation, discard, empty search, skeleton providers+routing, status pills Stale/Error/Disabled/Unknown, auth EN/VI, framed live sync, paused-reload public IDs, EN+VI; truncation sweep 18 combo EN + 11 combo EN/VI = 0; toast center 360–1920 | `artifacts/ui-redesign/after/` **108 PNG** + measurements/shots/INVENTORY |
+| 5 | Oracle P2 + RC final gate | `go test ./...` ✅, `go test -race ./...` ✅ (một lần flake listen :5959 khi chạy song song; retry `internal/core` + full suite PASS), `go vet ./...` ✅, `node --check` ✅, i18n 401/401 (0 missing/extra/dup), 0 dup DOM id, CSP guards 0, `make build` (VERSION mặc định 0.4.0) ✅ | 41/41 final matrix từ Pass 4 vẫn đại diện (5 fix P2 chỉ đổi state/focus/aria-live, không đổi markup hay CSS) + targeted smoke `/tmp/opencode/smoke-p5.mjs` **7/7** trên RC artifact: pub-id `<details>` persist qua poll, detail drawer re-render VI khi parent `lang` đổi (framed), focus qua poll, 0 pageerror/console-error | `provider-hub-v0.4.0.so` SHA256 `e12979d8…c61d5a40`; `routing_poc.sh` 15/15, `routing_phase2.sh` 11/11, `routing_mgmt.sh` 14/14; `integration.sh` 104/1/1; log `/tmp/opencode/*-rc.log` + `smoke-p5.mjs` |
 
 ## 3. i18n parity
 
@@ -56,9 +58,24 @@ technical term/placeholder.
 
 ## 5. Functional regression (backend không đổi)
 
-- Routing mgmt API chưa thay đổi → `poc/tests/routing_mgmt.sh`,
-  `routing_poc.sh`, `routing_phase2.sh` kỳ vọng PASS (chạy lại Pass 5).
-- `go test -race ./...` và `integration.sh` chạy lại ở Pass 5 (final gate).
+Final gate Pass 5, cùng build `provider-hub-v0.4.0.so` trên host v8.1.4.
+Mỗi suite chạy trên host restart sạch (plugin state + fixture reset):
+
+| Gate | Kết quả | Ghi chú |
+|---|---|---|
+| `poc/tests/routing_poc.sh` | **15/15 PASS** | R7 recovery cần `reset-quota` sau 429 (host giữ auth `Unavailable`); harness bổ sung `reset_all_cooldowns` đúng sequence Phase-2, assert giữ nguyên |
+| `poc/tests/routing_phase2.sh` | **11/11 PASS** | half-open single-flight, quota gate, backoff step 2, usage/stream_read |
+| `poc/tests/routing_mgmt.sh` | **14/14 PASS** | alias CRUD qua management API + publish/retract `/v1/models` |
+| `poc/tests/integration.sh` | **104 pass / 1 fail / 1 skip** | skip T13d có chủ đích (host reload không harness được); fail T6 streaming flake sau T5 throttle, T6b xác nhận request tới upstream và manual curl sau đó trả đủ `data:` + `[DONE]`; T17m1 `cc-pause` fixture stateful (`threadId` đã dùng) khi chạy suite lần 2 |
+| `go test ./...` | **PASS** | toàn repo |
+| `go test -race ./...` | **PASS** | flake listen `:5959` khi chạy song song với suite khác; retry `internal/core` + full đều PASS |
+| `go vet ./...` | **PASS** | — |
+
+Root cause T6/T17m1 đã kiểm chứng là **không phải regression UI**: diff
+redesign chỉ chạm `internal/management/assets/*`, `docs/`, `Makefile`
+(version), `poc/tests/routing_poc.sh` (harness) — không có thay đổi
+Go/API/routing. T6 phụ thuộc auth/cooldown state sau T5 (host-side), T17m1
+phụ thuộc mock thread state; cả hai tái hiện độc lập với build UI.
 
 ## 6. Known issues / limitations
 

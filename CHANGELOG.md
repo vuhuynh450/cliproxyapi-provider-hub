@@ -4,6 +4,76 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-11-27
+
+### Changed — Management UI redesign (CPAMC visual language)
+
+- **Design system**: warm-neutral palette, 3 theme (`light`, `white`,
+  `dark`) đồng bộ parent `data-theme` qua `MutationObserver`; token
+  spacing/typography/radius/elevation/z-index; WCAG AA cho toàn bộ text
+  và control (light theme sửa 4 cặp contrast fail của baseline).
+- **Shell**: header gọn với conn pill thật từ API, segmented tabs
+  providers/routing (persist `sessionStorage`), page header theo ngữ
+  cảnh, toast top-center dưới chrome đang hiển thị.
+- **Providers dashboard**: toolbar search/filter chips, grid auto-fill
+  co giãn 300–320px, card/list view (persist), menu trong layer stack,
+  empty/skeleton/`aria-busy`, status Active/Stale/Error/Disabled/
+  Unknown đúng semantics; card/list hiển thị identity dạng wrap (không
+  cắt dữ liệu).
+- **Provider drawer**: sheet 2 cột desktop / full-width mobile, sticky
+  header/footer, chỉ body scroll; tab segmented (6 tab CC, 5 tab
+  non-CC); Overview def-list + account card; Models search/count/copy;
+  Keys masked/copy/add; Quota `.qbar`; Settings dirty guard; Account
+  connect lifecycle giữ nguyên contract.
+- **Routing dashboard**: alias card = **priority chain** (priority dot +
+  connector + per-target status dot/pill: Available/Cooldown/Quota/
+  Recovering/Unknown/Disabled), status pill + toggle optimistic rollback,
+  copy public ID, overflow menu, master switch với note/pill Tạm dừng,
+  public IDs `<details>` persist per alias; events responsive, reason
+  humanized (JSON → message, raw giữ ở title), event/status label không
+  trùng lặp.
+- **Virtual model drawer**: General/Targets/Advanced, model datalist +
+  clear, provider select + autofill, reasoning chỉ bật khi model
+  definition khai báo, move/remove/add target, validation đầy đủ +
+  first-invalid focus, dirty guard, edit prefill + alias immutable.
+- **States/a11y**: `aria-busy` grid/summary/routing/quota, focus
+  restore qua poll rebuild (`data-fid`), menu `aria-controls` + pause
+  poll khi menu mở, touch targets ≥40px, tablist 3×2 sticky ≤639,
+  announce save/refresh/connect/routing toggle, 0 overflow
+  360–1920.
+- **i18n**: EN + VI parity **401/401** key, 0 placeholder mismatch;
+  thuật ngữ kỹ thuật/brand giữ nguyên.
+- **Hardening (oracle P2)**: public-ID disclosure state persist theo
+  alias, prune cache khi xóa alias, focus restore trên mọi nhánh
+  render, bỏ announce trùng ở conn pill, observer `html lang` re-render
+  drawer đang mở.
+
+### Verification (host CLIProxyAPI **v8.1.4**, staging PoC)
+
+- `go test ./...` PASS; `go test -race ./...` PASS; `go vet ./...` PASS;
+  `node --check app.js` PASS; CSP guards sạch (`</script`, `</style`,
+  `localStorage.setItem` = 0 trong assets).
+- Visual QA: **108 PNG** final matrix (providers/routing/drawers/states
+  × light/white/dark × 1440/768/390 + 1024/360), **41/41 Playwright
+  checks**, 0 overflowX, 0 pageerror/console-error; before/after trong
+  `artifacts/ui-redesign/` (gitignored).
+- Routing suites: `routing_poc.sh` **15/15**, `routing_phase2.sh`
+  **11/11**, `routing_mgmt.sh` **14/14**; `integration.sh` **104 pass /
+  1 fail / 1 skip** — T6 streaming flake + T17m1 `cc-pause` fixture
+  stateful, cả hai không đổi bởi redesign (không có thay đổi Go/API).
+- Không đổi endpoint/payload/persistence format/public model IDs/auth
+  contract.
+
+### Known limits
+
+- Banner "Attention needed" là text backend `/status issues` — không
+  dịch client-side.
+- Public IDs khi routing paused dùng last-known cache client-side
+  (`sessionStorage["provider-hub-pubids"]`, không ghi `localStorage`).
+- T6/T17m1 trong `integration.sh` là flake/fixture pre-existing của
+  PoC harness, không phải regression UI.
+- RC chỉ deploy staging; production deploy ngoài scope task này.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added — Smart Model Routing (phương án B: 1 plugin, `model.for_auth`)

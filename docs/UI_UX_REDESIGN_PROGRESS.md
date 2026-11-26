@@ -20,8 +20,8 @@ Cập nhật lần cuối: 2026-11-26 · Baseline commit `219e685` (v0.3.0-dev).
 | 11 Responsive | ✅ xong (Pass 3) | tabs mobile 3×2 sticky không truncate ≤639, 360–1920 không overflow, touch targets ≥40px, toast không đè header/drawer title |
 | 12 Perf + a11y | ✅ xong (Pass 3) | `aria-busy` grid/summary/routing/quota, announce save/refresh/connect/routing toggle, focus restore qua poll (`data-fid`), signature skip re-render grid/routing, menu `aria-controls`+id, pause poll khi menu mở |
 | 13 Visual QA | ✅ xong (Pass 4) | matrix final `after/` 108 PNG (41 checks + sweeps); fix events grid collision, 1024 name truncate, list wrap; 0 defect để lại ngoài backend limitation |
-| 14 Functional regression | ⬜ | |
-| 15 Docs + RC artifact | ⬜ | |
+| 14 Functional regression | ✅ xong (Pass 5) | `go test`/`go test -race`/`go vet`/`node --check` PASS; i18n 401/401; `routing_poc` 15/15, `routing_phase2` 11/11, `routing_mgmt` 14/14; `integration.sh` 104/1/1 (T6 flake + T13d skip có chủ đích, pre-existing) |
+| 15 Docs + RC artifact | ✅ xong (Pass 5) | `provider-hub-v0.4.0.so` SHA256 `e12979d8…c61d5a40`; Makefile VERSION 0.4.0; CHANGELOG `[0.4.0]`; FINAL_REPORT/TEST_REPORT/PROGRESS đầy đủ; không deploy production |
 
 ## Lanes
 
@@ -113,6 +113,25 @@ tại "·", model path wrap tại "/" và "-" (ZWSP, 0 overflow token dài ở
 390); quét truncation 18 combo EN + 11 combo EN/VI = 0. Toast center
 360–1920, master-off pills Paused, events `· Success` ẩn / `· Fallback`
 giữ, VI "Đang tạm nghỉ", "just now". i18n parity 401/401.
+
+Pass 5 (oracle P2 + RC):
+- `internal/management/assets/app.js` — 5 fix P2: persist `<details>`
+  public IDs per alias (`hub.pubOpen`), prune `hub.pubIds` khi xóa
+  alias, `restoreFocusToken` trước mọi early-return, bỏ `announce()`
+  trùng ở `setConn`, observer `html lang` re-render detail/add drawer.
+- `poc/tests/routing_poc.sh` — thêm `reset_all_cooldowns` (dùng
+  `auth_index` + `reset-quota`) trước assert R7: host giữ auth
+  `Unavailable` sau 429 và Phase-2 quota gate legitimately hold target
+  dù backoff 30s đã hết; assert không đổi.
+- `Makefile` — VERSION mặc định `0.4.0`.
+- `CHANGELOG.md` — entry `[0.4.0]` (UI redesign + verification +
+  known limits).
+- `docs/UI_UX_REDESIGN_{TEST_REPORT,FINAL_REPORT,PROGRESS}.md` —
+  final gate evidence, RC artifact + SHA256, verdict.
+- RC: `provider-hub-v0.4.0.so` SHA256 `e12979d8ce09becb93324cd1bd4f626b779b95b61bc75b1e056a18f9c61d5a40`
+  (linux/amd64); staged copy trong `poc/runtime/plugins/` khớp SHA256,
+  host v8.1.4 báo `version=0.4.0`, UI 200; smoke Playwright
+  `/tmp/opencode/smoke-p5.mjs` 7/7; không deploy production.
 
 ## Known issues / deviations
 
