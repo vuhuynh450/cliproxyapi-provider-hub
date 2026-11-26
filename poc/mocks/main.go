@@ -94,8 +94,13 @@ type server struct {
 	// throttle maps raw key -> forced HTTP status (Phase-2 stability: lets
 	// a test pin e.g. both keys of one instance to 429/503 until cleared).
 	// throttleAll applies the same status to every key; 0 disables.
-	throttle    map[string]int
-	throttleAll int
+	// throttleRetry/throttleAllRetry carry the Retry-After seconds sent
+	// with a forced 429 (0 -> the 1s default).
+	throttle         map[string]int
+	throttleAll      int
+	throttleRetry    map[string]int
+	throttleAllRetry int
+
 	// balanceCalls counts /api/balance hits per masked key (quota tests).
 	balanceCalls map[string]int
 	// openStreams counts SSE handlers currently inside stream(); the
@@ -586,9 +591,13 @@ func (s *server) handleDebugBalanceCalls(w http.ResponseWriter, _ *http.Request)
 // throttleRequest is the /__debug/throttle payload. key selects one
 // credential ("all" = every key); status 0 clears that key's override.
 // Cleared overrides also drop the one-shot 429 memory so fixtures re-arm.
+// retry_after overrides the Retry-After header emitted with a forced 429
+// (default 1s); larger values let tests exercise the host conductor's
+// next_retry_after / the plugin's quota-aware recovery gate.
 type throttleRequest struct {
-	Key    string `json:"key"`
-	Status int    `json:"status"`
+	Key        string `json:"key"`
+	Status     int    `json:"status"`
+	RetryAfter int    `json:"retry_after"`
 }
 
 func (s *server) handleDebugThrottle(w http.ResponseWriter, r *http.Request) {
@@ -609,10 +618,13 @@ func (s *server) handleDebugThrottle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if key == "all" {
 		s.throttleAll = req.Status
+		s.throttleAllRetry = req.RetryAfter
 	} else if req.Status == 0 {
 		delete(s.throttle, key)
+		delete(s.throttleRetry, key)
 	} else {
 		s.throttle[key] = req.Status
+		s.throttleRetry[key] = req.RetryAfter
 	}
 	if req.Status == 0 {
 		delete(s.fired, key)
@@ -629,6 +641,20 @@ func (s *server) throttleStatus(key string) int {
 		return st
 	}
 	return s.throttleAll
+}
+
+// throttleRetryAfter returns the Retry-After seconds for key's forced
+// 429 (per-key override over the all-key override over the 1s default).
+func (s *server) throttleRetryAfter(key string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.throttleRetry[key]; ok && v > 0 {
+		return v
+	}
+	if s.throttleAllRetry > 0 {
+		return s.throttleAllRetry
+	}
+	return 1
 }
 
 // handleDebugCCPlan reads/sets the planId the Command Code billing
@@ -758,6 +784,8 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 
 	// Streaming failure fixtures (model-name triggers, like "m-429"):
 	//   m-stream-err        -> one normal chunk, then data: {"error": ...}, close
+	//   m-stream-err0       -> error document as the FIRST chunk (200 + errdoc)
+	//   m-stream-empty      -> stream ends immediately ([DONE], no content)
 	//   m-stream-hang       -> headers + one chunk, then hold until disconnect
 	//   m-stream-hang0      -> headers only (silent stream; no chunks)
 	//   m-stream-slow       -> 20 chunks at 500ms each (client-abort fixture)
@@ -766,6 +794,22 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 	//   m-stream-partial    -> good chunk, then a truncated frame, EOF
 	//   m-stream-disconnect -> good chunk, then the TCP connection dies
 	switch req.Model {
+	case "m-stream-err0":
+		// Upstream answered 200 then surfaced the failure inside the
+		// stream: the first chunk IS an error document (quota phrasing
+		// exercises the 429 classifier).
+		fmt.Fprint(w, `data: {"error":{"message":"insufficient_quota: monthly cap hit","type":"insufficient_quota"}}`+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
+	case "m-stream-empty":
+		// Stream commits nothing: [DONE] before any payload chunk.
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return
 	case "m-stream-err":
 		sendChunk(w, flusher, req.Model, deltaFor(0, "PARTIAL_OK"))
 		fmt.Fprint(w, `data: {"error":{"message":"upstream boom","type":"server_error"}}`+"\n\n")
@@ -952,7 +996,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if st := s.throttleStatus(key); st != 0 {
 		status = st
 		if st == http.StatusTooManyRequests {
-			w.Header().Set("Retry-After", "1")
+			w.Header().Set("Retry-After", strconv.Itoa(s.throttleRetryAfter(key)))
 		}
 		writeJSON(w, status, map[string]string{"error": fmt.Sprintf("mock forced status %d", st)})
 		return
@@ -1665,6 +1709,7 @@ func main() {
 		caps:          map[string][]string{},
 		fired:         map[string]bool{},
 		throttle:      map[string]int{},
+		throttleRetry: map[string]int{},
 		balanceCalls:  map[string]int{},
 		v1Only:        map[string]bool{},
 		tagOnly:       map[string]bool{},

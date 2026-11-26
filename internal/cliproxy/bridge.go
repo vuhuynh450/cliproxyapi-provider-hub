@@ -3,6 +3,7 @@ package cliproxy
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
@@ -84,14 +85,19 @@ type hostLogRequest struct {
 }
 
 // hostAuthFileEntry is the host.auth.list response entry subset
-// (HostAuthFileEntry, auth_callbacks.go).
+// (HostAuthFileEntry, pluginapi/types.go). unavailable/next_retry_after
+// carry the host conductor's cooldown state — the smart-routing quota
+// gate reads them to hold a target until a credential can serve again.
 type hostAuthFileEntry struct {
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Provider  string `json:"provider"`
-	Label     string `json:"label"`
-	Disabled  bool   `json:"disabled"`
-	AuthIndex string `json:"auth_index"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Path           string    `json:"path"`
+	Provider       string    `json:"provider"`
+	Label          string    `json:"label"`
+	Disabled       bool      `json:"disabled"`
+	Unavailable    bool      `json:"unavailable"`
+	NextRetryAfter time.Time `json:"next_retry_after"`
+	AuthIndex      string    `json:"auth_index"`
 }
 
 type hostAuthListResponse struct {
@@ -145,7 +151,14 @@ func (b *HostBridge) AuthList() ([]auth.FileEntry, error) {
 	}
 	out := make([]auth.FileEntry, 0, len(resp.Files))
 	for _, f := range resp.Files {
-		out = append(out, auth.FileEntry{Name: f.Name, Path: f.Path})
+		out = append(out, auth.FileEntry{
+			Name:           f.Name,
+			Path:           f.Path,
+			Provider:       f.Provider,
+			Disabled:       f.Disabled,
+			Unavailable:    f.Unavailable,
+			NextRetryAfter: f.NextRetryAfter,
+		})
 	}
 	return out, nil
 }

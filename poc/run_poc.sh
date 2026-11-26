@@ -114,7 +114,7 @@ sleep 0.3
 	-keys oc-key-1,oc-key-2,oc-key-3 -models m1,m2,m3 > "$RUNTIME/mock-9901.log" 2>&1 &
 STARTED_PIDS+=($!)
 "$MOCK_BIN_DIR/mock-upstream" -name mock-provider-b -port 9902 \
-	-keys pb-key-1 -models m1 > "$RUNTIME/mock-9902.log" 2>&1 &
+	-keys pb-key-1 -models m1,m-stream-err0 > "$RUNTIME/mock-9902.log" 2>&1 &
 STARTED_PIDS+=($!)
 # mock-commandcode :9903 — Command Code surface (CC-2): /alpha/generate,
 # /provider/v1/{chat/completions,messages}, /alpha/{whoami,billing/*,

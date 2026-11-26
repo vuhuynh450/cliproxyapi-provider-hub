@@ -152,7 +152,8 @@ func New(host Host, version string, opts Options) *Service {
 			inst, _, err := s.exec.CheckBinding(req)
 			return inst, err
 		},
-		Logf: s.logf,
+		AuthList: s.host.AuthList,
+		Logf:     s.logf,
 	})
 	s.catalogRev.Store(uint64(time.Now().UnixNano()))
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
@@ -245,6 +246,10 @@ func (s *Service) applyEffective(cfg config.Config, baseYAML []byte, issues []Is
 	s.mu.Lock()
 	s.snap.Store(snap)
 	s.mu.Unlock()
+
+	// Cooldown state survives reconfigures; drop only records whose
+	// (provider,model) is no longer an enabled target.
+	s.router.Prune(cfg.Routing)
 
 	// Discovery loops skip disabled instances: their credentials are
 	// retracted so discovery results would publish nothing.

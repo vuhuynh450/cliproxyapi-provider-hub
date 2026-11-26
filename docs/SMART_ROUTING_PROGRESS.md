@@ -32,4 +32,20 @@
   - **Fix phát hiện từ PoC**: host `thinking.ApplyThinking` strip `reasoning_effort` cho model không khai báo `Thinking` → catalog khai báo `Thinking{Levels:[none…max], DynamicAllowed}` cho alias + target có reasoning override.
   - Regression `integration.sh`: 104/106; 2 fail là fixture `cc-pause` stateful (:9903), không liên quan routing.
 
-## Phase 2+ — chưa bắt đầu
+## Phase 2 — Smart Routing Core (DONE — PoC 11/11 + regression 15/15)
+
+Implement xong toàn bộ must-have: `targetState{until,probing,failures}` keyed `provider\x00model`; `backoff = max(retryAfter, min(30s<<failures, 300s))`; `admit()` CAS claim probe + `Prune()` mỗi reconfigure. Quota gate tại cooldown-expiry: `host.auth.list` single-flight ≥5s, hold tới `next_retry_after` sớm nhất (floor 30s, cap 300s); candidates = auth minted của instance (`provider-hub-<inst>-*`) hoặc provider-pinned; zero candidates/auth.list lỗi → fail-open. `Retry-After` parse từ success-envelope headers trên non-2xx. Stream: first-chunk errdoc + empty-done → pre-commit fallback; quota-phrase regex → 429; `context canceled` → no-cooldown. `targets[].provider` → `forced_provider`; `Format`/`SourceFormat` → `entry_protocol`. `overlay.routing` merge/persist; spec invalid → base routing + issue. History ring 256 + `/status.routing.recent` + `stream_reads`.
+
+Oracle design review DONE (ses_de8aa7446ffeBcLWlAwowG7TsJ). Decisions: shared cooldown per `(provider|model)`; exp backoff 30s→300s + reset-on-success; half-open = 1 request thật đầu sau cooldown (CAS single-flight, anti-probe-storm); lazy `host.auth.list` single-flight tại cooldown-expiry (extend tới next_retry_after, không tự clear); Retry-After từ success-envelope headers; first-chunk error-doc check pre-commit; `targets[].provider`→`forced_provider`; **overlay.Routing** (spec gap — mgmt writes phải sống qua restart); history ring 256 in-memory. Defer: auth_id pinning, per-protocol bodies, reset_cooldown admin.
+
+Verify-gates chặn ship: usage double-count trên nested exec (P2-R7 PASS: success +1, recent_requests +0); stream_read pull-rate (P2-R8 PASS: ~6 reads/stream — no busy-poll); reasoning_effort trên native target (defer — không có native provider trong PoC).
+
+Checkpoint commit `1b49f2e`. Gaps PoC → production:
+
+- Error classification đủ taxonomy (quota/ratelimit/credential/auth/transient/network/timeout/invalid/context-length/capability/content-policy/cancel/unknown).
+- Recovery: bounded exponential backoff + half-open single-flight + ưu tiên `host.auth.list.next_retry_after`/quota reset khi có; no probe storm.
+- Streaming: map entry/exit protocol từ Format/SourceFormat (hiện hardcode openai); preserve tool calls, usage chunks; mid-stream failure → terminate clean.
+- Config đầy đủ spec §6.1: recovery policy, fallback-on list, auto-failback, respect-quota-reset, per-target enabled/reasoning/provider.
+- History bounded ring buffer (đã có skeleton) + status + concurrency race-safe.
+- Oracle gate review cho design (state machine, recursion, streaming, quota semantics) trước khi implement rộng.
+- Production naming note: client dùng `<instance>/smart/coding-auto` → đề xuất OpenCode model id tương ứng.

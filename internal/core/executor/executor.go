@@ -66,6 +66,12 @@ type ExecRequest struct {
 	// HostCallbackID carries the host_callback_id from the inbound request;
 	// the upstream call is bound to it so host-side cancellation works.
 	HostCallbackID string
+	// Format is the target protocol format of Payload (what the prepared
+	// body is written in). SourceFormat is the original client format of
+	// OriginalRequest. The smart router derives the nested execution's
+	// entry_protocol from them (empty defaults to "openai").
+	Format       string
+	SourceFormat string
 }
 
 // ExecResponse is a non-streaming executor result.

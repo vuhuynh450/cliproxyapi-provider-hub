@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // ProviderID is the auth provider key and executor identifier claimed by
@@ -52,8 +53,17 @@ type ParsedAuth struct {
 
 // FileEntry is the subset of host.auth.list entries the plugin needs.
 type FileEntry struct {
-	Name string
-	Path string
+	Name     string
+	Path     string
+	Provider string
+	// Disabled/Unavailable carry the credential's serving state; the
+	// smart-routing quota gate keeps a target cooled while every
+	// credential that could serve it is still down.
+	Disabled    bool
+	Unavailable bool
+	// NextRetryAfter is the host's earliest retry hint for an
+	// unavailable credential (zero when absent or elapsed).
+	NextRetryAfter time.Time
 }
 
 // ParseFile decodes a credential document. It returns (nil, nil) when the

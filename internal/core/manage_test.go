@@ -16,6 +16,7 @@ import (
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
@@ -255,6 +256,68 @@ func TestMgmtOverlaySurvivesReconfigure(t *testing.T) {
 	}
 	if !s.current().Config.Instances["provider-b"].Disabled {
 		t.Fatal("disabled state lost after reconfigure")
+	}
+}
+
+// TestMgmtOverlayRoutingMerge: an overlay-declared routing spec replaces
+// the base document's routing section; a rejected spec keeps the base.
+func TestMgmtOverlayRoutingMerge(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+	// Seed the overlay with a managed routing spec directly (the write
+	// path a future UI endpoint uses), then re-apply.
+	s.mgmtMu.Lock()
+	ov := s.loadOverlay()
+	ov.Routing = &config.RoutingSpec{
+		VirtualModels: map[string]config.VirtualModelSpec{
+			"managed-alias": {Targets: []config.RouteTargetSpec{
+				{Model: "ollama-cloud/m1", Provider: "xai"},
+			}},
+		},
+	}
+	if err := s.persistOverlay(ov); err != nil {
+		s.mgmtMu.Unlock()
+		t.Fatalf("persist: %v", err)
+	}
+	s.reapplyFromOverlay()
+	s.mgmtMu.Unlock()
+	rt := s.current().Config.Routing
+	vm := rt.VirtualModels["managed-alias"]
+	if !rt.Enabled || vm == nil || len(vm.Targets) != 1 ||
+		vm.Targets[0].Model != "ollama-cloud/m1" || vm.Targets[0].Provider != "xai" {
+		t.Fatalf("overlay routing not applied: %+v", rt.VirtualModels)
+	}
+	// Overlay routing survives a host reconfigure.
+	if err := s.Configure([]byte(testConfigYAML), true); err != nil {
+		t.Fatalf("reconfigure: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["managed-alias"] == nil {
+		t.Fatalf("overlay routing lost after reconfigure")
+	}
+	// A spec that fails validation is skipped (base routing wins) and
+	// surfaces a merge issue instead of wedging the config — same rule
+	// as a rejected managed instance.
+	s.mgmtMu.Lock()
+	ov = s.loadOverlay()
+	ov.Routing = &config.RoutingSpec{
+		VirtualModels: map[string]config.VirtualModelSpec{
+			"bad": {Targets: []config.RouteTargetSpec{{Model: "smart/recursive"}}},
+		},
+	}
+	_ = s.persistOverlay(ov)
+	s.reapplyFromOverlay()
+	s.mgmtMu.Unlock()
+	if s.current().Config.Routing.VirtualModels["managed-alias"] != nil {
+		t.Fatalf("invalid overlay routing must fall back to the base config routing")
+	}
+	var found bool
+	for _, iss := range s.current().Issues {
+		if iss.Field == "overlay.routing" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected overlay.routing issue: %+v", s.current().Issues)
 	}
 }
 

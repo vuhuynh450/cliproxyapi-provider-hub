@@ -1,17 +1,33 @@
-// Package router implements Phase-1 smart model routing: a virtual model
+// Package router implements Phase-2 smart model routing: a virtual model
 // alias ("<instance>/smart/<alias>") resolves to an ordered list of REAL
 // published model ids and each execution walks that list through the
 // host's own model executor (host.model.execute / execute_stream /
 // stream_read / stream_close). Fallback happens only before the first
-// emitted stream chunk; per-target cooldowns skip a failed target.
+// emitted stream chunk.
+//
+// Target health is tracked per (provider|model) key — a target naming an
+// explicit provider shares its cooldown with the same model id executed
+// under it, while the same model under another provider stays healthy.
+// Failures apply bounded exponential backoff (30s << failures, capped at
+// 5m, floored by the host's Retry-After hint) and reset on success. After
+// a cooldown expires the NEXT real request is the half-open probe: it
+// claims the slot via a CAS-style flag, concurrent requests treat the
+// target as still down (anti-probe-storm), and the outcome either clears
+// the state or applies the next backoff step.
+//
+// Recovery is quota-aware, lazily: the cooldown-expiry check refreshes
+// host.auth.list (single-flight, >=5s between fetches). When every auth
+// that can serve the target is still unavailable it extends the cooldown
+// to the earliest next_retry_after — the auth list never clears cooldown
+// by itself, a successful probe does.
 //
 // Error classification (host v8.1.4-verified): host callback failures
 // arrive as *upstream.HostError whose Code is always "host_call_failed" —
 // the meaningful signal is HTTPStatus (the conductor propagates the real
-// model-execution status, e.g. 429). Retry-After headers are not
-// forwarded on the error path, so a 429 cooldown defaults to 30s unless
-// the host emits retry_after_seconds. Non-2xx status_code results on a
-// success envelope are classified the same way.
+// model-execution status, e.g. 429). Retry-After is recovered from
+// success-envelope headers on non-2xx results (the error path drops it).
+// Stream-read errors arrive as flattened strings; a small classifier
+// maps quota/cancellation phrases onto the same classes.
 package router
 
 import (
@@ -21,27 +37,39 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
 // OpenAIProto is the translator format the plugin's executor declares
-// (executor_input_formats = chat-completions -> "openai"). Virtual-model
-// executions forward the executor payload verbatim, so both sides of the
-// nested execution are openai.
+// (executor_input_formats = chat-completions -> "openai"). It is the
+// fallback entry/exit protocol when the inbound request carries no
+// Format/SourceFormat.
 const OpenAIProto = "openai"
 
-// Cooldown bounds: quota failures (429) hold at least this long; every
-// other transient failure uses exactly this period. Phase 1 keeps a
-// single conservative floor — there is no upstream Retry-After on the
-// host error path, so 30s also covers the mock's 1s hints comfortably.
-const defaultCooldown = 30 * time.Second
+const (
+	// defaultCooldown is the backoff floor and the single-step period for
+	// generic transient failures.
+	defaultCooldown = 30 * time.Second
+	// maxCooldown bounds the exponential backoff (30s -> ... -> 300s).
+	maxCooldown = 300 * time.Second
+	// authListMinInterval rate-limits host.auth.list refreshes at
+	// cooldown-expiry evaluation (single-flight; a fresh snapshot is
+	// reused by every concurrent request).
+	authListMinInterval = 5 * time.Second
+	// historyCap bounds the in-memory route-decision ring buffer.
+	historyCap = 256
+)
 
 // Options wires a Router into the service.
 type Options struct {
@@ -53,10 +81,44 @@ type Options struct {
 	// snapshot (executor.CheckBinding) and returns its instance — the
 	// virtual model's prefix must match it.
 	CheckBinding func(executor.ExecRequest) (*config.Instance, error)
+	// AuthList lists host auth files (host.auth.list); used only at
+	// cooldown-expiry evaluation to keep a target held while every
+	// serving credential is still unavailable. Nil skips the gate.
+	AuthList func() ([]auth.FileEntry, error)
 	// Logf receives routing decisions (fallback, cooldown, exhaustion).
 	Logf func(level, format string, args ...any)
 	// Now is the clock (tests may freeze it).
 	Now func() time.Time
+}
+
+// targetState is the recorded health of one (provider|model) target.
+// An entry exists only while the target is down or being probed — a
+// successful probe removes it (HEALTHY is the absence of an entry).
+type targetState struct {
+	// until is the cooldown deadline. Expired + probing=false means the
+	// next admitted request is the half-open probe.
+	until time.Time
+	// probing marks the single in-flight half-open request.
+	probing bool
+	// failures counts consecutive failures, driving the backoff step.
+	failures int
+}
+
+// TargetState is the read-only status view of targetState.
+type TargetState struct {
+	Until    time.Time
+	Probing  bool
+	Failures int
+}
+
+// RouteEvent is one recorded routing decision (ring buffer, newest last).
+type RouteEvent struct {
+	Time   time.Time `json:"ts"`
+	Alias  string    `json:"alias"`
+	Target string    `json:"target"`
+	Event  string    `json:"event"`
+	Status string    `json:"status,omitempty"`
+	Reason string    `json:"reason,omitempty"`
 }
 
 // Router resolves virtual aliases and executes them via the host.
@@ -64,7 +126,18 @@ type Router struct {
 	opts Options
 
 	mu        sync.Mutex
-	cooldowns map[string]time.Time // target model id -> unavailable until
+	cooldowns map[string]*targetState // "provider\x00model" -> health record
+
+	// authMu serializes host.auth.list refreshes (single-flight);
+	// authAt is the last fetch time for the >=5s min interval.
+	authMu  sync.Mutex
+	authAt  time.Time
+	history []RouteEvent
+
+	// streamReads counts host.model.stream_read calls — observability for
+	// the pull-rate audit (a healthy host blocks per read; a busy-poll
+	// loop would inflate this counter far beyond the emitted chunks).
+	streamReads atomic.Uint64
 }
 
 // New builds a Router; nil-caller Options still construct (calls then
@@ -76,7 +149,7 @@ func New(opts Options) *Router {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Router{opts: opts, cooldowns: map[string]time.Time{}}
+	return &Router{opts: opts, cooldowns: map[string]*targetState{}}
 }
 
 func (r *Router) logf(format string, args ...any)  { r.opts.Logf("info", format, args...) }
@@ -90,6 +163,42 @@ func (r *Router) caller() upstream.Caller {
 	return r.opts.CallerFor()
 }
 
+// record appends one event to the bounded history ring.
+func (r *Router) record(alias, target, event, status, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.history) >= historyCap {
+		copy(r.history, r.history[1:])
+		r.history = r.history[:len(r.history)-1]
+	}
+	r.history = append(r.history, RouteEvent{
+		Time:   r.opts.Now().UTC(),
+		Alias:  alias,
+		Target: target,
+		Event:  event,
+		Status: status,
+		Reason: reason,
+	})
+}
+
+// Recent returns the newest history events (max n, newest first).
+func (r *Router) Recent(n int) []RouteEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n <= 0 || n > len(r.history) {
+		n = len(r.history)
+	}
+	out := make([]RouteEvent, 0, n)
+	for i := len(r.history) - 1; i >= 0 && len(out) < n; i-- {
+		out = append(out, r.history[i])
+	}
+	return out
+}
+
+// StreamReads reports the total host.model.stream_read calls issued —
+// the pull-rate observability counter.
+func (r *Router) StreamReads() uint64 { return r.streamReads.Load() }
+
 // ---------------------------------------------------------------------------
 // wire types (snake_case — verified against pluginapi.HostModel* in v8.1.4)
 // ---------------------------------------------------------------------------
@@ -100,6 +209,7 @@ type hostModelExecRequest struct {
 	Model          string `json:"model"`
 	Stream         bool   `json:"stream"`
 	Body           []byte `json:"body"`
+	ForcedProvider string `json:"forced_provider,omitempty"`
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 	Path           string `json:"path,omitempty"`
 }
@@ -165,48 +275,283 @@ func (r *Router) splitVirtual(req executor.ExecRequest, inst *config.Instance, d
 // cooldown bookkeeping
 // ---------------------------------------------------------------------------
 
-// down marks a target unavailable for the given duration.
-func (r *Router) down(target string, d time.Duration, why string) {
-	if d <= 0 {
-		d = defaultCooldown
+// keyOf is the shared health-map key: provider + "\x00" + model. A target
+// without an explicit provider key falls back to the bare model id.
+func keyOf(t config.RouteTarget) string {
+	if p := strings.TrimSpace(t.Provider); p != "" {
+		return p + "\x00" + t.Model
 	}
-	until := r.opts.Now().Add(d)
+	return t.Model
+}
+
+// backoff returns the cooldown for the failure count: 30s << (failures-1)
+// bounded by maxCooldown — 30s, 60s, 120s, 240s, 300s, 300s...
+func backoff(failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	d := defaultCooldown << (failures - 1)
+	if d <= 0 || d > maxCooldown {
+		return maxCooldown
+	}
+	return d
+}
+
+// admit decides whether the next request may attempt target. It returns
+// (ok, probe) where probe marks the claimed half-open slot: only the
+// first request past an expired cooldown wins it; concurrent callers see
+// the target as still down. Cooldown-expiry is also where the lazy quota
+// gate runs: a fresh host.auth.list that shows EVERY serving credential
+// still unavailable extends the cooldown to the earliest
+// next_retry_after instead of burning a probe.
+//
+// The mutex is NEVER held across host calls: the auth list refresh and
+// the execution itself happen outside r.mu.
+func (r *Router) admit(alias string, t config.RouteTarget, deps executor.Deps) (bool, bool) {
+	key := keyOf(t)
+	now := r.opts.Now()
+
 	r.mu.Lock()
-	if cur, ok := r.cooldowns[target]; !ok || until.After(cur) {
-		r.cooldowns[target] = until
+	st := r.cooldowns[key]
+	switch {
+	case st == nil:
+		r.mu.Unlock()
+		return true, false // never failed — plain attempt
+	case now.Before(st.until) || st.probing:
+		r.mu.Unlock()
+		return false, false // still down, or a probe is already in flight
 	}
 	r.mu.Unlock()
-	r.warnf("provider-hub: smart: target %s in cooldown %s (%s)", target, d.Round(time.Second), why)
-}
 
-// downed reports whether the target is currently cooling down.
-func (r *Router) downed(target string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	until, ok := r.cooldowns[target]
-	if !ok {
-		return false
-	}
-	if r.opts.Now().Before(until) {
-		return true
-	}
-	delete(r.cooldowns, target)
-	return false
-}
-
-// Cooldowns reports the active cooldown table (alias -> target ->
-// resume-at), for the management status surface.
-func (r *Router) Cooldowns() map[string]time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]time.Time, len(r.cooldowns))
-	now := r.opts.Now()
-	for target, until := range r.cooldowns {
-		if now.Before(until) {
-			out[target] = until
+	// Cooldown just expired: lazy quota gate first. A hold extends the
+	// cooldown — no probe is spent while no credential can serve anyway.
+	if holdUntil, why := r.quotaHold(t, deps); !holdUntil.IsZero() {
+		r.mu.Lock()
+		if cur := r.cooldowns[key]; cur != nil && !cur.probing && holdUntil.After(cur.until) {
+			cur.until = holdUntil
 		}
+		r.mu.Unlock()
+		r.record(alias, t.Model, "quota_hold", "", why)
+		r.logf("provider-hub: smart: target %s held by quota gate until %s (%s)",
+			t.Model, holdUntil.UTC().Format(time.RFC3339), why)
+		return false, false
+	}
+
+	r.mu.Lock()
+	st = r.cooldowns[key]
+	if st == nil {
+		// Concurrent probe already succeeded and cleared the record —
+		// treat the target as healthy for this request too.
+		r.mu.Unlock()
+		return true, false
+	}
+	if r.opts.Now().Before(st.until) || st.probing {
+		r.mu.Unlock()
+		return false, false
+	}
+	st.probing = true
+	r.mu.Unlock()
+	r.record(alias, t.Model, "probe_start", "", "")
+	return true, true
+}
+
+// clearProbe releases the half-open slot without touching the health
+// verdict (used on local/cancel failures that say nothing about the
+// target, and on fatal errors that propagate without fallback).
+func (r *Router) clearProbe(key string) {
+	r.mu.Lock()
+	if st := r.cooldowns[key]; st != nil {
+		st.probing = false
+	}
+	r.mu.Unlock()
+}
+
+// markDown applies the cooldown verdict: consecutive failures drive the
+// backoff step; the failure's own floor (Retry-After) raises it. The
+// probe flag is always released.
+func (r *Router) markDown(key string, te *targetError) time.Duration {
+	r.mu.Lock()
+	st := r.cooldowns[key]
+	if st == nil {
+		st = &targetState{}
+		r.cooldowns[key] = st
+	}
+	st.probing = false
+	st.failures++
+	d := backoff(st.failures)
+	if te.cooldown > d {
+		d = te.cooldown
+	}
+	st.until = r.opts.Now().Add(d)
+	r.mu.Unlock()
+	r.warnf("provider-hub: smart: target %s in cooldown %s (failures=%d, %s)",
+		strings.ReplaceAll(key, "\x00", "|"), d.Round(time.Second), st.failures, errorSummary(te.err))
+	return d
+}
+
+// markHealthy clears all recorded failure state (probe success or any
+// successful attempt) — the target returns to HEALTHY.
+func (r *Router) markHealthy(key string) {
+	r.mu.Lock()
+	delete(r.cooldowns, key)
+	r.mu.Unlock()
+}
+
+// settle applies an attempt's outcome: success clears the record; a
+// cooldown verdict backs off; a no-cooldown failure (local cancel) only
+// releases the probe slot.
+func (r *Router) settle(alias, key string, probe bool, terr *targetError) {
+	if terr == nil {
+		r.markHealthy(key)
+		if probe {
+			r.record(alias, key, "probe_ok", "", "")
+		}
+		return
+	}
+	if terr.noCooldown {
+		r.clearProbe(key)
+		return
+	}
+	r.markDown(key, terr)
+	if probe {
+		r.record(alias, key, "probe_fail", statusText(terr.status), errorSummary(terr.err))
+	}
+}
+
+// TargetStates snapshots the recorded per-target health for the status
+// surface (keyed by the same "provider\x00model" form; model-only keys
+// appear bare).
+func (r *Router) TargetStates() map[string]TargetState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]TargetState, len(r.cooldowns))
+	for key, st := range r.cooldowns {
+		out[key] = TargetState{Until: st.until, Probing: st.probing, Failures: st.failures}
 	}
 	return out
+}
+
+// Prune drops health records whose (provider,model) no longer names an
+// enabled target in cfg — cooldown state survives reconfigures but stale
+// keys never linger. Called on every effective-config swap.
+func (r *Router) Prune(cfg config.Routing) {
+	keep := map[string]struct{}{}
+	for _, vm := range cfg.VirtualModels {
+		if vm == nil || !vm.Enabled {
+			continue
+		}
+		for _, t := range vm.Targets {
+			if t.Enabled {
+				keep[keyOf(t)] = struct{}{}
+			}
+		}
+	}
+	r.mu.Lock()
+	for key := range r.cooldowns {
+		if _, ok := keep[key]; !ok {
+			delete(r.cooldowns, key)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// ---------------------------------------------------------------------------
+// quota-aware recovery (lazy host.auth.list gate)
+// ---------------------------------------------------------------------------
+
+// authSnapshot refreshes the auth file list at most once per
+// authListMinInterval (single-flight). A refresh failure returns nil —
+// the gate fails OPEN so a transient auth-list outage cannot pin targets.
+func (r *Router) authSnapshot() []auth.FileEntry {
+	if r.opts.AuthList == nil {
+		return nil
+	}
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+	if r.opts.Now().Sub(r.authAt) < authListMinInterval && !r.authAt.IsZero() {
+		return nil // fresh-enough snapshot already evaluated by a peer
+	}
+	entries, err := r.opts.AuthList()
+	if err != nil {
+		r.warnf("provider-hub: smart: host.auth.list failed (quota gate open): %v", err)
+		return nil
+	}
+	r.authAt = r.opts.Now()
+	return entries
+}
+
+// quotaHold reports whether the target must stay cooled because every
+// credential that could serve it is still unavailable. It returns the
+// earliest next_retry_after (capped at now+maxCooldown) — the hold
+// deadline — or the zero time when a probe may run.
+//
+// Credential scoping is best-effort — the serving set is as narrow as the
+// target allows:
+//   - "<inst>/<m>" where inst is a configured provider-hub instance (with
+//     no provider or provider=provider-hub): the instance's minted files
+//     provider-hub-<inst>-*.json — the only creds that can serve it.
+//   - provider set otherwise: entries of that host provider key.
+//   - anything else: no determinable set; the gate stays open.
+//
+// A determinable set with ZERO candidates does not hold the target (auth
+// files may be re-minted at any time; blocking forever on a transient
+// empty listing would wedge the alias).
+func (r *Router) quotaHold(t config.RouteTarget, deps executor.Deps) (time.Time, string) {
+	if r.opts.AuthList == nil {
+		return time.Time{}, ""
+	}
+	provider := strings.TrimSpace(t.Provider)
+	instID := ""
+	if slash := strings.IndexByte(t.Model, '/'); slash > 0 {
+		if deps != nil && deps.Instance(t.Model[:slash]) != nil {
+			instID = t.Model[:slash]
+		}
+	}
+	if provider == "" && instID == "" {
+		return time.Time{}, "" // cannot name a serving set — gate open
+	}
+	entries := r.authSnapshot()
+	if entries == nil {
+		return time.Time{}, ""
+	}
+	now := r.opts.Now()
+	candidates := 0
+	var holdUntil time.Time
+	prefix := "provider-hub-" + instID + "-"
+	for _, e := range entries {
+		if instID != "" && (provider == "" || provider == auth.ProviderID) {
+			// Instance-scoped target: only the instance's minted files
+			// can serve it (a provider-hub pin narrows to the same set).
+			if e.Provider != auth.ProviderID || !strings.HasPrefix(e.Name, prefix) {
+				continue
+			}
+		} else {
+			// provider-pinned target outside our instances (native or
+			// foreign provider), or no scoping info at all.
+			if provider == "" || e.Provider != provider {
+				continue
+			}
+		}
+		candidates++
+		if e.Disabled || e.Unavailable {
+			if e.NextRetryAfter.After(now) && (holdUntil.IsZero() || e.NextRetryAfter.Before(holdUntil)) {
+				holdUntil = e.NextRetryAfter
+			}
+			continue
+		}
+		// At least one serving credential is usable right now — a probe
+		// may run.
+		return time.Time{}, ""
+	}
+	if candidates == 0 {
+		return time.Time{}, ""
+	}
+	if holdUntil.IsZero() || holdUntil.After(now.Add(maxCooldown)) {
+		// No retry hint (or one beyond the cap): re-check on the floor
+		// cadence instead of pinning indefinitely.
+		holdUntil = now.Add(defaultCooldown)
+	}
+	return holdUntil, fmt.Sprintf("all %d auth(s) unavailable", candidates)
 }
 
 // ---------------------------------------------------------------------------
@@ -220,24 +565,38 @@ type targetError struct {
 	status int
 	// fatal 4xx: propagate to the client verbatim, no further targets.
 	fatal bool
-	// cooldown is how long the target is marked down (transient only).
+	// cooldown is the minimum hold this failure asks for (Retry-After
+	// hint or a hard quota floor); the backoff step raises it.
 	cooldown time.Duration
+	// noCooldown marks failures that carry no health signal (context
+	// canceled, local faults): never penalize the target.
+	noCooldown bool
 	// err is the *StatusError surfaced when no better target succeeds.
 	err error
 }
 
-// classify maps a failure to the phase-1 policy:
+// streamQuotaRe maps flattened stream_read error strings to the quota
+// class (429) — the host drops structured status on the stream path.
+var streamQuotaRe = regexp.MustCompile(`(?i)429|rate.?limit|quota|resource_exhausted|insufficient_quota`)
+
+// classify maps a failure to the routing policy:
 //
-//	429                    -> cooldown max(retry_after, 30s); try next
-//	5xx, 408, transport    -> cooldown 30s; try next
-//	other 4xx (incl. 400)  -> fatal: return immediately
-//	anything else          -> transient, cooldown 30s
+//	context canceled          -> noCooldown; try next (local cancel)
+//	429 / stream-quota-phrase -> floor retry_after/30s; try next
+//	5xx, 408, transport       -> floor 30s; try next
+//	other 4xx (incl. 400)     -> fatal: return immediately
+//	anything else             -> transient, floor 30s
 func classify(err error, status int) targetError {
 	te := targetError{status: status}
 	var he *upstream.HostError
 	if errors.As(err, &he) {
 		if te.status <= 0 {
 			te.status = he.HTTPStatus
+		}
+		if canceledMsg(he.Message) {
+			te.noCooldown = true
+			te.err = statusErrorOf(err, 0)
+			return te
 		}
 		switch {
 		case he.HTTPStatus == http.StatusTooManyRequests:
@@ -265,12 +624,56 @@ func classify(err error, status int) targetError {
 			te.cooldown = defaultCooldown
 		case status >= 400 && status < 500:
 			te.fatal = true
+		case status <= 0 && canceledMsg(err.Error()):
+			te.noCooldown = true
 		default:
 			te.cooldown = defaultCooldown
 		}
 	}
 	te.err = statusErrorOf(err, te.status)
 	return te
+}
+
+// classifyStreamFailure maps a flattened stream_read error string onto
+// the same classes. Stream errors carry no status; the quota regex
+// restores the 429 signal (quota_exceeded) and "context canceled" is
+// recognized as the no-health-signal case.
+func classifyStreamFailure(target, msg string) targetError {
+	err := fmt.Errorf("target %s stream error: %s", target, msg)
+	switch {
+	case canceledMsg(msg):
+		return targetError{noCooldown: true, err: statusErrorOf(err, 0)}
+	case streamQuotaRe.MatchString(msg):
+		return targetError{status: http.StatusTooManyRequests, cooldown: defaultCooldown, err: statusErrorOf(err, http.StatusTooManyRequests)}
+	default:
+		return targetError{cooldown: defaultCooldown, err: statusErrorOf(err, 0)}
+	}
+}
+
+func canceledMsg(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "context canceled") || strings.Contains(m, "context cancelled")
+}
+
+// retryAfterFloor parses the Retry-After response header (delta-seconds
+// or HTTP-date) into a cooldown floor; absent/unparseable/negative yields 0.
+func retryAfterFloor(h http.Header) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // statusErrorOf normalizes a failure into the envelope error the client
@@ -400,17 +803,32 @@ func requestPath(req executor.ExecRequest) string {
 	return ""
 }
 
+// entryProtocol derives entry_protocol for the nested execution from the
+// inbound executor request: the payload's own format first (Payload is
+// forwarded verbatim, so its format is what the nested executor receives),
+// then the original client format, finally the openai default.
+func entryProtocol(req executor.ExecRequest) string {
+	if f := strings.TrimSpace(req.Format); f != "" {
+		return f
+	}
+	if f := strings.TrimSpace(req.SourceFormat); f != "" {
+		return f
+	}
+	return OpenAIProto
+}
+
 // Execute resolves a virtual model alias and walks its target list,
 // returning the first successful non-streaming response.
 //
 // Resolve order (defense-in-depth, mirrors executor.Prepare):
 //  1. credential binding check (CheckBinding) + prefix/instance match
 //  2. routing enabled + alias configured/enabled
-//  3. per target: cooldown gate -> host.model.execute -> classify
+//  3. per target: admit gate (cooldown/backoff/half-open/quota) ->
+//     host.model.execute -> classify -> settle
 //
 // Returns (handled=false) when the model is not a virtual alias at all.
 func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing config.Routing, deps executor.Deps) (executor.ExecResponse, bool, error) {
-	inst, vm, handled, err := r.resolve(req, routing, deps)
+	_, vm, handled, err := r.resolve(req, routing, deps)
 	if !handled {
 		return executor.ExecResponse{}, false, nil
 	}
@@ -423,15 +841,18 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 			Message: "provider-hub: smart: host model transport is unavailable",
 		}
 	}
-	_ = inst // resolved already inside resolve(); kept for symmetry
 	var lastErr error
 	for _, target := range enabledTargets(vm) {
-		if r.downed(target.Model) {
+		key := keyOf(target)
+		ok, probe := r.admit(vm.Alias, target, deps)
+		if !ok {
 			continue
 		}
 		resp, terr := r.execOne(ctx, req, target)
+		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
 			r.logf("provider-hub: smart: %s -> %s OK", req.Model, target.Model)
+			r.record(vm.Alias, target.Model, "success", statusText(resp.StatusCode), "")
 			return executor.ExecResponse{
 				Payload: rewriteResponseModel(resp.Body, req.Model),
 				Headers: resp.Headers,
@@ -440,9 +861,10 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 		if terr.fatal {
 			return executor.ExecResponse{}, true, terr.err
 		}
-		r.down(target.Model, terr.cooldown, errorSummary(terr.err))
+		r.record(vm.Alias, target.Model, "fallback", statusText(terr.status), errorSummary(terr.err))
 		lastErr = terr.err
 	}
+	r.record(vm.Alias, "", "exhausted", "503", "all targets down or cooling")
 	if lastErr == nil {
 		r.logf("provider-hub: smart: %s: every target is in cooldown", req.Model)
 	}
@@ -452,11 +874,12 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 // execOne runs one host.model.execute call and classifies the outcome.
 func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, target config.RouteTarget) (*hostModelExecResponse, *targetError) {
 	wireReq := hostModelExecRequest{
-		EntryProtocol:  OpenAIProto,
+		EntryProtocol:  entryProtocol(req),
 		ExitProtocol:   OpenAIProto,
 		Model:          target.Model,
 		Stream:         false,
 		Body:           targetBody(payload(req), target, false),
+		ForcedProvider: target.Provider,
 		HostCallbackID: req.HostCallbackID,
 		Path:           requestPath(req),
 	}
@@ -472,7 +895,12 @@ func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, target c
 		return nil, &te
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		// Non-2xx on a success envelope carries headers — Retry-After is
+		// honored here (the error-envelope path drops it).
 		te := classify(fmt.Errorf("target %s returned status %d", target.Model, resp.StatusCode), resp.StatusCode)
+		if floor := retryAfterFloor(resp.Headers); floor > te.cooldown {
+			te.cooldown = floor
+		}
 		return nil, &te
 	}
 	return &resp, nil
@@ -481,8 +909,9 @@ func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, target c
 // ExecuteStream resolves a virtual alias, opens a host model stream on
 // the first usable target, verifies the FIRST chunk, then pumps the rest
 // on a goroutine. Fallback applies only before the first emitted chunk:
-// an opening failure or an errored first read cools the target down and
-// moves on; once a payload chunk is emitted the stream is committed.
+// an opening failure, an errored first read or a first chunk that IS an
+// upstream error document cools the target down and moves on; once a
+// payload chunk is emitted the stream is committed.
 func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, streamID string, sink executor.StreamSink, routing config.Routing, deps executor.Deps) (http.Header, bool, error) {
 	_, vm, handled, err := r.resolve(req, routing, deps)
 	if !handled {
@@ -498,19 +927,24 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 		}
 	}
 	for _, target := range enabledTargets(vm) {
-		if r.downed(target.Model) {
+		key := keyOf(target)
+		ok, probe := r.admit(vm.Alias, target, deps)
+		if !ok {
 			continue
 		}
 		headers, terr := r.streamOne(ctx, req, streamID, sink, target)
+		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
 			r.logf("provider-hub: smart: %s -> %s stream opened", req.Model, target.Model)
+			r.record(vm.Alias, target.Model, "success", "stream", "")
 			return headers, true, nil
 		}
 		if terr.fatal {
 			return nil, true, terr.err
 		}
-		r.down(target.Model, terr.cooldown, errorSummary(terr.err))
+		r.record(vm.Alias, target.Model, "fallback", statusText(terr.status), errorSummary(terr.err))
 	}
+	r.record(vm.Alias, "", "exhausted", "503", "all targets down or cooling")
 	return nil, true, allDown(vm.Alias)
 }
 
@@ -519,11 +953,12 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 // failed before any chunk was emitted.
 func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, streamID string, sink executor.StreamSink, target config.RouteTarget) (http.Header, *targetError) {
 	wireReq := hostModelExecRequest{
-		EntryProtocol:  OpenAIProto,
+		EntryProtocol:  entryProtocol(req),
 		ExitProtocol:   OpenAIProto,
 		Model:          target.Model,
 		Stream:         true,
 		Body:           targetBody(payload(req), target, true),
+		ForcedProvider: target.Provider,
 		HostCallbackID: req.HostCallbackID,
 		Path:           requestPath(req),
 	}
@@ -539,6 +974,9 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 	}
 	if opened.StatusCode < 200 || opened.StatusCode > 299 {
 		te := classify(fmt.Errorf("target %s returned status %d", target.Model, opened.StatusCode), opened.StatusCode)
+		if floor := retryAfterFloor(opened.Headers); floor > te.cooldown {
+			te.cooldown = floor
+		}
 		return nil, &te
 	}
 	if strings.TrimSpace(opened.StreamID) == "" {
@@ -553,6 +991,24 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 		r.closeModelStream(opened.StreamID)
 		return nil, terr
 	}
+	// First-read terminal states that still count as pre-commit failures:
+	//   - an {"error": ...} document as the first chunk (upstream failure
+	//     surfaced inside the stream, e.g. providers that answer 200 then
+	//     emit the error document)
+	//   - {done: true} with an empty payload (stream ended before any
+	//     content — nothing to commit to)
+	if len(first.Payload) > 0 {
+		if msg, isErr := upstreamErrDoc(first.Payload); isErr {
+			r.closeModelStream(opened.StreamID)
+			te := classifyStreamFailure(target.Model, msg)
+			return nil, &te
+		}
+	}
+	if first.Done && len(first.Payload) == 0 {
+		r.closeModelStream(opened.StreamID)
+		te := classify(fmt.Errorf("target %s stream ended before first chunk", target.Model), 0)
+		return nil, &te
+	}
 
 	go r.pump(opened.StreamID, streamID, first, req, sink)
 	return http.Header{"Content-Type": []string{"text/event-stream"}}, nil
@@ -561,6 +1017,7 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 // readChunk performs one host.model.stream_read and classifies the
 // terminal states. A read carrying payload+done keeps the payload.
 func (r *Router) readChunk(hostStreamID, target string) (hostModelStreamReadResponse, *targetError) {
+	r.streamReads.Add(1)
 	raw, err := r.caller()(upstream.MethodHostModelStreamRead, hostModelStreamReadRequest{StreamID: hostStreamID})
 	if err != nil {
 		te := classify(err, 0)
@@ -572,8 +1029,7 @@ func (r *Router) readChunk(hostStreamID, target string) (hostModelStreamReadResp
 		return hostModelStreamReadResponse{}, &te
 	}
 	if resp.Error != "" {
-		// Mid/open stream errors carry no status: treat as transient.
-		te := classify(fmt.Errorf("target %s stream error: %s", target, resp.Error), 0)
+		te := classifyStreamFailure(target, resp.Error)
 		return resp, &te
 	}
 	return resp, nil
@@ -683,12 +1139,11 @@ func errorSummary(err error) string {
 	return err.Error()
 }
 
-func statusErr(err error) *executor.StatusError {
-	var se *executor.StatusError
-	if errors.As(err, &se) {
-		return se
+func statusText(status int) string {
+	if status <= 0 {
+		return ""
 	}
-	return &executor.StatusError{Code: "upstream_error", Message: errorSummary(err), HTTPStatus: http.StatusBadGateway, Retryable: true}
+	return strconv.Itoa(status)
 }
 
 // resolve runs the shared pre-flight: credential binding -> virtual alias
@@ -753,19 +1208,21 @@ func (r *Router) resolve(req executor.ExecRequest, routing config.Routing, deps 
 // ---------------------------------------------------------------------------
 
 // Status renders the routing state for the management /status payload:
-// per-alias targets with their reasoning override and cooldown state.
+// per-alias targets with their reasoning override, cooldown/backoff state
+// and probe flag.
 func Status(cfg config.Routing, r *Router) []map[string]any {
 	aliases := make([]string, 0, len(cfg.VirtualModels))
 	for alias := range cfg.VirtualModels {
 		aliases = append(aliases, alias)
 	}
 	sort.Strings(aliases)
-	var downs map[string]time.Time
+	var downs map[string]TargetState
 	if r != nil {
-		downs = r.Cooldowns()
+		downs = r.TargetStates()
 	} else {
-		downs = map[string]time.Time{}
+		downs = map[string]TargetState{}
 	}
+	now := time.Now()
 	out := make([]map[string]any, 0, len(aliases))
 	for _, alias := range aliases {
 		vm := cfg.VirtualModels[alias]
@@ -775,11 +1232,22 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 				"model":   t.Model,
 				"enabled": t.Enabled,
 			}
+			if t.Provider != "" {
+				entry["provider"] = t.Provider
+			}
 			if t.Reasoning != "" {
 				entry["reasoning"] = t.Reasoning
 			}
-			if until, down := downs[t.Model]; down {
-				entry["cooldown_until"] = until.UTC().Format(time.RFC3339)
+			if st, down := downs[keyOf(t)]; down {
+				if now.Before(st.Until) || st.Probing {
+					entry["cooldown_until"] = st.Until.UTC().Format(time.RFC3339)
+				}
+				if st.Failures > 0 {
+					entry["failures"] = st.Failures
+				}
+				if st.Probing {
+					entry["probing"] = true
+				}
 			}
 			targets = append(targets, entry)
 		}

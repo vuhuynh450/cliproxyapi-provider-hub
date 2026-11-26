@@ -166,3 +166,115 @@ func TestRoutingDuplicateTargetWarns(t *testing.T) {
 		t.Fatalf("expected duplicate-target issue: %+v", issues)
 	}
 }
+
+func TestRoutingTargetProvider(t *testing.T) {
+	doc := routingBase + `routing:
+  virtual-models:
+    a:
+      targets:
+        - {model: "prov-b/m2", provider: "xai"}
+        - {model: "prov-b/m2", provider: "grok"}
+        - {model: "prov-a/m1"}
+`
+	cfg, issues, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ts := cfg.Routing.VirtualModels["a"].Targets
+	if len(ts) != 3 || ts[0].Provider != "xai" || ts[1].Provider != "grok" || ts[2].Provider != "" {
+		t.Fatalf("providers: %+v", ts)
+	}
+	// Same model under two providers is NOT a duplicate (different
+	// cooldown keys); an exact repeat still is.
+	for _, i := range issues {
+		if strings.Contains(i.Message, "duplicate target") {
+			t.Fatalf("provider-distinct targets must not dedup: %+v", issues)
+		}
+	}
+}
+
+func TestRoutingTargetProviderRejects(t *testing.T) {
+	cases := map[string]string{
+		"bad provider charset": `routing:
+  virtual-models:
+    a: {targets: [{model: "prov-a/m1", provider: "not ok!"}]}
+`,
+		"provider smart": `routing:
+  virtual-models:
+    a: {targets: [{model: "prov-a/m1", provider: "smart"}]}
+`,
+	}
+	for name, routing := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := Parse([]byte(routingBase + routing)); err == nil {
+				t.Fatalf("expected rejection")
+			}
+		})
+	}
+	// Same model + same provider twice dedups on the cooldown key.
+	doc := routingBase + `routing:
+  virtual-models:
+    a:
+      targets:
+        - {model: "prov-b/m2", provider: "xai"}
+        - {model: "prov-b/m2", provider: "xai"}
+`
+	cfg, issues, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(cfg.Routing.VirtualModels["a"].Targets) != 1 {
+		t.Fatalf("exact provider+model duplicate should drop: %+v", cfg.Routing.VirtualModels["a"].Targets)
+	}
+	found := false
+	for _, i := range issues {
+		if strings.Contains(i.Message, "duplicate target") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected duplicate issue: %+v", issues)
+	}
+}
+
+func TestRoutingSpecRoundTrip(t *testing.T) {
+	// Spec -> BuildRouting -> SpecOf preserves the declaration (overlay
+	// persistence shape).
+	spec := &RoutingSpec{
+		VirtualModels: map[string]VirtualModelSpec{
+			"a": {
+				DisplayName: "A",
+				Targets: []RouteTargetSpec{
+					{Model: "prov-b/m2", Provider: "xai", Reasoning: "low"},
+					{Model: "prov-a/m1", Disabled: true},
+				},
+			},
+		},
+	}
+	cfg, _, err := Parse([]byte(routingBase))
+	if err != nil {
+		t.Fatalf("base parse: %v", err)
+	}
+	rt, iss, err := BuildRouting(spec, &cfg)
+	if err != nil {
+		t.Fatalf("BuildRouting: %v", err)
+	}
+	if len(iss) != 0 {
+		t.Fatalf("issues: %+v", iss)
+	}
+	vm := rt.VirtualModels["a"]
+	if !rt.Enabled || vm == nil || !vm.Enabled || len(vm.Targets) != 2 ||
+		vm.Targets[0].Provider != "xai" || vm.Targets[1].Enabled {
+		t.Fatalf("built routing: %+v", rt)
+	}
+	back := SpecOf(rt)
+	if back == nil || back.Enabled == nil || !*back.Enabled {
+		t.Fatalf("spec round-trip enabled: %+v", back)
+	}
+	vs := back.VirtualModels["a"]
+	if vs.DisplayName != "A" || len(vs.Targets) != 2 ||
+		vs.Targets[0].Provider != "xai" || vs.Targets[0].Reasoning != "low" ||
+		!vs.Targets[1].Disabled {
+		t.Fatalf("spec round-trip: %+v", vs)
+	}
+}

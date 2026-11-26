@@ -60,6 +60,10 @@ const overlayFileName = "provider-hub.overlay"
 // overlay is the persisted management-side state.
 type overlay struct {
 	Instances map[string]*overlayEntry `json:"instances,omitempty"`
+	// Routing, when present, replaces the config document's routing
+	// section (UI-managed virtual models). Absent keeps the base
+	// routing — the overlay only overrides what it declares.
+	Routing *config.RoutingSpec `json:"routing,omitempty"`
 }
 
 // overlayEntry is one overlay record. Spec != nil marks a UI-managed
@@ -176,6 +180,18 @@ func (s *Service) mergeOverlay(base config.Config) (config.Config, []config.Issu
 			}
 			// Tombstone for a nonexistent base instance is stale garbage;
 			// keep it (harmless) — cleanup happens on next enable/delete.
+		}
+	}
+	if ov.Routing != nil {
+		rt, iss, err := config.BuildRouting(ov.Routing, &base)
+		issues = append(issues, iss...)
+		if err != nil {
+			issues = append(issues, config.Issue{
+				Field:   "overlay.routing",
+				Message: fmt.Sprintf("managed routing rejected (%v) — keeping base routing", err),
+			})
+		} else {
+			base.Routing = rt
 		}
 	}
 	return base, issues
@@ -771,8 +787,10 @@ func (s *Service) statusPayload() map[string]any {
 	}
 	if rt := snap.Config.Routing; rt.Enabled || len(rt.VirtualModels) > 0 {
 		out["routing"] = map[string]any{
-			"enabled": rt.Enabled,
-			"models":  router.Status(rt, s.router),
+			"enabled":      rt.Enabled,
+			"models":       router.Status(rt, s.router),
+			"stream_reads": s.router.StreamReads(),
+			"recent":       s.router.Recent(32),
 		}
 	}
 	if snap.ConfigError != "" {

@@ -68,7 +68,8 @@ plugins:
           allow-private-upstream: true
           keys: ["pb-key-1"]
           # include-list: only models intersecting discovery are published.
-          models: ["m1"]
+          # m-stream-err0 is the Phase-2 first-chunk-error fixture.
+          models: ["m1", "m-stream-err0"]
         ollama-native:
           # Task 3: exercises the ollamacloud adapter (/api/tags discovery,
           # /api/show enrich, /api/balance). The read-only POC plugin only
@@ -95,3 +96,18 @@ plugins:
             targets:
               - {model: "provider-b/m1", reasoning: "low"}
               - {model: "ollama-cloud/m2", reasoning: "high"}
+          # Phase-2 PoC aliases:
+          #   stream-guard: first target dies inside the stream (200 +
+          #   error document as the first chunk); the second serves.
+          stream-guard:
+            display-name: "Stream Guard (smart)"
+            targets:
+              - {model: "provider-b/m-stream-err0"}
+              - {model: "ollama-cloud/m2"}
+          #   pinned: explicit provider forces host-side credential
+          #   selection (forced_provider on host.model.execute).
+          pinned:
+            display-name: "Pinned (smart)"
+            targets:
+              - {model: "provider-b/m1", provider: "provider-hub"}
+              - {model: "ollama-cloud/m2"}

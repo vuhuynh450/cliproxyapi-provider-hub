@@ -210,6 +210,8 @@ func toExecRequest(req executorRequest) executor.ExecRequest {
 		AuthMetadata:    req.AuthMetadata,
 		AuthAttributes:  req.AuthAttributes,
 		HostCallbackID:  req.HostCallbackID,
+		Format:          req.Format,
+		SourceFormat:    req.SourceFormat,
 	}
 }
 
