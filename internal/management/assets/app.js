@@ -62,6 +62,7 @@ function stopAll() {
   if (watchTimer) { clearInterval(watchTimer); watchTimer=null; }
   stopRoutePoll();
   hub.routing = null; hub.routingLoaded = false; hub.routingError = null;
+  hub.modelIds = null; hub.modelIdsAt = 0; hub.modelIdsBusy = false;
 }
 
 /* ======================================================================
@@ -398,7 +399,7 @@ var I18N = {
     "rt.targets": "Targets (fallback order)",
     "rt.enabledForm": "Virtual model enabled",
     "rt.targetModel": "Target model",
-    "rt.targetModelPh": "instance/model-id",
+    "rt.targetModelPh": "Pick a model or type an ID",
     "rt.targetProvider": "Provider (optional)",
     "rt.reasoning": "Reasoning effort",
     "rt.reasoningDefault": "Default",
@@ -754,7 +755,7 @@ var I18N = {
     "rt.targets": "Targets (thứ tự fallback)",
     "rt.enabledForm": "Virtual model đang bật",
     "rt.targetModel": "Model đích",
-    "rt.targetModelPh": "instance/model-id",
+    "rt.targetModelPh": "Chọn model hoặc nhập ID",
     "rt.targetProvider": "Provider (tùy chọn)",
     "rt.reasoning": "Mức reasoning",
     "rt.reasoningDefault": "Mặc định",
@@ -3679,10 +3680,14 @@ var hub = {
   routingLoaded: false,
   routingError: null,
   routingBusy: false,
+  modelIds: null,         // [{id, providers[]}] from /routing/models
+  modelIdsAt: 0,          // Date.now() of last successful fetch (TTL'd)
+  modelIdsBusy: false,
   eventsOpen: false
 };
 var routePollTimer = null;
 var RT_POLL_MS = 5000;
+var RT_MODELS_TTL_MS = 30000;
 
 function renderHubTabs() {
   var tabs = $("hubTabs");
@@ -3745,6 +3750,7 @@ function fetchRouting(silent) {
     hub.routing = r || {};
     hub.routingLoaded = true;
     hub.routingError = null;
+    fetchRouteModels();
     if (hub.view === "routing") renderRouting();
   }).catch(function(e) {
     hub.routingBusy = false;
@@ -3752,6 +3758,46 @@ function fetchRouting(silent) {
     hub.routingError = e && e.message ? String(e.message) : t("rt.fetchFail");
     if (hub.view === "routing") renderRouting();
   });
+}
+
+// API-SHAPE: verified contract — GET /routing/models →
+// {models:[{id,providers[]}]}: union of every credential's models on the
+// host, smart/ ids already excluded, sorted. The server caches ~15-30s;
+// client-side TTL keeps a drawer open from refetching and a failure applies
+// the same TTL as a backoff so a broken endpoint is not hammered.
+function fetchRouteModels() {
+  if (hub.modelIdsBusy) return;
+  if (hub.modelIdsAt && Date.now() - hub.modelIdsAt < RT_MODELS_TTL_MS) return;
+  if (!app.authed) return;
+  hub.modelIdsBusy = true;
+  api("/routing/models").then(function(r) {
+    hub.modelIdsBusy = false;
+    hub.modelIdsAt = Date.now();
+    var raw = r && (Array.isArray(r) ? r : r.models);
+    if (!Array.isArray(raw)) return;
+    var out = [], seen = {};
+    raw.forEach(function(m) {
+      var id = m && typeof m === "object" ? String(m.id || "") : String(m || "");
+      if (!id || seen[id]) return;
+      seen[id] = 1;
+      var provs = m && Array.isArray(m.providers)
+        ? m.providers.filter(function(p) { return typeof p === "string" && p; })
+        : [];
+      out.push({ id: id, providers: provs });
+    });
+    out.sort(function(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+    hub.modelIds = out;
+    if (routeDrawerOpen()) rtResetDatalists();
+  }).catch(function(e) {
+    hub.modelIdsBusy = false;
+    // Same TTL as a backoff — keep the last good list when it exists.
+    hub.modelIdsAt = Date.now();
+    if (isAuthErr(e)) return;
+  });
+}
+function routeDrawerOpen() {
+  var d = $("routeDrawer");
+  return !!(d && d.getAttribute("aria-hidden") === "false");
 }
 
 // API-SHAPE: verify — landed shape is the array virtual_models:[{alias,…}];
@@ -4181,6 +4227,20 @@ function rtRow(target, idx) {
   [model, prov].forEach(function(inp) {
     inp.addEventListener("input", function() { routeState.dirty = true; });
   });
+  // Picking a model that only one provider serves suggests that provider in
+  // the (blank) field — datalist selection commits via "change".
+  model.addEventListener("change", function() {
+    var id = model.value.trim();
+    if (!id || prov.value.trim() || !hub.modelIds) return;
+    for (var i = 0; i < hub.modelIds.length; i++) {
+      var m = hub.modelIds[i];
+      if (m.id === id && m.providers && m.providers.length === 1) {
+        prov.value = m.providers[0];
+        routeState.dirty = true;
+        break;
+      }
+    }
+  });
   rs.addEventListener("change", function() { routeState.dirty = true; });
   enc.addEventListener("change", function() { routeState.dirty = true; });
   return row;
@@ -4205,26 +4265,51 @@ function rtMoveRow(row, dir) {
   routeState.dirty = true;
 }
 function rtResetDatalists() {
-  // Model ids across all instances. inst.models entries already carry the
-  // "<inst>/" prefix (they ARE the published ids) — smart/ aliases are
-  // excluded since a virtual model must never target itself.
-  var ml = $("rtModelList"); clear(ml);
-  var seen = {};
+  // Model ids: /routing/models is the host-wide union of every credential's
+  // models (smart/ already excluded server-side), so it also lists models
+  // that were never published by a provider-hub instance. Before that list
+  // lands — or when the endpoint fails — fall back to the instance-published
+  // ids so the drawer stays usable. Those entries already carry the
+  // "<inst>/" prefix (they ARE the published ids).
   var list = (app.status && app.status.instances) || [];
-  list.forEach(function(inst) {
-    (inst.models || []).forEach(function(m) {
-      var id = String(m);
-      if (seen[id]) return;
-      var rest = id.indexOf(inst.id + "/") === 0 ? id.slice(inst.id.length + 1) : id;
-      if (rest.indexOf("smart/") === 0) return;
-      seen[id] = 1;
-      var o = document.createElement("option"); o.value = id;
-      ml.appendChild(o);
+  var ids = [], seen = {};
+  var push = function(id) {
+    if (!id || seen[id] || /(^|\/)smart\//.test(id)) return;
+    seen[id] = 1; ids.push(id);
+  };
+  if (hub.modelIds) {
+    hub.modelIds.forEach(function(m) { push(m.id); });
+  } else {
+    list.forEach(function(inst) {
+      (inst.models || []).forEach(function(m) {
+        var id = String(m);
+        var rest = id.indexOf(inst.id + "/") === 0 ? id.slice(inst.id.length + 1) : id;
+        if (rest.indexOf("smart/") === 0) return;
+        push(id);
+      });
     });
+  }
+  ids.sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
+  var ml = $("rtModelList"); clear(ml);
+  ids.forEach(function(id) {
+    var o = document.createElement("option"); o.value = id;
+    ml.appendChild(o);
   });
+  // Provider ids: instance ids plus every provider named by /routing/models —
+  // a forced_provider may be a native provider with no provider-hub instance.
+  var provs = [], provSeen = {};
+  var pushProv = function(p) {
+    if (!p || provSeen[p]) return;
+    provSeen[p] = 1; provs.push(String(p));
+  };
+  list.forEach(function(inst) { pushProv(inst.id); });
+  (hub.modelIds || []).forEach(function(m) {
+    (m.providers || []).forEach(pushProv);
+  });
+  provs.sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
   var pl = $("rtProvList"); clear(pl);
-  list.forEach(function(inst) {
-    var o = document.createElement("option"); o.value = inst.id;
+  provs.forEach(function(id) {
+    var o = document.createElement("option"); o.value = id;
     pl.appendChild(o);
   });
 }
@@ -4242,6 +4327,7 @@ function openRouteForm(mode, vm) {
   a.removeAttribute("aria-invalid"); a.removeAttribute("aria-describedby");
   hideRouteAlert();
   rtResetDatalists();
+  fetchRouteModels(); // lazy: fills #rtModelList with the host-wide union
   var box = $("rtRows"); clear(box);
   var targets = vm && Array.isArray(vm.targets) && vm.targets.length
     ? vm.targets : [{}];
