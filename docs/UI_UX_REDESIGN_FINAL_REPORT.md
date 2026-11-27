@@ -253,10 +253,12 @@ contrast AA (trừ tertiary decorative), Playwright suite 60/60 + 41/41
 
 ## 21. Release candidate & rollback
 
-- Artifact: **`provider-hub-v0.4.0.so`** (linux/amd64, 13.7 MB),
-  SHA256 `e12979d8ce09becb93324cd1bd4f626b779b95b61bc75b1e056a18f9c61d5a40`.
-- Build: `make build` (Makefile VERSION mặc định `0.4.0`,
-  `-X internal/cliproxy.PluginVersion=0.4.0 -X main.pluginVersion=0.4.0`);
+- Artifact: **`provider-hub-v0.4.1.so`** (linux/amd64, 13.7 MB),
+  SHA256 `57a0b02ca93606fa538f6f4862b388b7ed538bec8126fe38d62619c88b877e64`.
+  (0.4.0 đã được supersede ngay sau RC bởi hotfix 0.4.1 — fix CPAMC
+  session import `enc::v2::`, xem CHANGELOG.)
+- Build: `make build` (Makefile VERSION mặc định `0.4.1`,
+  `-X internal/cliproxy.PluginVersion=0.4.1 -X main.pluginVersion=0.4.1`);
   plugin register giữ `provider-hub` (host strip suffix `-v<semver>`);
   staging host v8.1.4 nạp qua `poc/host/start_host.sh -so`.
 - Rollback: giữ `provider-hub-v0.3.0.so` (bản production hiện tại,
@@ -312,6 +314,17 @@ Ghi chú không phải defect/gap có sẵn: không `visibilitychange` pause
 (gap baseline), dead class `.rt-scroll`/`add-panel`, `model-definitions`
 host contract có fallback `RT_REASONING`.
 
+**Post-RC hotfix 0.4.1 — CPAMC session import:** CPAMC đổi obfuscation
+`cli-proxy-auth` từ `enc::v1::` (salt `host|UA`) sang `enc::v2::`
+(salt `host`) ngày 2026-11-24; decoder cũ chỉ nhận v1 nên báo "Không
+tìm thấy phiên CPAMC đã lưu" dù CPAMC đang đăng nhập có "Remember
+password". `cpamcDecode()` đã hỗ trợ cả v2 (current) và v1 (legacy);
+không đọc thêm storage key nào, key vẫn chỉ trong `sessionStorage` của
+tab. Regression: `poc/tests/ui_cpamc_decode.mjs` **6/6**; E2E
+Playwright trên PoC host: v2 + v1 persisted session đều auto-connect
+(`cpamcBadge` hiển thị, 3 provider cards); `go test
+./internal/management` PASS; artifact RC cuối là 0.4.1.
+
 Rủi ro còn lại: monitor close-menu interactions sau poll; stale pubIds
 khi provider rename (client cache, giải quyết khi backend trả IDs ổn định);
 `integration.sh` 2 fail fixture `cc-pause` pre-existing theo dõi.
@@ -323,7 +336,8 @@ muốn đưa RC lên production.
 - Redesign đạt mục tiêu: visual language CPAMC, compact/responsive,
   3 theme, i18n parity 401/401, states đúng semantics, a11y AA,
   không đổi backend/API.
-- Đề nghị: **chấp nhận RC `provider-hub-v0.4.0.so` cho staging**;
+- Đề nghị: **chấp nhận RC `provider-hub-v0.4.1.so` cho staging** (0.4.0
+  superseded ngay bởi hotfix decoder; xem §23);
   production deploy ngoài scope.
 - Verdict oracle: **READY FOR RC** (0 P0/P1; 5 P2 đã fix ở Pass 5,
   commit `98076d8`), chốt ngày **2026-11-27**.

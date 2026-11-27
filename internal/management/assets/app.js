@@ -19,14 +19,19 @@ function setKey(k, src) {
          sessionStorage.removeItem(SRC_STORE); }
 }
 function cpamcDecode(raw) {
-  if (typeof raw !== "string" || raw.indexOf("enc::v1::") !== 0) return null;
+  if (typeof raw !== "string") return null;
+  // CPAMC obfuscation formats:
+  //   enc::v1:: — XOR salt "...|host|UA" (legacy)
+  //   enc::v2:: — XOR salt "...|host"     (current; UA was dropped)
+  var legacy = raw.indexOf("enc::v1::") === 0;
+  if (!legacy && raw.indexOf("enc::v2::") !== 0) return null;
   var bin = raw.slice(9), bytes, salt, out = "", i;
   try {
     bin = atob(bin);
     bytes = new Uint8Array(bin.length);
     for (i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     salt = new TextEncoder().encode("cli-proxy-api-webui::secure-storage|" +
-      location.host + "|" + navigator.userAgent);
+      location.host + (legacy ? "|" + navigator.userAgent : ""));
     for (i = 0; i < bytes.length; i++)
       out += String.fromCharCode(bytes[i] ^ salt[i % salt.length]);
     return out;

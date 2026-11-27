@@ -109,8 +109,9 @@ mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
   chỉ hoạt động với phiên login có "Remember password" (dạng duy nhất
   CPAMC persist key phía client). Login không-remember giữ key trong
   memory → không thể reuse mà không sửa CPAMC (Option B bridge — cố ý
-  không implement); rơi về form nhập tay. Nếu CPAMC đổi format
-  `enc::v1::`, decode fail-closed → form nhập tay.
+  không implement); rơi về form nhập tay. Decoder hỗ trợ cả format hiện
+  tại `enc::v2::` (salt `|host`) và legacy `enc::v1::` (salt `|host|UA`);
+  nếu CPAMC đổi format lần nữa, decode fail-closed → form nhập tay.
 - **Hot-swap `.so` versioned**: sau khi host unload plugin cũ, auth/
   models của plugin bị retract; plugin mới phục hồi sau khi discovery
   đầu tiên hoàn tất (~8s trên Ollama Cloud). Khoảng trống này là độ trễ

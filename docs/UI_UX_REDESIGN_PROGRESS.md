@@ -21,7 +21,7 @@ Cập nhật lần cuối: 2026-11-26 · Baseline commit `219e685` (v0.3.0-dev).
 | 12 Perf + a11y | ✅ xong (Pass 3) | `aria-busy` grid/summary/routing/quota, announce save/refresh/connect/routing toggle, focus restore qua poll (`data-fid`), signature skip re-render grid/routing, menu `aria-controls`+id, pause poll khi menu mở |
 | 13 Visual QA | ✅ xong (Pass 4) | matrix final `after/` 108 PNG (41 checks + sweeps); fix events grid collision, 1024 name truncate, list wrap; 0 defect để lại ngoài backend limitation |
 | 14 Functional regression | ✅ xong (Pass 5) | `go test`/`go test -race`/`go vet`/`node --check` PASS; i18n 401/401; `routing_poc` 15/15, `routing_phase2` 11/11, `routing_mgmt` 14/14; `integration.sh` 104/1/1 (T6 flake + T13d skip có chủ đích, pre-existing) |
-| 15 Docs + RC artifact | ✅ xong (Pass 5) | `provider-hub-v0.4.0.so` SHA256 `e12979d8…c61d5a40`; Makefile VERSION 0.4.0; CHANGELOG `[0.4.0]`; FINAL_REPORT/TEST_REPORT/PROGRESS đầy đủ; không deploy production |
+| 15 Docs + RC artifact | ✅ xong (Pass 5) | `provider-hub-v0.4.1.so` SHA256 `57a0b02c…77e64` (0.4.0 superseded bởi hotfix decoder); Makefile VERSION 0.4.1; CHANGELOG `[0.4.0]`+`[0.4.1]`; FINAL_REPORT/TEST_REPORT/PROGRESS đầy đủ; không deploy production |
 
 ## Lanes
 
@@ -128,10 +128,20 @@ Pass 5 (oracle P2 + RC):
   known limits).
 - `docs/UI_UX_REDESIGN_{TEST_REPORT,FINAL_REPORT,PROGRESS}.md` —
   final gate evidence, RC artifact + SHA256, verdict.
-- RC: `provider-hub-v0.4.0.so` SHA256 `e12979d8ce09becb93324cd1bd4f626b779b95b61bc75b1e056a18f9c61d5a40`
-  (linux/amd64); staged copy trong `poc/runtime/plugins/` khớp SHA256,
-  host v8.1.4 báo `version=0.4.0`, UI 200; smoke Playwright
-  `/tmp/opencode/smoke-p5.mjs` 7/7; không deploy production.
+- RC: `provider-hub-v0.4.1.so` SHA256 `57a0b02ca93606fa538f6f4862b388b7ed538bec8126fe38d62619c88b877e64`
+  (linux/amd64) — supersede 0.4.0 ngay sau RC vì hotfix decoder;
+  host v8.1.4 báo `version=0.4.1`, UI 200; smoke Playwright
+  `/tmp/opencode/smoke-p5.mjs` 7/7 (trên 0.4.0); decode regression
+  `poc/tests/ui_cpamc_decode.mjs` 6/6 + E2E v2/v1 auto-connect;
+  không deploy production.
+
+Post-RC hotfix 0.4.1 (CPAMC session import):
+- `internal/management/assets/app.js` — `cpamcDecode` nhận `enc::v2::`
+  (salt `host`) bên cạnh `enc::v1::` (salt `host|UA`).
+- `internal/management/management_test.go` — require `enc::v2::`.
+- `internal/management/ui.go`, `docs/{DECISIONS,ARCHITECTURE,
+  LIMITATIONS,UI_UX_REDESIGN_AUDIT}.md` — contract docs cả 2 format.
+- `poc/tests/ui_cpamc_decode.mjs` — regression test (Node-only).
 
 ## Known issues / deviations
 

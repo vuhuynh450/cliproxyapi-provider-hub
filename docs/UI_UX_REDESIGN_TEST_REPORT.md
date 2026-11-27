@@ -2,7 +2,8 @@
 
 Baseline: commit `219e685` (v0.3.0-dev). Redesign passes committed:
 `6176e88` (Pass 1), `8eb021e` (Pass 2), `d7bc51f` (Pass 3), `9f1693f`
-(Pass 4), `98076d8` (oracle P2 + Pass 5 harness fix). PoC stack: host
+(Pass 4), `98076d8` (oracle P2 + Pass 5 harness fix), post-RC hotfix
+`0.4.1` (CPAMC `enc::v2::` decoder). PoC stack: host
 `cli-proxy-api` v8.1.4 (`/tmp/opencode/cliproxy-8.1.4/cli-proxy-api`),
 mocks :9901–9903, mgmt key `poc-mgmt-key`; Playwright 1.65 + Chromium
 headless.
@@ -27,7 +28,7 @@ headless.
 | 2 | Drawers + routing chain + route editor | same static set ✅ | 40/40 checks (`/tmp/opencode/ph-pass2.mjs`): drawer body-only scroll, footer visible, full-width 390, alias toggle optimistic on/off, events expand, copy public id, validation alias/duplicate/per-row + first-invalid focus, reasoning gating + provider autofill, edit prefill, VI "Model chính"/"Dự phòng" | `artifacts/ui-redesign/after-pass2/` 34 PNG + measurements/shots |
 | 3 | States + theme + responsive + a11y | node --check ✅, `go test ./internal/management` ✅, `go vet` ✅, `make build` ✅, 0 pageerror/console-error | **60/60 checks** (`/tmp/opencode/ph-pass3.mjs`): toast top-center + không đè header/drawer head, reason humanized + title raw, master off note/pill/card dim/public IDs cache + restore, events labels + recent-only + mobile flow, tablist 3×2 sticky 360/390, detail/route drawer full-width + footer, theme 3 × 1440/768/390 + deep 360/390 + 1024/1920 no overflow, focus qua poll, aria-busy, menu aria-controls, VI new labels + events, framed hides controls | `artifacts/ui-redesign/after-pass3/` 50 PNG + measurements/shots |
 | 4 | Visual QA final + fixes | node --check ✅ (`app.js`), `go test ./internal/management` ✅, `go vet` ✅, `make build VERSION=0.3.0` ✅; i18n 401/401; 0 pageerror/console-error | **41/41 checks** (`/tmp/opencode/ph-final.mjs`): matrix providers grid/list × dark/light/white × 1440/768/390 + 1024/360, routing chain/events/master-off/empty × 3 theme × 3 width, detail 6 tab 1440/390, add drawer, route create/edit × 3 theme + 390, toast over drawer 1440/390, validation, discard, empty search, skeleton providers+routing, status pills Stale/Error/Disabled/Unknown, auth EN/VI, framed live sync, paused-reload public IDs, EN+VI; truncation sweep 18 combo EN + 11 combo EN/VI = 0; toast center 360–1920 | `artifacts/ui-redesign/after/` **108 PNG** + measurements/shots/INVENTORY |
-| 5 | Oracle P2 + RC final gate | `go test ./...` ✅, `go test -race ./...` ✅ (một lần flake listen :5959 khi chạy song song; retry `internal/core` + full suite PASS), `go vet ./...` ✅, `node --check` ✅, i18n 401/401 (0 missing/extra/dup), 0 dup DOM id, CSP guards 0, `make build` (VERSION mặc định 0.4.0) ✅ | 41/41 final matrix từ Pass 4 vẫn đại diện (5 fix P2 chỉ đổi state/focus/aria-live, không đổi markup hay CSS) + targeted smoke `/tmp/opencode/smoke-p5.mjs` **7/7** trên RC artifact: pub-id `<details>` persist qua poll, detail drawer re-render VI khi parent `lang` đổi (framed), focus qua poll, 0 pageerror/console-error | `provider-hub-v0.4.0.so` SHA256 `e12979d8…c61d5a40`; `routing_poc.sh` 15/15, `routing_phase2.sh` 11/11, `routing_mgmt.sh` 14/14; `integration.sh` 104/1/1; log `/tmp/opencode/*-rc.log` + `smoke-p5.mjs` |
+| 5 | Oracle P2 + RC final gate | `go test ./...` ✅, `go test -race ./...` ✅ (một lần flake listen :5959 khi chạy song song; retry `internal/core` + full suite PASS), `go vet ./...` ✅, `node --check` ✅, i18n 401/401 (0 missing/extra/dup), 0 dup DOM id, CSP guards 0, `make build` (VERSION mặc định 0.4.0) ✅ | 41/41 final matrix từ Pass 4 vẫn đại diện (5 fix P2 chỉ đổi state/focus/aria-live, không đổi markup hay CSS) + targeted smoke `/tmp/opencode/smoke-p5.mjs` **7/7** trên RC artifact: pub-id `<details>` persist qua poll, detail drawer re-render VI khi parent `lang` đổi (framed), focus qua poll, 0 pageerror/console-error | `provider-hub-v0.4.0.so` SHA256 `e12979d8…c61d5a40` (superseded bởi 0.4.1 hotfix — xem §7); `routing_poc.sh` 15/15, `routing_phase2.sh` 11/11, `routing_mgmt.sh` 14/14; `integration.sh` 104/1/1; log `/tmp/opencode/*-rc.log` + `smoke-p5.mjs` |
 
 ## 3. i18n parity
 
@@ -58,7 +59,8 @@ technical term/placeholder.
 
 ## 5. Functional regression (backend không đổi)
 
-Final gate Pass 5, cùng build `provider-hub-v0.4.0.so` trên host v8.1.4.
+Final gate Pass 5, cùng build `provider-hub-v0.4.0.so` trên host v8.1.4
+(0.4.0 superseded ngay bởi 0.4.1 — hotfix session import; xem §7).
 Mỗi suite chạy trên host restart sạch (plugin state + fixture reset):
 
 | Gate | Kết quả | Ghi chú |
@@ -77,7 +79,32 @@ redesign chỉ chạm `internal/management/assets/*`, `docs/`, `Makefile`
 Go/API/routing. T6 phụ thuộc auth/cooldown state sau T5 (host-side), T17m1
 phụ thuộc mock thread state; cả hai tái hiện độc lập với build UI.
 
-## 6. Known issues / limitations
+## 6. Post-RC hotfix — CPAMC session import (`enc::v2::`)
+
+**Symptom**: CPAMC đang đăng nhập bình thường, bấm "Nhập từ phiên
+CPAMC" báo "Không tìm thấy phiên CPAMC đã lưu…".
+
+**Root cause** (source `Cli-Proxy-API-Management-Center`): CPAMC đổi
+obfuscation của `localStorage["cli-proxy-auth"]` từ `enc::v1::` (XOR
+salt `cli-proxy-api-webui::secure-storage|host|UA`) sang `enc::v2::`
+(salt `…|host`, bỏ UA). `cpamcDecode()` chỉ nhận v1 nên trả `null`
+→ `cpamcSessionKey()` rỗng → import fail-closed, dù CPAMC có persist
+key ("Remember password").
+
+**Fix**: decode cả `enc::v2::` (current) và `enc::v1::` (legacy);
+giữ nguyên các invariant: chỉ đọc `cli-proxy-auth`/`isLoggedIn`,
+cùng-origin, key chỉ vào `sessionStorage` của tab, không URL/log.
+
+**Verify**:
+
+| Gate | Kết quả |
+|---|---|
+| `node poc/tests/ui_cpamc_decode.mjs` | **6/6 PASS** — v2, v1, plain JSON, prefix lạ, non-string, wrong-host salt; test extract đúng `cpamcDecode()` từ `app.js` |
+| `go test ./internal/management` | PASS — `TestUIAutoConnectDiscipline` require `enc::v2::` lẫn `enc::v1::` |
+| E2E Playwright (`/tmp/opencode/test-import-v2.mjs`) | **2/2 PASS** — seed `cli-proxy-auth` v2/v1 + `isLoggedIn=true`, UI tự vào `#screenApp`, `cpamcBadge` hiển thị, 3 provider cards |
+| Build/staging | `provider-hub-v0.4.1.so`, host v8.1.4 `version=0.4.1`, UI 200 |
+
+## 7. Known issues / limitations
 
 - Banner "Attention needed" là text từ backend `/status issues` — không
   dịch client-side (data, không phải UI copy).

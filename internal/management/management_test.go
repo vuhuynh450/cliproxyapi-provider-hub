@@ -251,6 +251,7 @@ func TestUIAutoConnectDiscipline(t *testing.T) {
 		`localStorage.getItem("cli-proxy-auth")`,
 		`localStorage.getItem("isLoggedIn")`,
 		"enc::v1::",
+		"enc::v2::",   // current CPAMC obfuscation (salt without UA)
 		"cpamcImport", // manual fallback still present
 		"showConnecting",
 	} {

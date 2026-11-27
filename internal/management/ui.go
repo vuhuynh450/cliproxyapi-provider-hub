@@ -34,8 +34,9 @@ const (
 //  1. a key already entered earlier in this tab (sessionStorage), then
 //  2. the CPAMC persisted session ("cli-proxy-auth" blob + "isLoggedIn").
 //
-// The CPAMC blob is decoded with CPAMC's own client-side obfuscation
-// (enc::v1:: base64 + XOR keyed by a fixed salt + host + user agent).
+// The CPAMC blob is decoded with CPAMC's own client-side obfuscation:
+// "enc::v1::" (base64 + XOR keyed by salt + host + user agent) and the
+// current "enc::v2::" (same scheme, salt + host, no user agent).
 // This is a credential REUSE mechanism — the host Management API still
 // authenticates every request. Only the two named keys are read; storage
 // is never enumerated or scanned, the key never enters URLs/logs, and it

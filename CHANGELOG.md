@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-11-27
+
+### Fixed
+
+- **"Import from CPAMC session" / auto-connect fails on current CPAMC**
+  (`enc::v2::`). CPAMC changed its `localStorage["cli-proxy-auth"]`
+  obfuscation from `enc::v1::` (XOR salt `…|host|UA`) to `enc::v2::`
+  (XOR salt `…|host`) on 2026-11-24. The decoder only recognized v1, so
+  the persisted login was reported as "no persisted CPAMC session" even
+  though CPAMC was logged in with "Remember password".
+  `cpamcDecode()` now handles both prefixes (v2 current, v1 legacy);
+  same-origin only, no other storage keys read, key still scoped to the
+  tab's `sessionStorage`.
+- Regression coverage: `poc/tests/ui_cpamc_decode.mjs` extracts the
+  real decoder from `app.js` and checks v2/v1/negative cases;
+  `TestUIAutoConnectDiscipline` requires both prefixes. E2E Playwright
+  on the PoC host: v2 and v1 persisted sessions both auto-connect.
+
 ## [0.4.0] - 2026-11-27
 
 ### Changed — Management UI redesign (CPAMC visual language)

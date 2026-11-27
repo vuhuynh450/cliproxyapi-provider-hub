@@ -19,7 +19,7 @@
 export PATH := $(HOME)/.local/go/bin:$(PATH)
 
 GO          ?= go
-VERSION     ?= 0.4.0
+VERSION     ?= 0.4.1
 
 PKG         := github.com/vuhuynh450/cliproxyapi-provider-hub
 LDFLAGS     := -X $(PKG)/internal/cliproxy.PluginVersion=$(VERSION) \

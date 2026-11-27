@@ -107,7 +107,7 @@ Mọi số dòng (L…) tham chiếu đúng commit baseline bên dưới.
 - Key mgmt lưu `sessionStorage["provider-hub-mgmt-key"]`, nguồn
   `"provider-hub-key-src"` = `cpamc|manual` (L8–14).
 - `cpamcDecode()` (L21–34): decode `localStorage["cli-proxy-auth"]`
-  định dạng `enc::v1::` (base64 + XOR); chỉ đọc khi `isLoggedIn`
+  định dạng `enc::v2::`/legacy `enc::v1::` (base64 + XOR); chỉ đọc khi `isLoggedIn`
   (L35–48). Không enumerate storage, không postMessage (mô tả
   `ARCHITECTURE.md` L82, `ui.go` comment).
 - `watchSession()` poll 3s (L50–60): key cpamc biến mất → `sessionEnded()`.
