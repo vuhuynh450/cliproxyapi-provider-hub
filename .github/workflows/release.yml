@@ -34,11 +34,11 @@ jobs:
             exit 1
           fi
 
+  # test runs unconditionally: it is the quality gate for both dispatch and
+  # tag pushes. Keep it independent of tag-check — a skipped job in the needs
+  # chain propagates 'skipped' to dependents even through if: always().
   test:
     runs-on: ubuntu-latest
-    needs: tag-check
-    # workflow_dispatch has no tag-check job; run the gate when it is skipped.
-    if: always() && (needs.tag-check.result == 'success' || needs.tag-check.result == 'skipped')
     steps:
       - uses: actions/checkout@v4
 
