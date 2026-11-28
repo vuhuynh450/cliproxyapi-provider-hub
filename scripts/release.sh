@@ -114,8 +114,17 @@ rm -f "$DIST/provider-hub-v${VERSION}-${GOOS_T}-${GOARCH_T}.h"
 
 # --- verify artifact -------------------------------------------------------
 file "$OUT"
-if ! nm -D "$OUT" 2>/dev/null | grep -q 'cliproxy_plugin_init' \
-	&& ! nm "$OUT" 2>/dev/null | grep -q 'cliproxy_plugin_init'; then
+# Mach-O dylibs from Go's c-shared mode carry exports in the dyld export
+# trie; nm reads only LC_SYMTAB and can report "no symbols" for them.
+exports_ok=0
+if command -v dyld_info >/dev/null 2>&1 && dyld_info -exports "$OUT" 2>/dev/null | grep -q 'cliproxy_plugin_init'; then
+	exports_ok=1
+elif nm -D "$OUT" 2>/dev/null | grep -q 'cliproxy_plugin_init'; then
+	exports_ok=1
+elif nm "$OUT" 2>/dev/null | grep -q 'cliproxy_plugin_init'; then
+	exports_ok=1
+fi
+if [ "$exports_ok" != 1 ]; then
 	echo "[release] FAIL: cliproxy_plugin_init not exported from $ART" >&2
 	exit 1
 fi
