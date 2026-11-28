@@ -230,6 +230,7 @@ func pluginRegistration() Registration {
 				{Name: "enabled", Type: "boolean", Default: true, Description: "Master switch: when false the plugin registers no providers."},
 				{Name: "priority", Type: "integer", Default: 10, Description: "Executor priority relative to other providers."},
 				{Name: "instances", Type: "object", Description: `Map of instance-id -> {adapter, "base-url", keys[], models[], "refresh-interval", "allow-private-upstream"}. Each key mints one auth record (provider-hub-<instance>-*.json) managed by the native conductor.`},
+				{Name: "analytics", Type: "object", Description: `Usage analytics settings: {enabled (default true), "retention-days" (1-3650, default 90), "queue-size" (1024-65536, default 8192), "db-path" (optional; default <auth-dir>/provider-hub.usage.db)}. Records token counts per smart-routing attempt; local SQLite only.`},
 			},
 		},
 		Capabilities: WireCapabilities{

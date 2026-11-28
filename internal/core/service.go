@@ -17,6 +17,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/usage"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
 )
 
@@ -75,10 +76,15 @@ type Service struct {
 	sec *auth.Secrets
 
 	exec *executor.Executor
-	// router handles <instance>/smart/<alias> virtual models via the
+	// router handles canonical "smart/<alias>" virtual models via the
 	// host.model.* callbacks; nil-caller builds still work (they report
 	// upstream_unavailable on smart requests).
 	router *router.Router
+	// usage is the analytics observer wired into the router. Created
+	// before the router so Options.Usage can hold it; the DB opens lazily
+	// (never on the request path) and Configure feeds it each effective
+	// config's analytics section.
+	usage *usage.Collector
 
 	catalog catalog.Source
 	snap    atomic.Pointer[snapshot]
@@ -155,6 +161,11 @@ func New(host Host, version string, opts Options) *Service {
 		s.catalog = catalog.NewDynamic(opts.Upstream, s.pushCatalogModels, s.logf)
 	}
 	s.exec = &executor.Executor{Deps: s, Upstream: opts.Upstream, Warnf: s.logf}
+	s.usage = usage.NewCollector(s.usageOptions(config.Analytics{
+		Enabled:       config.DefaultAnalyticsEnabled,
+		RetentionDays: config.DefaultAnalyticsRetentionDays,
+		QueueSize:     config.DefaultAnalyticsQueueSize,
+	}))
 	s.router = router.New(router.Options{
 		CallerFor: host.ModelCaller,
 		CheckBinding: func(req executor.ExecRequest) (*config.Instance, error) {
@@ -163,6 +174,7 @@ func New(host Host, version string, opts Options) *Service {
 		},
 		AuthList: s.host.AuthList,
 		Logf:     s.logf,
+		Usage:    s.usage,
 	})
 	s.catalogRev.Store(uint64(time.Now().UnixNano()))
 	s.snap.Store(&snapshot{Config: config.Config{Instances: map[string]*config.Instance{}}, StartedAt: s.started})
@@ -195,6 +207,21 @@ func (s *Service) authDir() string {
 		return dir
 	}
 	return ""
+}
+
+// usageOptions maps the analytics config section onto collector options.
+// Dir is a closure because the auth-dir may only be discovered after the
+// first auth file exists; the collector opens its DB lazily (never on the
+// request path).
+func (s *Service) usageOptions(a config.Analytics) usage.Options {
+	return usage.Options{
+		Enabled:       a.Enabled,
+		RetentionDays: a.RetentionDays,
+		QueueSize:     a.QueueSize,
+		DBPath:        a.DBPath,
+		Dir:           func() string { return s.authDir() },
+		Logf:          func(level, msg string) { s.logf(level, "%s", msg) },
+	}
 }
 
 // Configure parses config_yaml and swaps the snapshot. When strict is true
@@ -242,6 +269,11 @@ func (s *Service) Configure(configYAML []byte, strict bool) error {
 // later overlay mutations; nil keeps the snapshot's previous value.
 // Caller must hold s.mgmtMu.
 func (s *Service) applyEffective(cfg config.Config, baseYAML []byte, issues []Issue) {
+	// Analytics settings ride every effective config (base YAML + overlay
+	// mutations keep the base analytics section). Applying before the
+	// snapshot swap keeps the collector in step with the active config.
+	s.usage.Update(s.usageOptions(cfg.Analytics))
+
 	snap := &snapshot{
 		Config:       cfg,
 		ConfigYAML:   baseYAML,
@@ -363,7 +395,9 @@ func (s *Service) logf(level, format string, args ...any) {
 
 // Stop releases background work: every per-instance discovery loop is
 // cancelled and briefly awaited; open connect sessions are finished so a
-// loopback listener cannot outlive the service.
+// loopback listener cannot outlive the service. The analytics collector
+// flushes after the connections stop (requests in flight have already
+// handed their records over; the collector never closes its channel).
 func (s *Service) Stop(_ time.Duration) {
 	s.catalog.Stop()
 	s.connMu.Lock()
@@ -372,6 +406,7 @@ func (s *Service) Stop(_ time.Duration) {
 		delete(s.connections, id)
 	}
 	s.connMu.Unlock()
+	s.usage.Shutdown(2 * time.Second)
 }
 
 // ExecRequest aliases executor.ExecRequest for the dispatcher.
@@ -381,7 +416,7 @@ type ExecRequest = executor.ExecRequest
 type ExecResponse = executor.ExecResponse
 
 // Execute proxies POST <base-url>/v1/chat/completions. Virtual model ids
-// ("<instance>/smart/<alias>") are routed through the host's own model
+// (canonical "smart/<alias>") are routed through the host's own model
 // executor; everything else goes to the upstream transport.
 func (s *Service) Execute(ctx context.Context, req ExecRequest) (ExecResponse, error) {
 	if resp, handled, err := s.router.Execute(ctx, req, s.current().Config.Routing, s); handled {

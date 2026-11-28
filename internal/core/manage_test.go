@@ -796,8 +796,11 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 		t.Fatalf("view = %v", view)
 	}
 	ids, _ := view["public_ids"].([]string)
-	if !contains(ids, "inst-a/smart/api-auto") {
+	if !contains(ids, "smart/api-auto") || len(ids) != 1 {
 		t.Fatalf("public_ids = %v", ids)
+	}
+	if _, ok := view["legacy_ids"]; ok {
+		t.Fatalf("legacy_ids must not be rendered: %v", view)
 	}
 	// Overlay persisted with the spec (disabled inverted from enabled).
 	ov := readOverlay(t, host)
@@ -807,7 +810,7 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 		t.Fatalf("overlay routing = %+v", ov.Routing)
 	}
 	// Published via model.for_auth + catalog push stamped the auth file.
-	if !forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+	if !forAuthHas(s, "inst-a", "smart/api-auto") {
 		t.Fatal("api-auto not published after create")
 	}
 	pushed := false
@@ -836,7 +839,7 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	if s.current().Config.Routing.VirtualModels["api-auto"] == nil {
 		t.Fatal("api-auto lost after reconfigure")
 	}
-	if !forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+	if !forAuthHas(s, "inst-a", "smart/api-auto") {
 		t.Fatal("api-auto not published after reconfigure")
 	}
 	// Delete → alias gone from the effective config and the publish set.
@@ -846,7 +849,7 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	if s.current().Config.Routing.VirtualModels["api-auto"] != nil {
 		t.Fatal("api-auto still effective")
 	}
-	if forAuthHas(s, "inst-a", "inst-a/smart/api-auto") {
+	if forAuthHas(s, "inst-a", "smart/api-auto") {
 		t.Fatal("api-auto still published after delete")
 	}
 	if err := s.DeleteVirtualModel("api-auto"); mgmtErrCode(err) != "alias_not_found" {
@@ -860,7 +863,7 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	if s.current().Config.Routing.VirtualModels["coding-auto"] != nil {
 		t.Fatal("coding-auto still effective")
 	}
-	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+	if forAuthHas(s, "inst-a", "smart/coding-auto") {
 		t.Fatal("coding-auto still published")
 	}
 	// The overlay still carries the (now alias-less) routing section so
@@ -894,7 +897,7 @@ func TestMgmtRoutingUpdateAndToggle(t *testing.T) {
 	if s.current().Config.Routing.VirtualModels["coding-auto"].Enabled {
 		t.Fatal("alias still enabled")
 	}
-	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+	if forAuthHas(s, "inst-a", "smart/coding-auto") {
 		t.Fatal("disabled alias still published")
 	}
 	// targets replaces the whole list.
@@ -906,7 +909,7 @@ func TestMgmtRoutingUpdateAndToggle(t *testing.T) {
 	if !vm.Enabled || len(vm.Targets) != 1 || vm.Targets[0].Reasoning != "high" {
 		t.Fatalf("vm after targets patch = %+v", vm)
 	}
-	if !forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+	if !forAuthHas(s, "inst-a", "smart/coding-auto") {
 		t.Fatal("re-enabled alias not published")
 	}
 	// Unknown alias → 404; nested smart/ target → invalid_target; an
@@ -932,13 +935,13 @@ func TestMgmtRoutingUpdateAndToggle(t *testing.T) {
 	if view["enabled"] != false || s.current().Config.Routing.Enabled {
 		t.Fatalf("routing not disabled: %v", view["enabled"])
 	}
-	if forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+	if forAuthHas(s, "inst-a", "smart/coding-auto") {
 		t.Fatal("alias published with routing disabled")
 	}
 	if _, err = s.SetRoutingEnabled(true); err != nil {
 		t.Fatalf("enable routing: %v", err)
 	}
-	if !forAuthHas(s, "inst-a", "inst-a/smart/coding-auto") {
+	if !forAuthHas(s, "inst-a", "smart/coding-auto") {
 		t.Fatal("alias not published after routing re-enable")
 	}
 	// /routing payload renders config + live state surface.

@@ -2,7 +2,9 @@
 # routing_mgmt.sh — Phase-3 routing management API acceptance tests:
 # alias CRUD over /v0/management/plugins/provider-hub/routing*, overlay
 # persistence and the catalog_rev model push (create/delete publishes or
-# retracts "<inst>/smart/<alias>" on /v1/models without a restart).
+# retracts the canonical "smart/<alias>" discovery ID on /v1/models
+# without a restart). Instance-scoped "<inst>/smart/<alias>" ids no longer
+# exist: not listed, not registered, not routed.
 #
 # Requires the POC stack up (run_poc.sh --keep-up): host :18317, mocks
 # :9901/:9902, the production provider-hub .so with the Phase-3 routes.
@@ -48,6 +50,16 @@ wait_models() { # wait_models <want:1|0> <model-id> [secs] — poll until presen
 	return 1
 }
 
+chat_model() { # chat_model <model-id> ; sets $CHAT_STATUS / $CHAT_BODY
+	local out
+	out=$(curl -sS -w $'\n%{http_code}' --max-time 30 -X POST "$HOST/v1/chat/completions" \
+		-H "Authorization: Bearer $CLIENT_KEY" -H "Content-Type: application/json" \
+		-d "{\"model\":\"$1\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" 2>/dev/null) \
+		|| { CHAT_STATUS=000; CHAT_BODY="curl failed"; return; }
+	CHAT_STATUS="${out##*$'\n'}"
+	CHAT_BODY="${out%$'\n'*}"
+}
+
 cleanup() {
 	# Idempotent teardown: drop the test alias and re-enable routing.
 	mgmt DELETE "/routing/aliases" '{"alias":"api-auto"}' >/dev/null 2>&1 || true
@@ -69,30 +81,49 @@ cleanup
 sleep 0.3
 
 # ---- P3-M1: POST /routing/aliases creates + publishes --------------------------
+CANON="smart/api-auto"
+QUALIFIED="ollama-cloud/smart/api-auto"
 mgmt POST "/routing/aliases" '{"alias":"api-auto","display_name":"API Auto","targets":[{"model":"provider-b/m1"},{"model":"ollama-cloud/m2"}]}'
-if [ "$M_STATUS" = 201 ] && echo "$M_BODY" | jq -e '.alias=="api-auto" and (.public_ids | index("ollama-cloud/smart/api-auto") != null)' >/dev/null 2>&1; then
-	ok "P3-M1 POST create alias api-auto -> 201 + public_ids"
+if [ "$M_STATUS" = 201 ] && echo "$M_BODY" | jq -e --arg c "$CANON" '.alias=="api-auto" and (.canonical_id==$c or (.public_ids | index($c) != null))' >/dev/null 2>&1; then
+	ok "P3-M1 POST create alias api-auto -> 201 + canonical public id"
 else
 	bad "P3-M1 POST create alias api-auto" "status=$M_STATUS body=$(echo "$M_BODY" | head -c 200)"
 fi
 
 # The catalog push (catalog_rev re-save) re-runs model.for_auth — the alias
-# must appear on /v1/models under every enabled instance without a restart.
-if wait_models 1 "ollama-cloud/smart/api-auto" 20 && wait_models 1 "provider-b/smart/api-auto" 10; then
-	ok "P3-M2 alias published on /v1/models via catalog push"
+# must appear on /v1/models exactly once under the canonical id; no
+# instance-qualified id may leak into the list.
+if wait_models 1 "$CANON" 20; then
+	MODELS_JSON=$(curl -sS --max-time 10 "$HOST/v1/models" -H "Authorization: Bearer $CLIENT_KEY" 2>/dev/null || echo '{}')
+	CANON_COUNT=$(echo "$MODELS_JSON" | jq '[.data[]|select(.id=="'"$CANON"'")]|length' 2>/dev/null || echo 0)
+	QUALIFIED_COUNT=$(echo "$MODELS_JSON" | jq '[.data[]|select(.id|test("/smart/api-auto$"))]|length' 2>/dev/null || echo 0)
+	if [ "$CANON_COUNT" = 1 ] && [ "$QUALIFIED_COUNT" = 0 ]; then
+		ok "P3-M2 canonical $CANON published exactly once; no qualified ids"
+	else
+		bad "P3-M2 canonical $CANON once + no qualified ids" "canon=$CANON_COUNT qualified=$QUALIFIED_COUNT"
+	fi
 else
-	bad "P3-M2 alias published on /v1/models via catalog push" "not visible after 20s"
+	bad "P3-M2 canonical $CANON published on /v1/models" "not visible after 20s"
 fi
 
-# End-to-end: a chat through the new alias resolves its first target.
+# Instance-scoped ids are not virtual aliases anymore: the qualified form
+# is an ordinary model id that does not resolve to the target chain.
+chat_model "$QUALIFIED"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "P3-M2b qualified $QUALIFIED not routed (status=$CHAT_STATUS)"
+else
+	bad "P3-M2b qualified $QUALIFIED not routed" "unexpected 200: $(echo "$CHAT_BODY" | head -c 160)"
+fi
+
+# End-to-end: a chat through the canonical id resolves the first target.
 OUT=$(curl -sS -w $'\n%{http_code}' --max-time 30 -X POST "$HOST/v1/chat/completions" \
 	-H "Authorization: Bearer $CLIENT_KEY" -H "Content-Type: application/json" \
-	-d '{"model":"ollama-cloud/smart/api-auto","messages":[{"role":"user","content":"hi"}]}' 2>/dev/null)
+	-d "{\"model\":\"$CANON\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" 2>/dev/null)
 ST="${OUT##*$'\n'}"; BODY="${OUT%$'\n'*}"
 if [ "$ST" = 200 ] && echo "$BODY" | grep -q "UPSTREAM=mock-provider-b"; then
-	ok "P3-M3 chat via api-auto resolves provider-b/m1"
+	ok "P3-M3 chat via canonical api-auto resolves provider-b/m1"
 else
-	bad "P3-M3 chat via api-auto resolves provider-b/m1" "status=$ST body=$(echo "$BODY" | head -c 160)"
+	bad "P3-M3 chat via canonical api-auto resolves provider-b/m1" "status=$ST body=$(echo "$BODY" | head -c 160)"
 fi
 
 # GET /routing merges config + live state.
@@ -110,14 +141,31 @@ if [ "$M_STATUS" = 200 ] && echo "$M_BODY" | jq -e '.enabled==false' >/dev/null 
 else
 	bad "P3-M5a PUT alias enabled=false" "status=$M_STATUS body=$(echo "$M_BODY" | head -c 160)"
 fi
-if wait_models 0 "ollama-cloud/smart/api-auto" 20; then
-	ok "P3-M5b disabled alias retracted from /v1/models"
+if wait_models 0 "$CANON" 20; then
+	ok "P3-M5b disabled alias retracts canonical from /v1/models"
 else
 	bad "P3-M5b disabled alias retracted" "still published after 20s"
 fi
+# Disabled alias: the registry retracts the id, so the qualified form
+# errors out as an unknown model instead of routing.
+chat_model "$QUALIFIED"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "P3-M5b2 qualified call fails while disabled (status=$CHAT_STATUS)"
+else
+	bad "P3-M5b2 qualified call fails while disabled" "unexpected 200: $(echo "$CHAT_BODY" | head -c 160)"
+fi
 mgmt PUT "/routing/aliases" '{"alias":"api-auto","enabled":true}' >/dev/null
-wait_models 1 "ollama-cloud/smart/api-auto" 15 || bad "P3-M5c re-enable republishes alias" "not back after 15s"
-[ "$(wait_models 1 "ollama-cloud/smart/api-auto" 1 && echo ok)" = ok ] && ok "P3-M5c re-enable republishes alias" || true
+if wait_models 1 "$CANON" 15; then
+	ok "P3-M5c re-enable republishes canonical alias"
+else
+	bad "P3-M5c re-enable republishes canonical alias" "not back after 15s"
+fi
+chat_model "$QUALIFIED"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "P3-M5c2 qualified id stays unrouted after re-enable (status=$CHAT_STATUS)"
+else
+	bad "P3-M5c2 qualified id stays unrouted" "unexpected 200: $(echo "$CHAT_BODY" | head -c 160)"
+fi
 
 # ---- P3-M6: validation + conflict ---------------------------------------------
 mgmt POST "/routing/aliases" '{"alias":"api-auto","targets":[{"model":"provider-b/m1"}]}'
@@ -142,15 +190,28 @@ fi
 # ---- P3-M8: DELETE retracts after catalog push ----------------------------------
 mgmt DELETE "/routing/aliases" '{"alias":"api-auto"}'
 if [ "$M_STATUS" = 200 ]; then ok "P3-M8a DELETE alias -> 200"; else bad "P3-M8a DELETE alias -> 200" "status=$M_STATUS"; fi
-if wait_models 0 "ollama-cloud/smart/api-auto" 20 && wait_models 0 "provider-b/smart/api-auto" 5; then
-	ok "P3-M8b deleted alias retracted from /v1/models"
+if wait_models 0 "$CANON" 20; then
+	MODELS_JSON=$(curl -sS --max-time 10 "$HOST/v1/models" -H "Authorization: Bearer $CLIENT_KEY" 2>/dev/null || echo '{}')
+	QUALIFIED_COUNT=$(echo "$MODELS_JSON" | jq '[.data[]|select(.id|test("/smart/api-auto$"))]|length' 2>/dev/null || echo 0)
+	if [ "$QUALIFIED_COUNT" = 0 ]; then
+		ok "P3-M8b deleted alias retracts canonical + qualified ids"
+	else
+		bad "P3-M8b deleted alias retracts qualified ids" "qualified=$QUALIFIED_COUNT still listed"
+	fi
 else
-	bad "P3-M8b deleted alias retracted" "still published after 20s"
+	bad "P3-M8b deleted alias retracts canonical id" "still published after 20s"
 fi
-# The config-owned aliases still publish (overlay keeps them).
-models_has "ollama-cloud/smart/coding-auto" \
-	&& ok "P3-M8c config-owned coding-auto still published" \
-	|| bad "P3-M8c config-owned coding-auto still published" "missing from /v1/models"
+chat_model "$QUALIFIED"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "P3-M8b2 qualified call fails after delete (status=$CHAT_STATUS)"
+else
+	bad "P3-M8b2 qualified call fails after delete" "unexpected 200: $(echo "$CHAT_BODY" | head -c 160)"
+fi
+# The config-owned aliases still publish (overlay keeps them) under the
+# canonical id.
+models_has "smart/coding-auto" \
+	&& ok "P3-M8c config-owned coding-auto still published (canonical)" \
+	|| bad "P3-M8c config-owned coding-auto still published" "missing canonical from /v1/models"
 
 echo
 echo "=== routing mgmt summary ==="

@@ -1591,6 +1591,129 @@ EOF
 	fi
 fi
 
+# ---------- T18 usage analytics (smart routing token accounting) --------------
+
+if plugin_present; then
+	MGMT="$HOST/v0/management/plugins/provider-hub"
+	USAGE="$MGMT/usage"
+	USAGE_MODEL="smart/coding-auto"
+	usum() { # usum <virtual-model> -> summary JSON
+		curl -sS --max-time 10 "$USAGE/summary?timezone=UTC&virtual_model=$1" \
+			-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null
+	}
+	uwait() { # uwait <model> <field> <want> [poll]
+		local model="$1" field="$2" want="$3" poll="${4:-40}" i got
+		for i in $(seq 1 "$poll"); do
+			got=$(usum "$model" | jq -r ".totals.$field // empty" 2>/dev/null)
+			[ "$got" = "$want" ] && return 0
+			sleep 0.25
+		done
+		UWAIT_LAST="$got"
+		return 1
+	}
+	ust=$(${CURL:-curl} -sS --max-time 10 "$USAGE/status" -H "Authorization: Bearer $MGMT_KEY" 2>/dev/null)
+	if [ "$(echo "$ust" | jq -r '.enabled // false' 2>/dev/null)" = "true" ] \
+		&& [ "$(echo "$ust" | jq -r '.healthy // false' 2>/dev/null)" = "true" ]; then
+		ok "T18a usage status enabled + healthy (db=$(echo "$ust" | jq -r '.db_size_bytes // 0'))"
+	else
+		bad "T18a usage status" "$(echo "$ust" | head -c 200)"
+	fi
+
+	# Baseline deltas so the block is re-runnable on a retained database.
+	BASE=$(usum "$USAGE_MODEL")
+	B_REQ=$(echo "$BASE" | jq -r '.totals.requests // 0')
+	B_ATT=$(echo "$BASE" | jq -r '.totals.attempts // 0')
+	B_IN=$(echo "$BASE" | jq -r '.totals.input_tokens // 0')
+	B_OUT=$(echo "$BASE" | jq -r '.totals.output_tokens // 0')
+	B_TOT=$(echo "$BASE" | jq -r '.totals.total_tokens // 0')
+
+	# T18b: non-stream single attempt — mock reports 3 input / 3 output / 6 total.
+	chat "$USAGE_MODEL" >/dev/null
+	if uwait "$USAGE_MODEL" requests $((B_REQ + 1)) && uwait "$USAGE_MODEL" total_tokens $((B_TOT + 6)); then
+		SUM=$(usum "$USAGE_MODEL")
+		IN=$(( $(echo "$SUM" | jq -r '.totals.input_tokens // 0') - B_IN ))
+		OUT=$(( $(echo "$SUM" | jq -r '.totals.output_tokens // 0') - B_OUT ))
+		ATT=$(( $(echo "$SUM" | jq -r '.totals.attempts // 0') - B_ATT ))
+		if [ "$IN" = 3 ] && [ "$OUT" = 3 ] && [ "$ATT" = 1 ]; then
+			ok "T18b non-stream usage 1 request/1 attempt = 3 in + 3 out (total 6)"
+		else
+			bad "T18b non-stream usage" "in=$IN out=$OUT attempts=$ATT"
+		fi
+	else
+		bad "T18b non-stream usage" "timeout waiting summary delta (last=${UWAIT_LAST:-empty})"
+	fi
+
+	# T18c: streaming usage-only final chunk is recorded once (3 in / 3 out).
+	chat "$USAGE_MODEL" '{"stream":true}' >/dev/null
+	if uwait "$USAGE_MODEL" requests $((B_REQ + 2)) && uwait "$USAGE_MODEL" total_tokens $((B_TOT + 12)); then
+		V=$(usum "$USAGE_MODEL" | jq -r '[.totals.input_tokens,.totals.output_tokens,.totals.total_tokens] | @tsv')
+		if [ "$V" = "$((B_IN + 6))	$((B_OUT + 6))	$((B_TOT + 12))" ]; then
+			ok "T18c stream usage counted once (no cumulative double count)"
+		else
+			bad "T18c stream usage" "want in=$((B_IN+6)) out=$((B_OUT+6)) total=$((B_TOT+12)), got $V"
+		fi
+	else
+		bad "T18c stream usage" "timeout waiting summary delta (last=${UWAIT_LAST:-empty})"
+	fi
+
+	# T18d: pre-commit fallback — first target error-doc (usage unknown),
+	# second succeeds; logical requests stays 1, attempts 2, missing 1.
+	SG="smart/stream-guard"
+	SB=$(usum "$SG")
+	S_REQ=$(echo "$SB" | jq -r '.totals.requests // 0')
+	S_ATT=$(echo "$SB" | jq -r '.totals.attempts // 0')
+	S_FB=$(echo "$SB" | jq -r '.totals.fallback_requests // 0')
+	S_MISS=$(echo "$SB" | jq -r '.totals.missing_usage_attempts // 0')
+	chat "$SG" '{"stream":true}' >/dev/null
+	if uwait "$SG" requests $((S_REQ + 1)) && uwait "$SG" attempts $((S_ATT + 2)); then
+		A=$(usum "$SG")
+		R=$(( $(echo "$A" | jq -r '.totals.requests') - S_REQ ))
+		AT=$(( $(echo "$A" | jq -r '.totals.attempts') - S_ATT ))
+		FB=$(( $(echo "$A" | jq -r '.totals.fallback_requests') - S_FB ))
+		MI=$(( $(echo "$A" | jq -r '.totals.missing_usage_attempts') - S_MISS ))
+		if [ "$R" = 1 ] && [ "$AT" = 2 ] && [ "$FB" = 1 ] && [ "$MI" = 1 ]; then
+			ok "T18d fallback accounting: 1 logical request, 2 attempts, 1 fallback, 1 missing usage"
+		else
+			bad "T18d fallback accounting" "req=$R attempts=$AT fallback=$FB missing=$MI"
+		fi
+	else
+		bad "T18d fallback accounting" "timeout waiting summary delta (last=${UWAIT_LAST:-empty})"
+	fi
+
+	# T18e: CSV export — attachment headers, UTF-8 BOM, request/attempt columns,
+	# and no credential material in the body.
+	CSV_HDR=$(curl -sS -D - -o /tmp/opencode/usage-export.csv --max-time 20 \
+		"$USAGE/export?kind=requests&format=csv&timezone=UTC&virtual_model=$USAGE_MODEL" \
+		-H "Authorization: Bearer $MGMT_KEY" 2>/dev/null | tr -d '\r')
+	if echo "$CSV_HDR" | grep -qi '^content-type: text/csv' \
+		&& echo "$CSV_HDR" | grep -qi '^content-disposition: attachment; filename="provider-hub-usage-requests-' \
+		&& head -c 3 /tmp/opencode/usage-export.csv | od -An -tx1 | grep -q 'ef bb bf' \
+		&& head -1 /tmp/opencode/usage-export.csv | grep -q 'request_id' \
+		&& head -1 /tmp/opencode/usage-export.csv | grep -q 'attempt_id' \
+		&& head -1 /tmp/opencode/usage-export.csv | grep -q 'usage_completeness' \
+		&& ! grep -qE 'poc-client-key|poc-mgmt-key|pb-key-1|oc-key-1' /tmp/opencode/usage-export.csv; then
+		ok "T18e CSV export headers/BOM/columns/no secrets"
+	else
+		bad "T18e CSV export" "$(echo "$CSV_HDR" | head -5) / $(head -c 120 /tmp/opencode/usage-export.csv 2>/dev/null)"
+	fi
+
+	# T18f: validation — inverted range 400; POST on a GET-only route is
+	# rejected before the plugin: the host only proxies registered
+	# (method,path) pairs, so its router answers 404 (405 would come from
+	# the plugin's own dispatcher if the host forwarded it). Accept both.
+	V1=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+		"$USAGE/summary?from=2026-02-01&to=2026-01-01&timezone=UTC" -H "Authorization: Bearer $MGMT_KEY")
+	V2=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST \
+		"$USAGE/summary" -H "Authorization: Bearer $MGMT_KEY")
+	if [ "$V1" = "400" ] && { [ "$V2" = "405" ] || [ "$V2" = "404" ]; }; then
+		ok "T18f usage query validation (bad range 400, POST $V2 host-routed)"
+	else
+		bad "T18f usage query validation" "bad_range=$V1 post=$V2"
+	fi
+else
+	skip "T18 usage analytics" "provider-hub not loaded"
+fi
+
 # ---------- summary -----------------------------------------------------------
 
 echo

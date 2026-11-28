@@ -606,8 +606,9 @@ func (s *Service) RoutingPayload() map[string]any {
 
 // routingModelViews renders the per-alias list shared by /routing and the
 // create/update responses: router.Status (config + live cooldown state)
-// augmented with the published ids ("<inst>/smart/<alias>" on every
-// enabled instance) and the alias's recent route events.
+// augmented with the published ids — the canonical "smart/<alias>"
+// identity (canonical_id); public_ids is the callable id set clients may
+// use (the canonical id only) — plus the alias's recent route events.
 func (s *Service) routingModelViews(snap *snapshot) []map[string]any {
 	rt := snap.Config.Routing
 	recent := s.router.Recent(64)
@@ -617,24 +618,18 @@ func (s *Service) routingModelViews(snap *snapshot) []map[string]any {
 			eventsByAlias[ev.Alias] = append(eventsByAlias[ev.Alias], ev)
 		}
 	}
-	instIDs := make([]string, 0, len(snap.Config.Instances))
-	for id, inst := range snap.Config.Instances {
-		if inst != nil && !inst.Disabled {
-			instIDs = append(instIDs, id)
-		}
-	}
-	sort.Strings(instIDs)
 	views := router.Status(rt, s.router)
 	for _, v := range views {
 		alias, _ := v["alias"].(string)
 		vmEnabled, _ := v["enabled"].(bool)
-		ids := make([]string, 0, len(instIDs))
+		canonical := ""
+		public := []string{}
 		if rt.Enabled && vmEnabled {
-			for _, id := range instIDs {
-				ids = append(ids, config.VirtualModelID(id, alias))
-			}
+			canonical = config.VirtualModelCanonicalID(alias)
+			public = []string{canonical}
 		}
-		v["public_ids"] = ids
+		v["canonical_id"] = canonical
+		v["public_ids"] = public
 		evs := eventsByAlias[alias]
 		if evs == nil {
 			evs = []router.RouteEvent{}
@@ -673,7 +668,7 @@ func (s *Service) SetRoutingEnabled(enabled bool) (map[string]any, error) {
 
 // CreateVirtualModel implements management.Backend: validate against the
 // effective instances, persist the alias in overlay.Routing, re-apply and
-// push the catalog so the new "<inst>/smart/<alias>" models publish.
+// push the catalog so the canonical "smart/<alias>" model publishes.
 func (s *Service) CreateVirtualModel(req management.RoutingAliasRequest) (map[string]any, error) {
 	alias := strings.TrimSpace(req.Alias)
 	s.mgmtMu.Lock()
@@ -721,6 +716,15 @@ func (s *Service) UpdateVirtualModel(alias string, patch management.RoutingAlias
 	}
 	if patch.DisplayName != nil {
 		vm.DisplayName = strings.TrimSpace(*patch.DisplayName)
+	}
+	if patch.ContextPolicy != nil {
+		vm.ContextPolicy = strings.TrimSpace(*patch.ContextPolicy)
+	}
+	if patch.ContextWindow != nil {
+		vm.ContextWindow = *patch.ContextWindow
+	}
+	if patch.OutputBudget != nil {
+		vm.OutputBudget = *patch.OutputBudget
 	}
 	if patch.Enabled != nil {
 		vm.Disabled = !*patch.Enabled
@@ -812,9 +816,12 @@ func (s *Service) pushRoutingModels() {
 // create request (enabled defaults to true when absent).
 func virtualModelSpecOf(req management.RoutingAliasRequest) config.VirtualModelSpec {
 	return config.VirtualModelSpec{
-		DisplayName: strings.TrimSpace(req.DisplayName),
-		Disabled:    req.Enabled != nil && !*req.Enabled,
-		Targets:     routeTargetSpecs(req.Targets),
+		DisplayName:   strings.TrimSpace(req.DisplayName),
+		ContextPolicy: strings.TrimSpace(req.ContextPolicy),
+		ContextWindow: req.ContextWindow,
+		OutputBudget:  req.OutputBudget,
+		Disabled:      req.Enabled != nil && !*req.Enabled,
+		Targets:       routeTargetSpecs(req.Targets),
 	}
 }
 
@@ -824,10 +831,12 @@ func routeTargetSpecs(list []management.RoutingTargetRequest) []config.RouteTarg
 	out := make([]config.RouteTargetSpec, 0, len(list))
 	for _, t := range list {
 		out = append(out, config.RouteTargetSpec{
-			Model:     t.Model,
-			Provider:  t.Provider,
-			Reasoning: t.Reasoning,
-			Disabled:  t.Enabled != nil && !*t.Enabled,
+			Model:         t.Model,
+			Provider:      t.Provider,
+			Reasoning:     t.Reasoning,
+			ContextWindow: t.ContextWindow,
+			MaxOutput:     t.MaxOutput,
+			Disabled:      t.Enabled != nil && !*t.Enabled,
 		})
 	}
 	return out
@@ -869,7 +878,7 @@ type hostAuthModelsResponse struct {
 // model ids every credential on the host serves (native providers and
 // plugin-published credentials alike), each entry tagged with the
 // distinct provider keys offering it. Virtual alias ids
-// ("<inst>/smart/<alias>") are dropped — a nested alias can never be a
+// ("smart/<alias>") are dropped — a nested alias can never be a
 // routing target.
 //
 // A nil host channel (out-of-host builds, smoke tests) yields an empty
@@ -921,7 +930,7 @@ func (s *Service) dropRoutingCandidates() {
 
 // mergeRoutingCandidates flattens the per-credential host view into one
 // entry per model id: distinct serving provider keys, virtual aliases
-// excluded, ids sorted.
+// ("smart/<alias>") excluded, ids sorted.
 func mergeRoutingCandidates(resp hostAuthModelsResponse) []management.RoutingModel {
 	byModel := map[string]map[string]struct{}{}
 	for _, cred := range resp.Credentials {
@@ -957,12 +966,11 @@ func mergeRoutingCandidates(resp hostAuthModelsResponse) []management.RoutingMod
 }
 
 // isVirtualModelID reports whether a registered model id is a routing
-// virtual alias — the same shape BuildRouting refuses as a target:
-// "smart/<x>", "<inst>/smart/<x>" (or the degenerate bare "smart").
+// virtual alias. Only the canonical "smart/<x>" shape is virtual;
+// "<inst>/smart/<x>" is an ordinary (qualified) model id and stays a
+// routing candidate.
 func isVirtualModelID(id string) bool {
-	return strings.HasPrefix(id, config.SmartModelPrefix) ||
-		strings.Contains(id, "/"+config.SmartModelPrefix) ||
-		id == "smart"
+	return strings.HasPrefix(id, config.SmartModelPrefix)
 }
 
 // instanceQuota renders the masked per-key quota map of an instance, or
@@ -1135,7 +1143,8 @@ func (s *Service) instanceViewWith(snap *snapshot, ov map[string]*overlayEntry, 
 
 // publishedIDs renders the public model IDs an instance publishes (empty
 // for disabled instances — they publish nothing). Virtual smart aliases
-// publish under every enabled instance (they resolve targets globally).
+// publish their canonical "smart/<alias>" id on every enabled instance
+// (they resolve targets globally).
 func (s *Service) publishedIDs(inst *config.Instance) []string {
 	if inst.Disabled {
 		return []string{}
@@ -1147,14 +1156,16 @@ func (s *Service) publishedIDs(inst *config.Instance) []string {
 	}
 	rt := s.current().Config.Routing
 	if rt.Enabled {
-		aliases := make([]string, 0, len(rt.VirtualModels))
+		// One canonical id per alias — the same identity is registered
+		// by every instance's auth, but a per-instance view lists it once.
+		canonical := make([]string, 0, len(rt.VirtualModels))
 		for alias, vm := range rt.VirtualModels {
 			if vm != nil && vm.Enabled {
-				aliases = append(aliases, config.VirtualModelID(inst.ID, alias))
+				canonical = append(canonical, config.VirtualModelCanonicalID(alias))
 			}
 		}
-		sort.Strings(aliases)
-		out = append(out, aliases...)
+		sort.Strings(canonical)
+		out = append(out, canonical...)
 	}
 	return out
 }

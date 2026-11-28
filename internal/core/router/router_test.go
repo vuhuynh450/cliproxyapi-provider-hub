@@ -208,7 +208,7 @@ func TestNonVirtualModelNotHandled(t *testing.T) {
 func TestUnknownAliasNotFound(t *testing.T) {
 	c := &scriptedCaller{byMeth: map[string][]scriptedResult{}}
 	r := newRouter(t, c)
-	_, handled, err := r.Execute(context.Background(), smartReq("inst-a/smart/nope"), testRouting(), testDeps())
+	_, handled, err := r.Execute(context.Background(), smartReq("smart/nope"), testRouting(), testDeps())
 	if !handled {
 		t.Fatalf("smart alias must be handled")
 	}
@@ -223,10 +223,10 @@ func TestDisabledRoutingAndAlias(t *testing.T) {
 	r := newRouter(t, c)
 	off := testRouting()
 	off.Enabled = false
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), off, testDeps()); err == nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), off, testDeps()); err == nil {
 		t.Fatalf("disabled routing must fail")
 	}
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/disabled-alias"), testRouting(), testDeps()); err == nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/disabled-alias"), testRouting(), testDeps()); err == nil {
 		t.Fatalf("disabled alias must fail")
 	}
 }
@@ -239,28 +239,36 @@ func TestBindingFailurePropagates(t *testing.T) {
 			return nil, &executor.StatusError{Code: "invalid_credential", HTTPStatus: 403, Message: "nope"}
 		},
 	})
-	_, handled, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	_, handled, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	var se *executor.StatusError
 	if !handled || !errors.As(err, &se) || se.Code != "invalid_credential" {
 		t.Fatalf("binding error must surface: handled=%v err=%v", handled, err)
 	}
 }
 
-func TestModelInstanceMismatch(t *testing.T) {
+// TestQualifiedSmartIDNotVirtual pins the canonical-only contract: a
+// "<prefix>/smart/<alias>" id is no longer virtual — the router does not
+// handle it, it never performs a host.model.execute call, and instance-
+// prefix checks stay the executor's job (executor.Prepare re-checks the
+// bound instance against the model prefix on its own path).
+func TestQualifiedSmartIDNotVirtual(t *testing.T) {
 	c := &scriptedCaller{byMeth: map[string][]scriptedResult{}}
 	r := newRouter(t, c)
-	// prov-a is a configured instance -> its prefix on a credential bound
-	// to inst-a is a hard mismatch, even on a virtual remainder.
-	_, _, err := r.Execute(context.Background(), smartReq("prov-a/smart/coding-auto"), testRouting(), testDeps())
-	var se *executor.StatusError
-	if !errors.As(err, &se) || se.Code != "model_instance_mismatch" {
-		t.Fatalf("want model_instance_mismatch, got %v", err)
+	for _, model := range []string{
+		"inst-a/smart/coding-auto",
+		"prov-a/smart/coding-auto",
+		"unknown-x/smart/coding-auto",
+		// commandcode/smart/x is a REAL upstream model shape — never a
+		// virtual alias.
+		"commandcode/smart/x",
+	} {
+		_, handled, err := r.Execute(context.Background(), smartReq(model), testRouting(), testDeps())
+		if handled || err != nil {
+			t.Fatalf("%s must not be handled as virtual: handled=%v err=%v", model, handled, err)
+		}
 	}
-	// Unknown prefixes stay tolerated.
-	c.byMeth[upstream.MethodHostModelExecute] = []scriptedResult{okExecResponse(`{"model":"prov-a/m1"}`)}
-	_, handled, err := r.Execute(context.Background(), smartReq("unknown-x/smart/coding-auto"), testRouting(), testDeps())
-	if !handled || err != nil {
-		t.Fatalf("unknown prefix should resolve via bound instance: %v", err)
+	if len(c.seen) != 0 {
+		t.Fatalf("qualified smart ids must not reach the host model API: %v", c.seen)
 	}
 }
 
@@ -273,11 +281,11 @@ func TestExecuteSuccess(t *testing.T) {
 		upstream.MethodHostModelExecute: {okExecResponse(`{"model":"prov-b/m2","choices":[]}`)},
 	}}
 	r := newRouter(t, c)
-	resp, handled, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	resp, handled, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	if !handled || err != nil {
 		t.Fatalf("execute: handled=%v err=%v", handled, err)
 	}
-	if !strings.Contains(string(resp.Payload), `"model":"inst-a/smart/coding-auto"`) {
+	if !strings.Contains(string(resp.Payload), `"model":"smart/coding-auto"`) {
 		t.Fatalf("response model must be the public alias: %s", resp.Payload)
 	}
 	// Wire request checks: snake_case fields, target model, reasoning,
@@ -312,11 +320,11 @@ func TestExecute429FallsBackAndCoolsDown(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	resp, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	resp, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("fallback should succeed: %v", err)
 	}
-	if !strings.Contains(string(resp.Payload), `"model":"inst-a/smart/coding-auto"`) {
+	if !strings.Contains(string(resp.Payload), `"model":"smart/coding-auto"`) {
 		t.Fatalf("response: %s", resp.Payload)
 	}
 	if st, ok := r.TargetStates()["prov-b/m2"]; !ok || st.Until.IsZero() {
@@ -324,7 +332,7 @@ func TestExecute429FallsBackAndCoolsDown(t *testing.T) {
 	}
 	// Second call skips the cooled target entirely: prov-b/m2 sees no
 	// further execute (total = 2 from call one + 1 retry on prov-a/m1).
-	resp2, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	resp2, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("second call should hit prov-a/m1: %v", err)
 	}
@@ -342,7 +350,7 @@ func TestExecuteFatal4xxStops(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	_, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	_, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	var se *executor.StatusError
 	if !errors.As(err, &se) || se.HTTPStatus != 400 {
 		t.Fatalf("fatal 4xx must surface immediately: %v", err)
@@ -360,7 +368,7 @@ func TestExecuteAllDown503(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	_, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	_, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	var se *executor.StatusError
 	if !errors.As(err, &se) || se.Code != "all_targets_unavailable" || se.HTTPStatus != 503 || !se.Retryable {
 		t.Fatalf("want all_targets_unavailable/503/retryable, got %+v", se)
@@ -369,7 +377,7 @@ func TestExecuteAllDown503(t *testing.T) {
 		t.Fatalf("both targets should be cooled: %v", r.TargetStates())
 	}
 	// Immediate retry: everything cooled -> zero further host calls.
-	_, _, err = r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	_, _, err = r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	if err == nil {
 		t.Fatalf("cooled alias must still fail")
 	}
@@ -386,7 +394,7 @@ func TestExecuteNon2xxEnvelopeResult(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	_, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps())
+	_, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("non-2xx status_code must fall back: %v", err)
 	}
@@ -412,7 +420,7 @@ func TestStreamSuccess(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	headers, handled, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "client-s1", sk, testRouting(), testDeps())
+	headers, handled, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "client-s1", sk, testRouting(), testDeps())
 	if !handled || err != nil {
 		t.Fatalf("stream: handled=%v err=%v", handled, err)
 	}
@@ -424,7 +432,7 @@ func TestStreamSuccess(t *testing.T) {
 		t.Fatalf("host model stream must be closed")
 	}
 	payloads, _, message := sk.snapshot()
-	if len(payloads) != 2 || !strings.Contains(payloads[0], `"model":"inst-a/smart/coding-auto"`) || payloads[1] != "[DONE]" {
+	if len(payloads) != 2 || !strings.Contains(payloads[0], `"model":"smart/coding-auto"`) || payloads[1] != "[DONE]" {
 		t.Fatalf("payloads: %v", payloads)
 	}
 	if message != "" {
@@ -444,7 +452,7 @@ func TestStreamOpenFallback(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("open fallback should succeed: %v", err)
 	}
@@ -464,7 +472,7 @@ func TestStreamFirstChunkErrorFallsBack(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("first-chunk failure must fall back: %v", err)
 	}
@@ -489,7 +497,7 @@ func TestStreamPostCommitErrorClosesWithError(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("stream: %v", err)
 	}
@@ -512,7 +520,7 @@ func TestStreamAllDown(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, handled, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, handled, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	var se *executor.StatusError
 	if !handled || !errors.As(err, &se) || se.Code != "all_targets_unavailable" {
 		t.Fatalf("want all_targets_unavailable: %v", err)
@@ -548,7 +556,7 @@ func TestForcedProviderOnWire(t *testing.T) {
 		upstream.MethodHostModelExecute: {okExecResponse(`{"model":"shared/m1"}`)},
 	}}
 	r := newRouter(t, c)
-	_, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/forced"), forcedRouting(), testDeps())
+	_, _, err := r.Execute(context.Background(), smartReq("smart/forced"), forcedRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("execute: %v", err)
 	}
@@ -571,7 +579,7 @@ func TestProviderKeyedCooldownsAreIndependent(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/forced"), forcedRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/forced"), forcedRouting(), testDeps()); err != nil {
 		t.Fatalf("fallback: %v", err)
 	}
 	states := r.TargetStates()
@@ -582,7 +590,7 @@ func TestProviderKeyedCooldownsAreIndependent(t *testing.T) {
 		t.Fatalf("grok|shared/m1 must stay healthy: %v", states)
 	}
 	// Second request: xai target skipped, grok target still serves.
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/forced"), forcedRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/forced"), forcedRouting(), testDeps()); err != nil {
 		t.Fatalf("second execute: %v", err)
 	}
 	reqs := c.callsTo(upstream.MethodHostModelExecute)
@@ -668,7 +676,7 @@ func TestRetryAfterHeaderRaisesCooldown(t *testing.T) {
 		CheckBinding: checkBindingOK("inst-a"),
 		Now:          clock.Now,
 	})
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	st := r.TargetStates()["prov-b/m2"]
@@ -685,7 +693,7 @@ func TestContextCanceledNoCooldown(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("cancel must fall back: %v", err)
 	}
 	if _, ok := r.TargetStates()["prov-b/m2"]; ok {
@@ -698,7 +706,7 @@ func TestEntryProtocolFromFormat(t *testing.T) {
 		upstream.MethodHostModelExecute: {okExecResponse(`{"model":"prov-b/m2"}`)},
 	}}
 	r := newRouter(t, c)
-	req := smartReq("inst-a/smart/coding-auto")
+	req := smartReq("smart/coding-auto")
 	req.Format = "gemini"
 	if _, _, err := r.Execute(context.Background(), req, testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute: %v", err)
@@ -709,7 +717,7 @@ func TestEntryProtocolFromFormat(t *testing.T) {
 		t.Fatalf("entry_protocol must follow Format: %+v", wr)
 	}
 	// SourceFormat is the fallback when Format is empty.
-	req2 := smartReq("inst-a/smart/coding-auto")
+	req2 := smartReq("smart/coding-auto")
 	req2.SourceFormat = "claude"
 	c.byMeth[upstream.MethodHostModelExecute] = []scriptedResult{okExecResponse(`{"model":"prov-b/m2"}`)}
 	if _, _, err := r.Execute(context.Background(), req2, testRouting(), testDeps()); err != nil {
@@ -748,13 +756,13 @@ func TestQuotaGateHoldsUntilRetry(t *testing.T) {
 		},
 	})
 	// Failure 1: prov-b/m2 cooled 30s, prov-a/m1 serves.
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute 1: %v", err)
 	}
 	// Cooldown expired; every candidate auth is still unavailable until
 	// +120s -> the gate extends the hold instead of spending a probe.
 	clock.Advance(31 * time.Second)
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute 2: %v", err)
 	}
 	if authCalls != 1 {
@@ -769,7 +777,7 @@ func TestQuotaGateHoldsUntilRetry(t *testing.T) {
 	}
 	// A second evaluation inside the 5s window reuses the snapshot.
 	clock.Advance(2 * time.Second)
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute 3: %v", err)
 	}
 	if authCalls != 1 {
@@ -780,7 +788,7 @@ func TestQuotaGateHoldsUntilRetry(t *testing.T) {
 	auths = []auth.FileEntry{
 		{Name: "provider-hub-prov-b-0123456789.json", Provider: "provider-hub"},
 	}
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute 4: %v", err)
 	}
 	reqs := c.callsTo(upstream.MethodHostModelExecute)
@@ -810,12 +818,12 @@ func TestQuotaGateAuthListFailureOpens(t *testing.T) {
 		AuthList:     func() ([]auth.FileEntry, error) { return nil, errors.New("auth.list down") },
 	})
 	// Execute 1: prov-b/m2 cools down, prov-a/m1 serves.
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute 1: %v", err)
 	}
 	clock.Advance(31 * time.Second)
 	// Auth list errors fail OPEN: the probe still runs.
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("auth.list failure must not pin the target: %v", err)
 	}
 }
@@ -851,7 +859,7 @@ func TestStreamFirstChunkErrorDocFallsBack(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	if err != nil {
 		t.Fatalf("error-doc first chunk must fall back: %v", err)
 	}
@@ -887,7 +895,7 @@ func TestStreamFirstReadEmptyDoneFallsBack(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	if _, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps()); err != nil {
+	if _, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps()); err != nil {
 		t.Fatalf("empty done must fall back: %v", err)
 	}
 	waitFor(t, sk.isClosed, "pump close")
@@ -907,7 +915,7 @@ func TestStreamQuotaStringFallback429(t *testing.T) {
 	}}
 	sk := &sink{}
 	r := newRouter(t, c)
-	_, _, err := r.ExecuteStream(context.Background(), smartReq("inst-a/smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
 	// Second target also ends immediately -> all_targets_unavailable, but
 	// the quota string must have classified the first failure as 429.
 	var se *executor.StatusError
@@ -933,7 +941,7 @@ func TestStatusAndHistorySurface(t *testing.T) {
 		},
 	}}
 	r := newRouter(t, c)
-	if _, _, err := r.Execute(context.Background(), smartReq("inst-a/smart/coding-auto"), testRouting(), testDeps()); err != nil {
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	status := Status(testRouting(), r)
@@ -997,4 +1005,71 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// TestExecuteCanonicalAliasSuccess: a canonical "smart/<alias>" request
+// resolves through the router — the target is rewritten, while the
+// response echoes the exact public id the client sent.
+func TestExecuteCanonicalAliasSuccess(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecute: {okExecResponse(`{"model":"prov-b/m2","choices":[]}`)},
+	}}
+	r := newRouter(t, c)
+	resp, handled, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
+	if !handled || err != nil {
+		t.Fatalf("execute: handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(string(resp.Payload), `"model":"smart/coding-auto"`) {
+		t.Fatalf("response model must echo the canonical public id: %s", resp.Payload)
+	}
+	reqs := c.callsTo(upstream.MethodHostModelExecute)
+	if len(reqs) != 1 {
+		t.Fatalf("want 1 host.model.execute, got %d", len(reqs))
+	}
+	var wr hostModelExecRequest
+	if err := json.Unmarshal(reqs[0], &wr); err != nil {
+		t.Fatalf("decode wire request: %v", err)
+	}
+	if wr.Model != "prov-b/m2" || wr.Stream || wr.HostCallbackID != "cb-1" {
+		t.Fatalf("wire request: %+v", wr)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(wr.Body, &body); err != nil {
+		t.Fatalf("wire body: %v", err)
+	}
+	if body["model"] != "prov-b/m2" || body["reasoning_effort"] != "low" {
+		t.Fatalf("rewritten body: %v", body)
+	}
+}
+
+// TestStreamCanonicalAliasSuccess: the canonical alias streams through
+// the same target and every chunk echoes "smart/<alias>".
+func TestStreamCanonicalAliasSuccess(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecuteStream: {streamOpen("hs-canon")},
+		upstream.MethodHostModelStreamRead: {
+			{result: hostModelStreamReadResponse{Payload: []byte(`{"model":"prov-b/m2","choices":[{"delta":{"content":"a"}}]}`)}},
+			{result: hostModelStreamReadResponse{Payload: []byte(`[DONE]`), Done: true}},
+		},
+	}}
+	sk := &sink{}
+	r := newRouter(t, c)
+	headers, handled, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "client-canon", sk, testRouting(), testDeps())
+	if !handled || err != nil {
+		t.Fatalf("stream: handled=%v err=%v", handled, err)
+	}
+	if ct := headers.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("headers: %v", headers)
+	}
+	waitFor(t, sk.isClosed, "pump close")
+	if c.count(upstream.MethodHostModelStreamClose) != 1 {
+		t.Fatal("host model stream must be closed")
+	}
+	payloads, _, message := sk.snapshot()
+	if len(payloads) != 2 || !strings.Contains(payloads[0], `"model":"smart/coding-auto"`) || payloads[1] != "[DONE]" {
+		t.Fatalf("payloads: %v", payloads)
+	}
+	if message != "" {
+		t.Fatalf("clean close expected, got %q", message)
+	}
 }

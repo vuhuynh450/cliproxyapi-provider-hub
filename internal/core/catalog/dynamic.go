@@ -22,6 +22,10 @@ type Snapshot struct {
 	// Models is the full discovered upstream model list (before
 	// include/exclude filtering).
 	Models []providers.Model
+	// Index maps upstream model id -> Models index for O(1) metadata
+	// lookups. Nil on snapshots built before indexing (last-known-good
+	// copies may keep a nil Index; ModelMeta falls back to a scan).
+	Index map[string]int
 	// FetchedAt is the last successful discovery time (zero = never).
 	FetchedAt time.Time
 	// Stale marks that the last refresh failed and Models may be
@@ -172,34 +176,67 @@ func (d *Dynamic) ModelMeta(instID, upstream string) ModelInfo {
 	if snap == nil {
 		return ModelInfo{}
 	}
-	for _, m := range snap.Models {
-		if m.ID != upstream {
-			continue
-		}
-		inst := st.inst.Load()
-		info := Info(inst, upstream)
-		if m.DisplayName != "" {
-			info.DisplayName = m.DisplayName
-		}
-		if m.ContextLength > 0 {
-			info.ContextLength = m.ContextLength
-		}
-		if m.Capabilities.Tools {
-			info.SupportedParameters = []string{"tools"}
-		}
-		if m.Capabilities.Vision {
-			info.SupportedInputModalities = []string{"text", "image"}
-		}
-		if m.Capabilities.Thinking {
-			info.Thinking = &ThinkingSupport{
-				ZeroAllowed:    true,
-				DynamicAllowed: true,
-				Levels:         m.ThinkingLevels,
-			}
-		}
-		return info
+	m, ok := snapshotModel(snap, upstream)
+	if !ok {
+		return ModelInfo{}
 	}
-	return ModelInfo{}
+	inst := st.inst.Load()
+	info := Info(inst, upstream)
+	if m.DisplayName != "" {
+		info.DisplayName = m.DisplayName
+	}
+	if m.ContextLength > 0 {
+		info.ContextLength = m.ContextLength
+		info.InputTokenLimit = m.ContextLength
+	}
+	if m.MaxCompletionTokens > 0 {
+		info.MaxCompletionTokens = m.MaxCompletionTokens
+		info.OutputTokenLimit = m.MaxCompletionTokens
+	}
+	if m.Capabilities.Tools {
+		info.SupportedParameters = []string{"tools"}
+	}
+	if m.Capabilities.Vision {
+		info.SupportedInputModalities = []string{"text", "image"}
+	}
+	if m.Capabilities.Thinking {
+		info.Thinking = &ThinkingSupport{
+			ZeroAllowed:    true,
+			DynamicAllowed: true,
+			Levels:         m.ThinkingLevels,
+		}
+	}
+	// The discovery record is authoritative for this model only when
+	// the adapter actually maps upstream capabilities. ollamacloud
+	// fills them from the /api/tags entry (Raw non-nil) and commandcode
+	// from its embedded catalog (ccImageModels/efforts); the generic
+	// openai-compat adapter returns no capability surface at all.
+	if capabilitiesAuthoritative(inst, m) {
+		info.CapabilitiesKnown = true
+	}
+	return info
+}
+
+// capabilitiesAuthoritative reports whether the adapter that produced m
+// genuinely knows the model's capabilities. It is deliberately narrow:
+// only adapters whose discovery record maps upstream capability data
+// qualify, so an absent boolean can be trusted as a known-negative.
+func capabilitiesAuthoritative(inst *config.Instance, m providers.Model) bool {
+	if inst == nil {
+		return false
+	}
+	adapter, _ := config.NormalizeAdapter(inst.Adapter)
+	switch adapter {
+	case config.AdapterCommandCode:
+		return true
+	case config.AdapterOllamaCloud:
+		// ollamacloud only maps capabilities when the /api/tags entry
+		// matched (Raw is that entry); v1-only IDs without tags stay
+		// unknown.
+		return len(m.Raw) > 0
+	default:
+		return false
+	}
 }
 
 // Status returns a snapshot of the catalog status for /status.
@@ -621,11 +658,12 @@ func (d *Dynamic) refreshOnce(ctx context.Context, id string, st *instanceState)
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	oldSnap := st.snap.Load()
-	next := &Snapshot{Models: models, FetchedAt: time.Now().UTC()}
+	next := &Snapshot{Models: models, Index: modelIndex(models), FetchedAt: time.Now().UTC()}
 	before := publishSet(inst, oldSnap)
 	after := publishSet(inst, next)
+	sigBefore, sigAfter := publishSignature(inst, oldSnap), publishSignature(inst, next)
 	st.snap.Store(next)
-	if !setEqual(before, after) && d.OnChange != nil {
+	if (!setEqual(before, after) || sigBefore != sigAfter) && d.OnChange != nil {
 		d.OnChange(id)
 	}
 	if oldSnap != nil && oldSnap.Err != "" {
@@ -640,15 +678,73 @@ func (d *Dynamic) fail(id string, st *instanceState, msg string) {
 	next := &Snapshot{Stale: true, Err: msg}
 	if old != nil {
 		next.Models = old.Models
+		next.Index = old.Index
 		next.FetchedAt = old.FetchedAt
 	}
 	before := publishSet(inst, old)
 	after := publishSet(inst, next)
+	sigBefore, sigAfter := publishSignature(inst, old), publishSignature(inst, next)
 	st.snap.Store(next)
-	if !setEqual(before, after) && d.OnChange != nil {
+	if (!setEqual(before, after) || sigBefore != sigAfter) && d.OnChange != nil {
 		d.OnChange(id)
 	}
 	d.logf("warn", "provider-hub: model discovery for instance %s failed: %s", id, msg)
+}
+
+// snapshotModel returns the discovered record for upstream from one
+// snapshot. The Index map makes this O(1); a nil Index (last-known-good
+// snapshot from before indexing) falls back to a scan. A non-nil Index
+// that lacks the id returns false without scanning.
+func snapshotModel(snap *Snapshot, upstream string) (providers.Model, bool) {
+	if snap == nil {
+		return providers.Model{}, false
+	}
+	if snap.Index != nil {
+		i, ok := snap.Index[upstream]
+		if !ok {
+			return providers.Model{}, false
+		}
+		return snap.Models[i], true
+	}
+	for _, m := range snap.Models {
+		if m.ID == upstream {
+			return m, true
+		}
+	}
+	return providers.Model{}, false
+}
+
+// modelIndex builds the upstream id -> Models index lookup.
+func modelIndex(models []providers.Model) map[string]int {
+	idx := make(map[string]int, len(models))
+	for i := range models {
+		idx[models[i].ID] = i
+	}
+	return idx
+}
+
+// publishSignature renders the metadata of the published models (ids are
+// already sorted by discovery/publishSet). It is compared alongside the id
+// set in refreshOnce: an unchanged id set whose context/output/capabilities
+// changed still needs the OnChange re-push so the host re-runs model.for_auth
+// with the new metadata.
+func publishSignature(inst *config.Instance, snap *Snapshot) string {
+	if snap == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, id := range publishSet(inst, snap) {
+		m, ok := snapshotModel(snap, id)
+		if !ok {
+			// Config-fallback/bootstrap model with no discovery record.
+			b.WriteString(id)
+			b.WriteByte(0)
+			continue
+		}
+		fmt.Fprintf(&b, "%s|%d|%d|%v|%t|%t\n", id, m.ContextLength, m.MaxCompletionTokens,
+			m.ThinkingLevels, m.Capabilities.Tools, m.Capabilities.Vision)
+	}
+	return b.String()
 }
 
 // Stop cancels every refresh loop and waits briefly for them to exit.

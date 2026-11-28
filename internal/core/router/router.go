@@ -1,9 +1,9 @@
 // Package router implements Phase-2 smart model routing: a virtual model
-// alias ("<instance>/smart/<alias>") resolves to an ordered list of REAL
-// published model ids and each execution walks that list through the
-// host's own model executor (host.model.execute / execute_stream /
-// stream_read / stream_close). Fallback happens only before the first
-// emitted stream chunk.
+// alias ("smart/<alias>", the instance-independent canonical id) resolves
+// to an ordered list of REAL published model ids and each execution walks
+// that list through the host's own model executor (host.model.execute /
+// execute_stream / stream_read / stream_close). Fallback happens only
+// before the first emitted stream chunk.
 //
 // Target health is tracked per (provider|model) key — a target naming an
 // explicit provider shares its cooldown with the same model id executed
@@ -31,7 +31,6 @@
 package router
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +48,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/usage"
 )
 
 // OpenAIProto is the translator format the plugin's executor declares
@@ -89,6 +89,10 @@ type Options struct {
 	Logf func(level, format string, args ...any)
 	// Now is the clock (tests may freeze it).
 	Now func() time.Time
+	// Usage receives per-request/per-attempt analytics snapshots. Nil (or
+	// an observer with Active()==false) disables collection with zero
+	// bookkeeping — routing behavior never depends on it.
+	Usage usage.Observer
 }
 
 // targetState is the recorded health of one (provider|model) target.
@@ -240,35 +244,18 @@ type hostModelStreamReadResponse struct {
 // alias resolution
 // ---------------------------------------------------------------------------
 
-// splitVirtual inspects req.Model and reports whether it names a virtual
-// alias under inst: "<inst>/smart/<alias>". It mirrors executor.Prepare's
-// prefix rules: a prefix naming a DIFFERENT configured instance is a
-// mismatch error; an unmatched prefix is tolerated and stripped.
-func (r *Router) splitVirtual(req executor.ExecRequest, inst *config.Instance, deps executor.Deps) (string, error) {
+// splitVirtual inspects req.Model and reports whether it names the
+// canonical virtual alias "smart/<alias>". Instance-qualified ids
+// ("<inst>/smart/<alias>") are deliberately NOT virtual: the legacy
+// instance-scoped form is gone, so such a request falls through to the
+// ordinary executor path (which applies its own instance-prefix rules).
+func splitVirtual(req executor.ExecRequest) string {
 	model := strings.TrimSpace(req.Model)
-	// A bare "smart/<alias>" id has no instance prefix to check — the
-	// published form is always qualified, but accept it rather than let
-	// it launder to an upstream model named "smart".
-	if alias, ok := strings.CutPrefix(model, config.SmartModelPrefix); ok && strings.TrimSpace(alias) != "" {
-		return strings.TrimSpace(alias), nil
-	}
-	if slash := strings.IndexByte(model, '/'); slash >= 0 {
-		prefix := model[:slash]
-		if prefix != inst.ID {
-			if deps != nil && deps.Instance(prefix) != nil {
-				return "", &executor.StatusError{
-					Code: "model_instance_mismatch", HTTPStatus: http.StatusBadRequest,
-					Message: fmt.Sprintf("provider-hub: model %s belongs to instance %q but credential is bound to %q", model, prefix, inst.ID),
-				}
-			}
-		}
-		model = model[slash+1:]
-	}
 	alias, ok := strings.CutPrefix(model, config.SmartModelPrefix)
-	if !ok || strings.TrimSpace(alias) == "" {
-		return "", nil
+	if !ok {
+		return ""
 	}
-	return strings.TrimSpace(alias), nil
+	return strings.TrimSpace(alias)
 }
 
 // ---------------------------------------------------------------------------
@@ -723,28 +710,6 @@ func allDown(alias string) *executor.StatusError {
 // body rewrite
 // ---------------------------------------------------------------------------
 
-// targetBody rewrites the executor payload for one route target: the
-// model field becomes the REAL target id, stream follows the request
-// mode, and a configured reasoning level is stamped as reasoning_effort
-// (the OpenAI wire field; the host executor adapters translate it for
-// non-openai exits when needed). Non-JSON bodies pass through unchanged.
-func targetBody(payload []byte, target config.RouteTarget, stream bool) []byte {
-	var doc map[string]any
-	if err := json.Unmarshal(payload, &doc); err != nil {
-		return payload
-	}
-	doc["model"] = target.Model
-	doc["stream"] = stream
-	if r := strings.TrimSpace(target.Reasoning); r != "" {
-		doc["reasoning_effort"] = r
-	}
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return payload
-	}
-	return out
-}
-
 // rewriteResponseModel stamps the public virtual model id back onto a
 // non-streaming response body (same rule as executor.rewriteModelFieldOnly).
 func rewriteResponseModel(body []byte, public string) []byte {
@@ -785,15 +750,6 @@ func enabledTargets(vm *config.VirtualModel) []config.RouteTarget {
 	return out
 }
 
-// payload picks the outbound body (Payload over OriginalRequest, matching
-// the executor's rule).
-func payload(req executor.ExecRequest) []byte {
-	if len(bytes.TrimSpace(req.Payload)) > 0 {
-		return req.Payload
-	}
-	return req.OriginalRequest
-}
-
 // requestPath forwards the inbound API path so the nested execution's
 // stream framing and image/speech routes match the client's.
 func requestPath(req executor.ExecRequest) string {
@@ -820,8 +776,9 @@ func entryProtocol(req executor.ExecRequest) string {
 // Execute resolves a virtual model alias and walks its target list,
 // returning the first successful non-streaming response.
 //
-// Resolve order (defense-in-depth, mirrors executor.Prepare):
-//  1. credential binding check (CheckBinding) + prefix/instance match
+// Resolve order (defense-in-depth):
+//  1. canonical "smart/<alias>" shape + credential binding check
+//     (CheckBinding) — qualified "<inst>/smart/<alias>" ids never get here
 //  2. routing enabled + alias configured/enabled
 //  3. per target: admit gate (cooldown/backoff/half-open/quota) ->
 //     host.model.execute -> classify -> settle
@@ -841,24 +798,36 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 			Message: "provider-hub: smart: host model transport is unavailable",
 		}
 	}
+	tracker := newUsageTracker(r.opts.Usage, req.Model, vm.DisplayName, false, r.opts.Now)
+	tracker.start()
+	requestStatus := usage.RequestExhausted
+	selectedTarget := ""
+	defer func() { tracker.finishRequest(requestStatus, selectedTarget, "") }()
+
 	var lastErr error
-	for _, target := range enabledTargets(vm) {
+	for i, target := range enabledTargets(vm) {
 		key := keyOf(target)
 		ok, probe := r.admit(vm.Alias, target, deps)
 		if !ok {
+			tracker.skipTarget(i)
 			continue
 		}
+		attempt := tracker.beginAttempt(target, i)
 		resp, terr := r.execOne(ctx, req, target)
+		attempt.finish(resp, terr, false)
 		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
 			r.logf("provider-hub: smart: %s -> %s OK", req.Model, target.Model)
 			r.record(vm.Alias, target.Model, "success", statusText(resp.StatusCode), "")
+			requestStatus = usage.RequestSuccess
+			selectedTarget = target.Model
 			return executor.ExecResponse{
 				Payload: rewriteResponseModel(resp.Body, req.Model),
 				Headers: resp.Headers,
 			}, true, nil
 		}
 		if terr.fatal {
+			requestStatus = usage.RequestFailed
 			return executor.ExecResponse{}, true, terr.err
 		}
 		r.record(vm.Alias, target.Model, "fallback", statusText(terr.status), errorSummary(terr.err))
@@ -896,12 +865,14 @@ func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, target c
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// Non-2xx on a success envelope carries headers — Retry-After is
-		// honored here (the error-envelope path drops it).
+		// honored here (the error-envelope path drops it). The response
+		// (and its error body, which may still carry usage) is returned
+		// alongside the targetError; callers ignore resp when terr != nil.
 		te := classify(fmt.Errorf("target %s returned status %d", target.Model, resp.StatusCode), resp.StatusCode)
 		if floor := retryAfterFloor(resp.Headers); floor > te.cooldown {
 			te.cooldown = floor
 		}
-		return nil, &te
+		return &resp, &te
 	}
 	return &resp, nil
 }
@@ -926,13 +897,24 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 			Message: "provider-hub: smart: host model transport is unavailable",
 		}
 	}
-	for _, target := range enabledTargets(vm) {
+	tracker := newUsageTracker(r.opts.Usage, req.Model, vm.DisplayName, true, r.opts.Now)
+	tracker.start()
+	requestStatus := usage.RequestExhausted
+	defer func() {
+		// Once a stream commits, the pump goroutine owns the outcome.
+		if !tracker.isCommitted() {
+			tracker.finishRequest(requestStatus, "", "")
+		}
+	}()
+	for i, target := range enabledTargets(vm) {
 		key := keyOf(target)
 		ok, probe := r.admit(vm.Alias, target, deps)
 		if !ok {
+			tracker.skipTarget(i)
 			continue
 		}
-		headers, terr := r.streamOne(ctx, req, streamID, sink, target)
+		attempt := tracker.beginAttempt(target, i)
+		headers, terr := r.streamOne(ctx, req, streamID, sink, target, attempt, tracker)
 		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
 			r.logf("provider-hub: smart: %s -> %s stream opened", req.Model, target.Model)
@@ -940,6 +922,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 			return headers, true, nil
 		}
 		if terr.fatal {
+			requestStatus = usage.RequestFailed
 			return nil, true, terr.err
 		}
 		r.record(vm.Alias, target.Model, "fallback", statusText(terr.status), errorSummary(terr.err))
@@ -951,7 +934,14 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 // streamOne opens one target stream, commits it after the first payload
 // chunk and starts the pump. A non-nil *targetError means the target
 // failed before any chunk was emitted.
-func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, streamID string, sink executor.StreamSink, target config.RouteTarget) (http.Header, *targetError) {
+func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, streamID string, sink executor.StreamSink, target config.RouteTarget, attempt *usageAttempt, tracker *usageTracker) (http.Header, *targetError) {
+	// fail finalizes the attempt before any fallback/return. The stream
+	// RPC was already initiated, so the upstream may have consumed tokens
+	// even when it failed.
+	fail := func(te *targetError) (http.Header, *targetError) {
+		attempt.finish(nil, te, true)
+		return nil, te
+	}
 	wireReq := hostModelExecRequest{
 		EntryProtocol:  entryProtocol(req),
 		ExitProtocol:   OpenAIProto,
@@ -965,23 +955,23 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 	raw, err := r.caller()(upstream.MethodHostModelExecuteStream, wireReq)
 	if err != nil {
 		te := classify(err, 0)
-		return nil, &te
+		return fail(&te)
 	}
 	var opened hostModelStreamResponse
 	if err := json.Unmarshal(raw, &opened); err != nil {
 		te := classify(fmt.Errorf("decode host.model.execute_stream result: %w", err), 0)
-		return nil, &te
+		return fail(&te)
 	}
 	if opened.StatusCode < 200 || opened.StatusCode > 299 {
 		te := classify(fmt.Errorf("target %s returned status %d", target.Model, opened.StatusCode), opened.StatusCode)
 		if floor := retryAfterFloor(opened.Headers); floor > te.cooldown {
 			te.cooldown = floor
 		}
-		return nil, &te
+		return fail(&te)
 	}
 	if strings.TrimSpace(opened.StreamID) == "" {
 		te := classify(errors.New("host.model.execute_stream returned no stream_id"), 0)
-		return nil, &te
+		return fail(&te)
 	}
 
 	// Pre-commit read: the stream is only handed to the client after one
@@ -989,7 +979,7 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 	first, terr := r.readChunk(opened.StreamID, target.Model)
 	if terr != nil {
 		r.closeModelStream(opened.StreamID)
-		return nil, terr
+		return fail(terr)
 	}
 	// First-read terminal states that still count as pre-commit failures:
 	//   - an {"error": ...} document as the first chunk (upstream failure
@@ -1001,16 +991,19 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 		if msg, isErr := upstreamErrDoc(first.Payload); isErr {
 			r.closeModelStream(opened.StreamID)
 			te := classifyStreamFailure(target.Model, msg)
-			return nil, &te
+			return fail(&te)
 		}
 	}
 	if first.Done && len(first.Payload) == 0 {
 		r.closeModelStream(opened.StreamID)
 		te := classify(fmt.Errorf("target %s stream ended before first chunk", target.Model), 0)
-		return nil, &te
+		return fail(&te)
 	}
 
-	go r.pump(opened.StreamID, streamID, first, req, sink)
+	// Commit before spawning the pump so ExecuteStream's defer never races
+	// the pump's own finalize.
+	tracker.markCommitted()
+	go r.pump(opened.StreamID, streamID, first, req, sink, attempt, tracker)
 	return http.Header{"Content-Type": []string{"text/event-stream"}}, nil
 }
 
@@ -1047,11 +1040,37 @@ func (r *Router) closeModelStream(hostStreamID string) {
 // verbatim (with the configured framing) until done/error. The host model
 // stream is always closed on exit (the request callback scope also closes
 // it, but defer keeps the lifecycle explicit).
-func (r *Router) pump(hostStreamID, streamID string, first hostModelStreamReadResponse, req executor.ExecRequest, sink executor.StreamSink) {
+func (r *Router) pump(hostStreamID, streamID string, first hostModelStreamReadResponse, req executor.ExecRequest, sink executor.StreamSink, attempt *usageAttempt, tracker *usageTracker) {
 	defer r.closeModelStream(hostStreamID)
+	// The stream outcome is only known here, not at open: the defer is the
+	// single finalize point (normal return AND panic path — the panic
+	// itself is intentionally not recovered, matching existing behavior).
+	emitFailed := false
+	failureMsg := ""
+	defer func() {
+		if attempt == nil {
+			return
+		}
+		status, category := usage.StatusSuccess, ""
+		switch {
+		case emitFailed: // sink.Emit failed: client is gone
+			status, category = usage.StatusFailed, usage.ErrorCanceled
+		case failureMsg != "": // upstream error doc / stream_read failure
+			status, category = usage.StatusFailed, usage.ErrorTransient
+		}
+		attempt.finishStream(status, category, true)
+		reqStatus, selected := usage.RequestSuccess, attempt.target.Model
+		if status == usage.StatusFailed {
+			reqStatus, selected = usage.RequestFailed, ""
+		}
+		tracker.finishRequest(reqStatus, selected, "")
+	}()
 	ssePrefix := executor.NeedsSSEPrefix(req)
 	closed := false
 	finish := func(msg string) {
+		if msg != "" && failureMsg == "" {
+			failureMsg = msg
+		}
 		if !closed {
 			closed = true
 			sink.Close(streamID, msg)
@@ -1083,7 +1102,14 @@ func (r *Router) pump(hostStreamID, streamID string, first hostModelStreamReadRe
 				finish(fmt.Sprintf("provider-hub: smart: upstream stream error: %s", msg))
 				return
 			}
+			// Usage sniffing is read-only: the bytes sent to the client
+			// are untouched (last-wins accumulation, error docs/[DONE]
+			// skipped by the normalizer).
+			if attempt != nil {
+				sniffStreamUsage([]byte(deframe(cur.Payload)), &attempt.acc)
+			}
 			if !emit(cur.Payload) {
+				emitFailed = true
 				return
 			}
 		}
@@ -1095,7 +1121,9 @@ func (r *Router) pump(hostStreamID, streamID string, first hostModelStreamReadRe
 		if terr != nil {
 			// Post-commit: fallback is off the table; surface the failure
 			// as a terminal error document + error close.
-			emit(errorDoc(errorSummary(terr.err)))
+			if !emit(errorDoc(errorSummary(terr.err))) {
+				emitFailed = true
+			}
 			finish(errorSummary(terr.err))
 			return
 		}
@@ -1153,33 +1181,17 @@ func (r *Router) resolve(req executor.ExecRequest, routing config.Routing, deps 
 	if r.opts.CheckBinding == nil {
 		return nil, nil, false, nil
 	}
-	// Cheap shape check first: models without a "smart/" remainder never
-	// hit the router (avoids a second binding check on the normal path).
-	// Matches bare "smart/<alias>" too — splitVirtual makes it an alias.
-	aliasShape := func() bool {
-		m := strings.TrimSpace(req.Model)
-		if _, ok := strings.CutPrefix(m, config.SmartModelPrefix); ok {
-			return true
-		}
-		if i := strings.IndexByte(m, '/'); i >= 0 {
-			m = m[i+1:]
-		}
-		_, ok := strings.CutPrefix(m, config.SmartModelPrefix)
-		return ok
-	}
-	if !aliasShape() {
+	// Cheap shape check first: only the canonical "smart/<alias>" id hits
+	// the router (avoids a binding check on the normal executor path).
+	// Instance-qualified "<inst>/smart/<alias>" ids are ordinary model
+	// ids — they are not handled here.
+	alias := splitVirtual(req)
+	if alias == "" {
 		return nil, nil, false, nil
 	}
 	inst, err = r.opts.CheckBinding(req)
 	if err != nil {
 		return nil, nil, true, err
-	}
-	alias, splitErr := r.splitVirtual(req, inst, deps)
-	if splitErr != nil {
-		return nil, nil, true, splitErr
-	}
-	if alias == "" {
-		return nil, nil, false, nil
 	}
 	if !routing.Enabled {
 		return nil, nil, true, &executor.StatusError{

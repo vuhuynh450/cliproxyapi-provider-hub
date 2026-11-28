@@ -51,6 +51,19 @@ function cpamcSessionKey() {
     return k;
   } catch (e) { return ""; }
 }
+
+// Inference base URL from the CPAMC session (not a credential, so no
+// isLoggedIn gate): reused to prefill the OpenCode drawer's Base URL.
+function cpamcApiBase() {
+  try {
+    var raw = localStorage.getItem("cli-proxy-auth");
+    if (!raw) return "";
+    var dec = cpamcDecode(raw) || raw, blob;
+    try { blob = JSON.parse(dec); } catch (e) { blob = null; }
+    var state = (blob && blob.state) || blob || {};
+    return typeof state.apiBase === "string" ? state.apiBase : "";
+  } catch (e) { return ""; }
+}
 function cpamcSessionAlive() { return cpamcSessionKey() !== ""; }
 function watchSession() {
   if (watchTimer) clearInterval(watchTimer);
@@ -66,9 +79,15 @@ function watchSession() {
 function stopAll() {
   if (watchTimer) { clearInterval(watchTimer); watchTimer=null; }
   stopRoutePoll();
+  stopUsagePoll();
   hub.routing = null; hub.routingLoaded = false; hub.routingError = null;
   hub.modelIds = null; hub.modelIdsAt = 0; hub.modelIdsBusy = false;
   hub.modelDefs = null; hub.modelDefsAt = 0; hub.modelDefsBusy = false;
+  hub.usageLoading = false; hub.usageErr = null; hub.usageStale = false;
+  hub.usageCollected = false; hub.usageStatus = null; hub.usageSummary = null;
+  hub.usageTimeseries = null; hub.usageVirtualModels = null;
+  hub.usageModels = null; hub.usageReqRows = []; hub.usageReqCursor = null;
+  hub.usageReqMoreLoading = false; hub.usageSig = null;
 }
 
 /* ======================================================================
@@ -104,6 +123,8 @@ var I18N = {
     "page.routing.title": "Model routing",
     "page.routing.sub": "Virtual models fan out to preferred targets with automatic fallback.",
     "page.routing.add": "Create virtual model",
+    "page.usage.title": "Token usage",
+    "page.usage.sub": "Token usage and fallback history for smart routing. Missing usage is never guessed.",
     "page.refreshed": "Data refreshed.",
 
     "view.switch": "Layout",
@@ -407,6 +428,140 @@ var I18N = {
     "hubtab.label": "Hub sections",
     "hubtab.providers": "Providers",
     "hubtab.routing": "Routing",
+    "hubtab.usage": "Usage",
+
+    "usageTab.refresh": "Refresh",
+    "usageTab.refreshed": "Usage data refreshed.",
+    "usageTab.export": "Export CSV",
+    "usageTab.export.requests": "Requests",
+    "usageTab.export.virtual-models": "Virtual models",
+    "usageTab.export.models": "Actual models",
+    "usageTab.exported": "Exported {kind} CSV.",
+    "usageTab.exportFail": "Couldn't export usage CSV.",
+    "usageTab.exportClamped": "Exports are limited to 90 days — the file covers the most recent 90 days.",
+    "usageTab.fetchFail": "Couldn't load usage data",
+    "usageTab.stale": "Couldn't refresh usage — showing the previous data.",
+    "usageTab.retry": "Retry",
+    "usageTab.storageError": "Couldn't update usage statistics",
+    "usageTab.disabled": "Usage analytics is disabled — no new records are being collected.",
+    "usageTab.bannerDropped": "{n} records were dropped because the write queue was full.",
+    "usageTab.bannerWrite": "{n} write errors were reported while storing usage.",
+    "usageTab.collecting": "Collecting since {t}",
+    "usageTab.oldest": "Oldest retained data {t}",
+    "usageTab.retention": "Retention {n} days",
+    "usageTab.partial": "Some requests have no token data. Missing values are shown as “—” and are never counted as zero.",
+    "usageTab.totalTokens": "Total tokens",
+    "usageTab.totalTokensHint": "Canonical input + output across every attempt in range.",
+    "usageTab.requests": "Requests",
+    "usageTab.requestsHint": "Logical client requests in range.",
+    "usageTab.input": "Input tokens",
+    "usageTab.inputHint": "Prompt tokens reported by upstreams; cached tokens are a subset.",
+    "usageTab.output": "Output tokens",
+    "usageTab.outputHint": "Completion tokens reported by upstreams; reasoning is a subset.",
+    "usageTab.cached": "Cached",
+    "usageTab.cachedHint": "Prompt tokens served from the upstream cache.",
+    "usageTab.reasoning": "Reasoning",
+    "usageTab.reasoningHint": "Reasoning tokens included in output.",
+    "usageTab.successRate": "Success rate",
+    "usageTab.successRateHint": "{ok} successful attempts out of {n}.",
+    "usageTab.fallback": "Fallback",
+    "usageTab.fallbackHint": "Requests that needed more than one target.",
+    "usageTab.missing": "Missing usage",
+    "usageTab.missingHint": "Attempts where upstream did not report token usage.",
+    "usageTab.coverage": "Coverage",
+    "usageTab.coverageHint": "{withUsage} of {total} attempts reported usage.",
+    "usageTab.exact": "{label}: {value}",
+    "usageTab.unknown": "Unknown",
+    "usageTab.filter.label": "Usage filters",
+    "usageTab.filter.range": "Time range",
+    "usageTab.filter.virtual": "Virtual model",
+    "usageTab.filter.target": "Target model",
+    "usageTab.filter.provider": "Provider",
+    "usageTab.filter.status": "Status",
+    "usageTab.filter.all": "All",
+    "usageTab.filter.customFrom": "From",
+    "usageTab.filter.customTo": "To",
+    "usageTab.filter.reset": "Reset filters",
+    "usageTab.range.today": "Today",
+    "usageTab.range.yesterday": "Yesterday",
+    "usageTab.range.7d": "Last 7 days",
+    "usageTab.range.30d": "Last 30 days",
+    "usageTab.range.month": "This month",
+    "usageTab.range.all": "All retained time",
+    "usageTab.range.custom": "Custom",
+    "usageTab.status.success": "Success",
+    "usageTab.status.failed": "Failed",
+    "usageTab.status.exhausted": "Exhausted",
+    "usageTab.status.interrupted": "Interrupted",
+    "usageTab.status.canceled": "Canceled",
+    "usageTab.status.in_progress": "In progress",
+    "usageTab.chart.title": "Tokens over time",
+    "usageTab.chart.sub": "Stacked by actual target model. The top 8 are shown; the rest are grouped as Other.",
+    "usageTab.chart.empty": "No time-series data in this range.",
+    "usageTab.chart.other": "Other",
+    "usageTab.chart.metric.total": "Total",
+    "usageTab.chart.metric.input": "Input",
+    "usageTab.chart.metric.output": "Output",
+    "usageTab.chart.tip": "{model} · {bucket}: {tokens} tokens",
+    "usageTab.dist.title": "Token distribution",
+    "usageTab.dist.sub": "Share of total tokens per actual model in the selected range.",
+    "usageTab.dist.empty": "No model distribution in this range.",
+    "usageTab.vm.title": "Virtual models",
+    "usageTab.vm.sub": "Expand a virtual model to see its target breakdown, reasoning levels and share.",
+    "usageTab.vm.empty": "No virtual-model usage in this range.",
+    "usageTab.vm.requests": "{n} requests",
+    "usageTab.vm.tokens": "{v} tokens",
+    "usageTab.vm.target": "Target model",
+    "usageTab.vm.reasoning": "Reasoning",
+    "usageTab.vm.share": "Share",
+    "usageTab.vm.missing": "{n} missing",
+    "usageTab.reasoning.mixed": "Mixed",
+    "usageTab.reasoning.default": "Default",
+    "usageTab.models.title": "Actual model statistics",
+    "usageTab.models.sub": "Per target model and provider; expand a row for the virtual-model breakdown.",
+    "usageTab.models.search": "Search models…",
+    "usageTab.models.empty": "No actual-model usage in this range.",
+    "usageTab.models.model": "Model",
+    "usageTab.models.provider": "Provider",
+    "usageTab.models.cached": "Cached",
+    "usageTab.models.requests": "Requests",
+    "usageTab.models.missing": "{n} attempts without usage",
+    "usageTab.models.virtuals": "Virtual models",
+    "usageTab.models.noVirtuals": "No virtual-model breakdown.",
+    "usageTab.req.title": "Request history",
+    "usageTab.req.sub": "Newest first. Expand a request to inspect every attempt.",
+    "usageTab.req.empty": "No requests recorded in this range.",
+    "usageTab.req.time": "Time",
+    "usageTab.req.virtual": "Virtual model",
+    "usageTab.req.actual": "Actual model",
+    "usageTab.req.reasoning": "Reasoning",
+    "usageTab.req.duration": "Duration",
+    "usageTab.req.status": "Status",
+    "usageTab.req.attempts": "Attempts",
+    "usageTab.req.attempt": "Attempt",
+    "usageTab.req.error": "Error",
+    "usageTab.req.usageUnknown": "Usage: Unknown",
+    "usageTab.req.mayConsume": "May have consumed",
+    "usageTab.req.loadMore": "Load more",
+    "usageTab.req.loading": "Loading…",
+    "usageTab.req.partialHint": "Some attempts have no token data.",
+    "usageTab.req.noAttempts": "No attempts recorded for this request.",
+    "usageTab.req.skipped": "{n} skipped targets",
+    "usageTab.req.stream": "Stream",
+    "usageTab.req.attemptCount": "{n} attempts",
+    "usageTab.req.more": "Show attempts",
+    "usageTab.durMs": "{n} ms",
+    "usageTab.durSec": "{n} s",
+    "usageTab.durMinSec": "{m}m {s}s",
+    "usageTab.err.quota": "Quota",
+    "usageTab.err.transient": "Transient",
+    "usageTab.err.fatal": "Fatal",
+    "usageTab.err.canceled": "Canceled",
+    "usageTab.err.cooldown_skip": "Cooldown skip",
+    "usageTab.err.unknown": "Unknown",
+    "usageTab.usage.reported": "Reported",
+    "usageTab.usage.partial": "Partial",
+    "usageTab.usage.missing": "Unknown",
 
     "rt.enabled": "Smart routing",
     "rt.aliasesOne": "{n} virtual model",
@@ -438,7 +593,7 @@ var I18N = {
     "rt.role.primary": "Primary",
     "rt.role.fallback": "Fallback",
     "rt.reason": "Reason",
-    "rt.publicIds": "Public model IDs",
+    "rt.publicIds": "Public model ID",
     "rt.noPublicIds": "No public ID yet — enable smart routing and this virtual model to publish it.",
     "rt.chainEmpty": "No targets yet. Add one so this virtual model can route.",
     "rt.aliasToggle": "Enable or disable this virtual model",
@@ -453,6 +608,22 @@ var I18N = {
     "rt.evReason": "Reason",
     "rt.evEmpty": "No routing events recorded yet.",
     "rt.evRecentOnly": "Only the {n} most recent events are shown.",
+    "rt.evRequestId": "Request ID",
+    "rt.evDecision": "Decision",
+    "rt.evSkip": "Skip reason",
+    "rt.evSkip.context": "context",
+    "rt.evSkip.output": "output",
+    "rt.evSkip.vision": "missing vision",
+    "rt.evSkip.audio": "missing audio",
+    "rt.evSkip.tools": "missing tools",
+    "rt.evSkip.quota": "quota",
+    "rt.evSkip.cooldown": "cooldown",
+    "rt.evSkip.error": "error",
+    "rt.evSkipped": "Skipped",
+    "rt.evSelected": "Selected",
+    "rt.evStatsInput": "Estimated input {v}",
+    "rt.evStatsOutput": "Output budget {v}",
+    "rt.evStatsContext": "Context limit {v}",
     "rt.evOk": "Success",
     "rt.evWarn": "Warning",
     "rt.evError": "Error",
@@ -463,6 +634,10 @@ var I18N = {
     "rt.evName.error": "Error",
     "rt.evName.probe_start": "Probe started",
     "rt.evName.probe_fail": "Probe failed",
+    "rt.evName.selected": "Selected",
+    "rt.evName.ctx_skip": "Context skip",
+    "rt.evName.ctx_overflow_skip": "Overflow skip",
+    "rt.evName.context_overflow": "Context overflow",
     "rt.reasonUnknown": "Upstream error (no details)",
     "rt.masterOff": "Smart routing is off — virtual models are not served.",
     "rt.alias": "Alias",
@@ -471,6 +646,49 @@ var I18N = {
     "rt.displayName": "Display name",
     "rt.general": "General",
     "rt.advanced": "Advanced",
+    "rt.ctx.section": "Context policy",
+    "rt.ctx.policy": "Context policy",
+    "rt.ctx.legacy": "Legacy — no context gate",
+    "rt.ctx.legacyBadge": "Legacy (no context gate)",
+    "rt.ctx.safe": "Safe — smallest window across targets",
+    "rt.ctx.adaptive": "Adaptive — first fitting target per request",
+    "rt.ctx.custom": "Custom — user-set window and output",
+    "rt.ctx.policyHint": "Legacy keeps the old behavior. Safe limits every request to the smallest target window; Adaptive picks the first target that fits; Custom uses your own window and output budget.",
+    "rt.ctx.policyTitle": "Context policy: {p}",
+    "rt.ctx.nameLegacy": "Legacy",
+    "rt.ctx.nameSafe": "Safe",
+    "rt.ctx.nameAdaptive": "Adaptive",
+    "rt.ctx.nameCustom": "Custom",
+    "rt.ctx.window": "Context window (tokens)",
+    "rt.ctx.windowHint": "Required for Custom. Positive whole number.",
+    "rt.ctx.outputBudget": "Output budget (tokens)",
+    "rt.ctx.outputHint": "Required for Custom. Positive whole number no larger than the context window.",
+    "rt.ctx.overrideWindow": "Context window override",
+    "rt.ctx.overrideMax": "Max output override",
+    "rt.ctx.overrideWindowPh": "Context window override (optional)",
+    "rt.ctx.overrideMaxPh": "Max output override (optional)",
+    "rt.ctx.resolved": "Resolved",
+    "rt.ctx.advertised": "{ctx} · {out}",
+    "rt.ctx.advertisedTitle": "Advertised context: {ctx} · max output: {out}",
+    "rt.ctx.contextUnit": "context",
+    "rt.ctx.outputUnit": "out",
+    "rt.ctx.unknownValue": "—",
+    "rt.ctxSrc.verified": "Verified",
+    "rt.ctxSrc.catalog": "Catalog",
+    "rt.ctxSrc.spec": "Spec",
+    "rt.ctxSrc.manual": "Manual",
+    "rt.ctxSrc.unknown": "Unknown",
+    "rt.cap.legacy": "Legacy (no capability gate)",
+    "rt.cap.safe": "Caps: Safe",
+    "rt.cap.adaptive": "Caps: Adaptive",
+    "rt.cap.nameLegacy": "Legacy",
+    "rt.cap.nameSafe": "Safe",
+    "rt.cap.nameAdaptive": "Adaptive",
+    "rt.cap.policyTitle": "Capability policy: {p}",
+    "rt.inputMods": "Input: {list}",
+    "rt.err.ctxPositive": "Enter a positive whole number.",
+    "rt.err.ctxWindowLtBudget": "Context window must be greater than or equal to the output budget.",
+    "rt.err.ctxOverridePositive": "Enter a positive whole number or leave this empty.",
     "rt.targets": "Targets (fallback order)",
     "rt.enabledForm": "Virtual model enabled",
     "rt.providerAuto": "Auto (from model)",
@@ -506,6 +724,32 @@ var I18N = {
     "rt.disabledOk": "Smart routing disabled.",
     "rt.aliasEnabled": "Virtual model “{alias}” enabled.",
     "rt.aliasDisabled": "Virtual model “{alias}” disabled.",
+    "rt.ocExport": "Copy OpenCode config",
+    "rt.oc.title": "OpenCode config — {alias}",
+    "rt.oc.provider": "Provider ID",
+    "rt.oc.providerHint": "OpenCode provider prefix for the model id (default cliproxy).",
+    "rt.oc.base": "Base URL (inference /v1)",
+    "rt.oc.baseHint": "CLIProxyAPI inference URL — NOT the management path. /v1 appended once.",
+    "rt.oc.env": "Credential env var",
+    "rt.oc.envHint": "Set {v} on the OpenCode host; no key is exported.",
+    "rt.oc.mergeHint": "Merge into {path}",
+    "rt.oc.note": "This explicit model config overrides opencode-dynamic-custom-providers-v2 discovery; it does not auto-sync later.",
+    "rt.oc.tabId": "Model ID",
+    "rt.oc.tabModel": "Model config",
+    "rt.oc.tabFull": "Full config",
+    "rt.oc.copy": "Copy",
+    "rt.oc.copied": "Copied {label}",
+    "rt.oc.copyFail": "Clipboard unavailable — select and copy manually.",
+    "rt.oc.fullMissing": "Full config unavailable — fill Base URL first.",
+    "rt.oc.loading": "Loading…",
+    "rt.oc.noMeta": "Metadata not advertised",
+    "rt.oc.tools": "Tools",
+    "rt.oc.warn.legacy": "Legacy routing policy — no context metadata is advertised; limits are omitted.",
+    "rt.oc.warn.ctx": "Context window is unknown — no context limit is advertised.",
+    "rt.oc.warn.out": "Max output is unknown — no output budget is advertised.",
+    "rt.oc.warn.caps": "Tools capability is not confirmed by every target — capabilities.tools is omitted.",
+    "rt.oc.warn.unpub": "This model is not published — clients may not resolve its ID.",
+    "rt.oc.warn.base": "Base URL is empty — the full config needs an inference /v1 URL.",
 
     "toast.dismiss": "Dismiss"
   },
@@ -536,6 +780,8 @@ var I18N = {
     "page.routing.title": "Định tuyến model",
     "page.routing.sub": "Model ảo gọi lần lượt các target ưu tiên và tự chuyển khi lỗi.",
     "page.routing.add": "Tạo model ảo",
+    "page.usage.title": "Sử dụng token",
+    "page.usage.sub": "Thống kê token và lịch sử fallback của định tuyến thông minh. Dữ liệu thiếu không bị ước lượng.",
     "page.refreshed": "Đã làm mới dữ liệu.",
 
     "view.switch": "Kiểu hiển thị",
@@ -839,6 +1085,140 @@ var I18N = {
     "hubtab.label": "Khu vực hub",
     "hubtab.providers": "Nhà cung cấp",
     "hubtab.routing": "Định tuyến",
+    "hubtab.usage": "Sử dụng token",
+
+    "usageTab.refresh": "Làm mới",
+    "usageTab.refreshed": "Đã làm mới dữ liệu sử dụng.",
+    "usageTab.export": "Xuất CSV",
+    "usageTab.export.requests": "Request",
+    "usageTab.export.virtual-models": "Model ảo",
+    "usageTab.export.models": "Model thực tế",
+    "usageTab.exported": "Đã xuất CSV {kind}.",
+    "usageTab.exportFail": "Không xuất được CSV sử dụng.",
+    "usageTab.exportClamped": "Xuất CSV giới hạn 90 ngày — file gồm 90 ngày gần nhất.",
+    "usageTab.fetchFail": "Không tải được dữ liệu sử dụng",
+    "usageTab.stale": "Không thể cập nhật thống kê — đang hiển thị dữ liệu trước đó.",
+    "usageTab.retry": "Thử lại",
+    "usageTab.storageError": "Không thể cập nhật thống kê",
+    "usageTab.disabled": "Phân tích sử dụng đang tắt — không thu thập bản ghi mới.",
+    "usageTab.bannerDropped": "{n} bản ghi đã bị bỏ vì hàng đợi ghi đầy.",
+    "usageTab.bannerWrite": "{n} lỗi ghi khi lưu dữ liệu sử dụng.",
+    "usageTab.collecting": "Thu thập từ {t}",
+    "usageTab.oldest": "Dữ liệu cũ nhất {t}",
+    "usageTab.retention": "Lưu {n} ngày",
+    "usageTab.partial": "Một số request không có dữ liệu token. Giá trị thiếu hiển thị “—”, không tính là 0.",
+    "usageTab.totalTokens": "Tổng token",
+    "usageTab.totalTokensHint": "Input + output chuẩn trên mọi attempt trong khoảng chọn.",
+    "usageTab.requests": "Tổng request",
+    "usageTab.requestsHint": "Số request logic của client trong khoảng chọn.",
+    "usageTab.input": "Token đầu vào",
+    "usageTab.inputHint": "Prompt token upstream trả về; token cache là một phần của input.",
+    "usageTab.output": "Token đầu ra",
+    "usageTab.outputHint": "Completion token upstream trả về; reasoning là một phần của output.",
+    "usageTab.cached": "Cached",
+    "usageTab.cachedHint": "Prompt token được phục vụ từ cache upstream.",
+    "usageTab.reasoning": "Reasoning",
+    "usageTab.reasoningHint": "Reasoning token nằm trong output.",
+    "usageTab.successRate": "Tỷ lệ thành công",
+    "usageTab.successRateHint": "{ok}/{n} attempt thành công.",
+    "usageTab.fallback": "Fallback",
+    "usageTab.fallbackHint": "Request phải thử hơn một target.",
+    "usageTab.missing": "Thiếu usage",
+    "usageTab.missingHint": "Attempt không được upstream báo token.",
+    "usageTab.coverage": "Độ phủ",
+    "usageTab.coverageHint": "{withUsage}/{total} attempt có dữ liệu usage.",
+    "usageTab.exact": "{label}: {value}",
+    "usageTab.unknown": "Không rõ",
+    "usageTab.filter.label": "Bộ lọc sử dụng",
+    "usageTab.filter.range": "Khoảng thời gian",
+    "usageTab.filter.virtual": "Model ảo",
+    "usageTab.filter.target": "Model thực tế",
+    "usageTab.filter.provider": "Provider",
+    "usageTab.filter.status": "Trạng thái",
+    "usageTab.filter.all": "Tất cả",
+    "usageTab.filter.customFrom": "Từ ngày",
+    "usageTab.filter.customTo": "Đến ngày",
+    "usageTab.filter.reset": "Đặt lại bộ lọc",
+    "usageTab.range.today": "Hôm nay",
+    "usageTab.range.yesterday": "Hôm qua",
+    "usageTab.range.7d": "7 ngày qua",
+    "usageTab.range.30d": "30 ngày qua",
+    "usageTab.range.month": "Tháng này",
+    "usageTab.range.all": "Tất cả thời gian còn lưu",
+    "usageTab.range.custom": "Tùy chỉnh",
+    "usageTab.status.success": "Thành công",
+    "usageTab.status.failed": "Thất bại",
+    "usageTab.status.exhausted": "Hết target",
+    "usageTab.status.interrupted": "Bị ngắt",
+    "usageTab.status.canceled": "Đã hủy",
+    "usageTab.status.in_progress": "Đang chạy",
+    "usageTab.chart.title": "Token theo thời gian",
+    "usageTab.chart.sub": "Chồng theo model thực tế. Hiển thị top 8; phần còn lại gộp là Khác.",
+    "usageTab.chart.empty": "Chưa có dữ liệu chuỗi thời gian trong khoảng này.",
+    "usageTab.chart.other": "Khác",
+    "usageTab.chart.metric.total": "Tổng",
+    "usageTab.chart.metric.input": "Input",
+    "usageTab.chart.metric.output": "Output",
+    "usageTab.chart.tip": "{model} · {bucket}: {tokens} token",
+    "usageTab.dist.title": "Phân bổ token",
+    "usageTab.dist.sub": "Tỷ trọng token tổng của từng model thực tế trong khoảng chọn.",
+    "usageTab.dist.empty": "Chưa có dữ liệu phân bổ trong khoảng này.",
+    "usageTab.vm.title": "Model ảo",
+    "usageTab.vm.sub": "Mở từng model ảo để xem phân rã target, mức suy nghĩ và tỷ trọng.",
+    "usageTab.vm.empty": "Chưa có dữ liệu model ảo trong khoảng này.",
+    "usageTab.vm.requests": "{n} request",
+    "usageTab.vm.tokens": "{v} token",
+    "usageTab.vm.target": "Model thực tế",
+    "usageTab.vm.reasoning": "Suy nghĩ",
+    "usageTab.vm.share": "Tỷ trọng",
+    "usageTab.vm.missing": "{n} thiếu usage",
+    "usageTab.reasoning.mixed": "Nhiều mức",
+    "usageTab.reasoning.default": "Mặc định",
+    "usageTab.models.title": "Thống kê model thực tế",
+    "usageTab.models.sub": "Theo target model và provider; mở một dòng để xem phân rã model ảo.",
+    "usageTab.models.search": "Tìm model…",
+    "usageTab.models.empty": "Chưa có dữ liệu model thực tế trong khoảng này.",
+    "usageTab.models.model": "Model",
+    "usageTab.models.provider": "Provider",
+    "usageTab.models.cached": "Cached",
+    "usageTab.models.requests": "Request",
+    "usageTab.models.missing": "{n} attempt không có usage",
+    "usageTab.models.virtuals": "Model ảo",
+    "usageTab.models.noVirtuals": "Không có phân rã model ảo.",
+    "usageTab.req.title": "Lịch sử request",
+    "usageTab.req.sub": "Mới nhất trước. Mở một request để xem từng attempt.",
+    "usageTab.req.empty": "Chưa có request nào trong khoảng này.",
+    "usageTab.req.time": "Thời gian",
+    "usageTab.req.virtual": "Model ảo",
+    "usageTab.req.actual": "Model thực tế",
+    "usageTab.req.reasoning": "Suy nghĩ",
+    "usageTab.req.duration": "Thời gian chạy",
+    "usageTab.req.status": "Trạng thái",
+    "usageTab.req.attempts": "Attempts",
+    "usageTab.req.attempt": "Attempt",
+    "usageTab.req.error": "Lỗi",
+    "usageTab.req.usageUnknown": "Usage: Không rõ",
+    "usageTab.req.mayConsume": "Có thể đã tốn token",
+    "usageTab.req.loadMore": "Tải thêm",
+    "usageTab.req.loading": "Đang tải…",
+    "usageTab.req.partialHint": "Một số attempt không có dữ liệu token.",
+    "usageTab.req.noAttempts": "Request này chưa ghi nhận attempt nào.",
+    "usageTab.req.skipped": "{n} target bị bỏ qua",
+    "usageTab.req.stream": "Stream",
+    "usageTab.req.attemptCount": "{n} attempt",
+    "usageTab.req.more": "Xem attempts",
+    "usageTab.durMs": "{n} ms",
+    "usageTab.durSec": "{n} s",
+    "usageTab.durMinSec": "{m}m {s}s",
+    "usageTab.err.quota": "Quota",
+    "usageTab.err.transient": "Lỗi tạm thời",
+    "usageTab.err.fatal": "Lỗi nghiêm trọng",
+    "usageTab.err.canceled": "Đã hủy",
+    "usageTab.err.cooldown_skip": "Bỏ qua do cooldown",
+    "usageTab.err.unknown": "Không rõ",
+    "usageTab.usage.reported": "Đầy đủ",
+    "usageTab.usage.partial": "Một phần",
+    "usageTab.usage.missing": "Không rõ",
 
     "rt.enabled": "Định tuyến thông minh",
     "rt.aliasesOne": "{n} model ảo",
@@ -885,6 +1265,22 @@ var I18N = {
     "rt.evReason": "Lý do",
     "rt.evEmpty": "Chưa ghi nhận sự kiện định tuyến nào.",
     "rt.evRecentOnly": "Chỉ hiển thị {n} sự kiện gần nhất.",
+    "rt.evRequestId": "Mã request",
+    "rt.evDecision": "Quyết định",
+    "rt.evSkip": "Lý do bỏ qua",
+    "rt.evSkip.context": "ngữ cảnh",
+    "rt.evSkip.output": "đầu ra",
+    "rt.evSkip.vision": "thiếu vision",
+    "rt.evSkip.audio": "thiếu audio",
+    "rt.evSkip.tools": "thiếu tools",
+    "rt.evSkip.quota": "hạn mức",
+    "rt.evSkip.cooldown": "cooldown",
+    "rt.evSkip.error": "lỗi",
+    "rt.evSkipped": "Đã bỏ qua",
+    "rt.evSelected": "Đã chọn",
+    "rt.evStatsInput": "Token vào ước tính {v}",
+    "rt.evStatsOutput": "Ngân sách đầu ra {v}",
+    "rt.evStatsContext": "Giới hạn context {v}",
     "rt.evOk": "Thành công",
     "rt.evWarn": "Cảnh báo",
     "rt.evError": "Lỗi",
@@ -895,6 +1291,10 @@ var I18N = {
     "rt.evName.error": "Lỗi",
     "rt.evName.probe_start": "Bắt đầu kiểm tra",
     "rt.evName.probe_fail": "Kiểm tra thất bại",
+    "rt.evName.selected": "Đã chọn",
+    "rt.evName.ctx_skip": "Bỏ qua do context",
+    "rt.evName.ctx_overflow_skip": "Bỏ qua do tràn context",
+    "rt.evName.context_overflow": "Tràn context",
     "rt.reasonUnknown": "Lỗi upstream (không có chi tiết)",
     "rt.masterOff": "Định tuyến thông minh đang tắt — model ảo không được phục vụ.",
     "rt.alias": "Alias",
@@ -905,6 +1305,49 @@ var I18N = {
     "rt.displayName": "Tên hiển thị",
     "rt.general": "Chung",
     "rt.advanced": "Nâng cao",
+    "rt.ctx.section": "Chính sách context",
+    "rt.ctx.policy": "Chính sách context",
+    "rt.ctx.legacy": "Legacy — không gate context",
+    "rt.ctx.legacyBadge": "Legacy (không gate context)",
+    "rt.ctx.safe": "Safe — cửa sổ nhỏ nhất toàn chuỗi",
+    "rt.ctx.adaptive": "Adaptive — chọn target đầu tiên vừa context mỗi request",
+    "rt.ctx.custom": "Custom — tự đặt window và output",
+    "rt.ctx.policyHint": "Legacy giữ hành vi trước đây. Safe giới hạn mọi request theo cửa sổ nhỏ nhất của chuỗi; Adaptive chọn target đầu tiên vừa context; Custom dùng window và output budget do bạn đặt.",
+    "rt.ctx.policyTitle": "Chính sách context: {p}",
+    "rt.ctx.nameLegacy": "Legacy",
+    "rt.ctx.nameSafe": "Safe",
+    "rt.ctx.nameAdaptive": "Adaptive",
+    "rt.ctx.nameCustom": "Custom",
+    "rt.ctx.window": "Context window (token)",
+    "rt.ctx.windowHint": "Bắt buộc với Custom. Số nguyên dương.",
+    "rt.ctx.outputBudget": "Output budget (token)",
+    "rt.ctx.outputHint": "Bắt buộc với Custom. Số nguyên dương và không lớn hơn context window.",
+    "rt.ctx.overrideWindow": "Ghi đè context window",
+    "rt.ctx.overrideMax": "Ghi đè max output",
+    "rt.ctx.overrideWindowPh": "Ghi đè context window (tùy chọn)",
+    "rt.ctx.overrideMaxPh": "Ghi đè max output (tùy chọn)",
+    "rt.ctx.resolved": "Đã phân giải",
+    "rt.ctx.advertised": "{ctx} · {out}",
+    "rt.ctx.advertisedTitle": "Context công bố: {ctx} · max output: {out}",
+    "rt.ctx.contextUnit": "ngữ cảnh",
+    "rt.ctx.outputUnit": "ra",
+    "rt.ctx.unknownValue": "—",
+    "rt.ctxSrc.verified": "Đã xác minh",
+    "rt.ctxSrc.catalog": "Catalog",
+    "rt.ctxSrc.spec": "Spec",
+    "rt.ctxSrc.manual": "Thủ công",
+    "rt.ctxSrc.unknown": "Không rõ",
+    "rt.cap.legacy": "Legacy (không gate năng lực)",
+    "rt.cap.safe": "Năng lực: Safe",
+    "rt.cap.adaptive": "Năng lực: Adaptive",
+    "rt.cap.nameLegacy": "Legacy",
+    "rt.cap.nameSafe": "Safe",
+    "rt.cap.nameAdaptive": "Adaptive",
+    "rt.cap.policyTitle": "Chính sách năng lực: {p}",
+    "rt.inputMods": "Đầu vào: {list}",
+    "rt.err.ctxPositive": "Nhập số nguyên dương.",
+    "rt.err.ctxWindowLtBudget": "Context window phải lớn hơn hoặc bằng output budget.",
+    "rt.err.ctxOverridePositive": "Nhập số nguyên dương hoặc để trống.",
     "rt.targets": "Chuỗi ưu tiên (thứ tự dự phòng)",
     "rt.enabledForm": "Model ảo đang bật",
     "rt.providerAuto": "Tự động (theo model)",
@@ -938,6 +1381,32 @@ var I18N = {
     "rt.disabledOk": "Đã tắt định tuyến thông minh.",
     "rt.aliasEnabled": "Đã bật model ảo “{alias}”.",
     "rt.aliasDisabled": "Đã tắt model ảo “{alias}”.",
+    "rt.ocExport": "Sao chép cấu hình OpenCode",
+    "rt.oc.title": "Cấu hình OpenCode — {alias}",
+    "rt.oc.provider": "Provider ID",
+    "rt.oc.providerHint": "Prefix provider của OpenCode cho model ID (mặc định cliproxy).",
+    "rt.oc.base": "Base URL (inference /v1)",
+    "rt.oc.baseHint": "URL inference của CLIProxyAPI — KHÔNG phải management. /v1 được chuẩn hóa một lần.",
+    "rt.oc.env": "Credential env var",
+    "rt.oc.envHint": "Đặt {v} trên máy chạy OpenCode; không có key nào được export.",
+    "rt.oc.mergeHint": "Merge vào {path}",
+    "rt.oc.note": "Config explicit này ghi đè discovery của opencode-dynamic-custom-providers-v2; không tự đồng bộ về sau.",
+    "rt.oc.tabId": "Model ID",
+    "rt.oc.tabModel": "Model config",
+    "rt.oc.tabFull": "Full config",
+    "rt.oc.copy": "Sao chép",
+    "rt.oc.copied": "Đã sao chép {label}",
+    "rt.oc.copyFail": "Clipboard không khả dụng — chọn và sao chép thủ công.",
+    "rt.oc.fullMissing": "Chưa có full config — nhập Base URL trước.",
+    "rt.oc.loading": "Đang tải…",
+    "rt.oc.noMeta": "Không quảng bá metadata",
+    "rt.oc.tools": "Công cụ",
+    "rt.oc.warn.legacy": "Chính sách định tuyến legacy — không quảng bá metadata context; giới hạn bị bỏ qua.",
+    "rt.oc.warn.ctx": "Chưa xác định context window — không công bố giới hạn context.",
+    "rt.oc.warn.out": "Chưa xác định max output — không công bố ngân sách đầu ra.",
+    "rt.oc.warn.caps": "Chưa xác nhận tools trên mọi target — capabilities.tools bị bỏ qua.",
+    "rt.oc.warn.unpub": "Model này chưa được công bố — client có thể không resolve được ID.",
+    "rt.oc.warn.base": "Base URL đang trống — full config cần URL inference /v1.",
 
     "toast.dismiss": "Đóng"
   }
@@ -1043,6 +1512,7 @@ var ICONS = {
   info: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.4"/><path d="M8 7.4v4M8 4.6h.01"/></svg>',
   trash: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 4h11.2M6.4 4V2.6a.8.8 0 0 1 .8-.8h1.6a.8.8 0 0 1 .8.8V4M12.6 4l-.7 8.9a1 1 0 0 1-1 .9H5.1a1 1 0 0 1-1-.9L3.4 4M6.6 7v4M9.4 7v4"/></svg>',
   copy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="8" height="8" rx="1.4"/><path d="M10.6 5.4V3.6a1.4 1.4 0 0 0-1.4-1.4H4.4A1.4 1.4 0 0 0 3 3.6v4.8a1.4 1.4 0 0 0 1.4 1.4h1.8"/></svg>',
+  code: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 4.6L2 8l3.4 3.4M10.6 4.6L14 8l-3.4 3.4M9.2 3.2l-2.4 9.6"/></svg>',
   power: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.8v5.4"/><path d="M4.5 3.6a5.7 5.7 0 1 0 7 0"/></svg>',
   link: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.7 9.3a3 3 0 0 0 4.3.3l2-2a3 3 0 1 0-4.3-4.3l-1.1 1.1"/><path d="M9.3 6.7a3 3 0 0 0-4.3-.3l-2 2a3 3 0 1 0 4.3 4.3l1.1-1.1"/></svg>',
   gauge: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.4 12.6a6.4 6.4 0 1 1 11.2 0"/><path d="M8 8l2.6-2.6"/><circle cx="8" cy="8" r="1" fill="currentColor"/></svg>',
@@ -1050,7 +1520,9 @@ var ICONS = {
   user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M3.2 13.4a4.9 4.9 0 0 1 9.6 0"/></svg>',
   route: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4" r="1.8"/><circle cx="4" cy="12" r="1.8"/><circle cx="12.4" cy="8" r="1.8"/><path d="M5.5 5.1l4.5 2M5.5 10.9l4.5-2"/></svg>',
   grid: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1"/></svg>',
-  list: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.4 4h1.2M2.4 8h1.2M2.4 12h1.2M6 4h7.6M6 8h7.6M6 12h7.6"/></svg>'
+  list: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.4 4h1.2M2.4 8h1.2M2.4 12h1.2M6 4h7.6M6 8h7.6M6 12h7.6"/></svg>',
+  chart: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 13.4h11.6"/><path d="M4.2 11V8.2M7.1 11V5.4M10 11V3.2M12.9 11V7"/></svg>',
+  download: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8v8.4M4.6 7l3.4 3.4L11.4 7"/><path d="M2.6 11.2v2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2"/></svg>'
 };
 function adapterIcon(id) {
   if (id === "ollamacloud") return "cloud";
@@ -1092,6 +1564,7 @@ function issueInstId(i) {
 /* ---------- host chrome offset (framed inside CPAMC) ---------- */
 
 var chromeTop = 0;
+var chromeRO = null, chromeROEl = null;
 // The parent CPAMC renders our iframe at y:0 BEHIND its fixed
 // header.main-header — measure it and push every top-anchored layer down
 // via --chrome-top. Standalone or cross-origin → 0.
@@ -1102,8 +1575,25 @@ function initChromeOffset() {
       var hd = window.parent.document.querySelector("header.main-header") ||
         window.parent.document.querySelector("header");
       if (hd) {
-        var r = hd.getBoundingClientRect();
-        h = Math.round((r && r.height) || hd.offsetHeight || 0);
+        // Host chrome can resize (mobile header 74 vs 80, banners): keep the
+        // measured offset live without polling.
+        if (typeof ResizeObserver === "function") {
+          if (!chromeRO) chromeRO = new ResizeObserver(function () { initChromeOffset(); });
+          if (chromeROEl !== hd) { chromeRO.disconnect(); chromeRO.observe(hd); chromeROEl = hd; }
+        }
+        var hr = hd.getBoundingClientRect();
+        // The chrome can cover our iframe's top from above the iframe's own
+        // origin (CPAMC renders the frame at y:0 behind its fixed header).
+        // Measure the covered band in the iframe's viewport, not the header's
+        // height — a host that already places the frame below its chrome
+        // needs offset 0, and a partial overlap needs only the covered slice.
+        var covered = hr && isFinite(hr.bottom) ? hr.bottom : 0;
+        var fr = window.frameElement;
+        if (fr && fr.getBoundingClientRect) {
+          var ir = fr.getBoundingClientRect();
+          if (ir && isFinite(ir.top)) covered = hr.bottom - ir.top;
+        }
+        h = Math.round(covered);
       }
     }
   } catch (e) { h = 0; }
@@ -1329,6 +1819,7 @@ function closeTop() {
   if (top.kind === "drawer") {
     if (top.el === $("addDrawer")) requestCloseAdd();
     else if (top.el === $("routeDrawer")) requestCloseRoute();
+    else if (top.el === $("ocDrawer")) requestCloseOC();
     else if (top.el === $("drawer")) requestCloseDetail();
   }
 }
@@ -1405,7 +1896,7 @@ function showApp() {
   // Always run the selector once so tab ARIA state (aria-selected/current,
   // roving tabindex) is initialised even on a first visit.
   var saved = readStore("provider-hub-tab");
-  selectHubView(saved === "routing" ? "routing" : "providers");
+  selectHubView(saved === "routing" || saved === "usage" ? saved : "providers");
 }
 function sessionEnded() {
   closeAllLayers();
@@ -1420,6 +1911,10 @@ function closeAllLayers() {
     removeLayer(top.el);
   }
   if (menuEl) closeMenu();
+  // A layer close ends any in-flight interaction: restart the usage timer
+  // so the next tick is a full 30s away (and stop it entirely off-tab).
+  stopUsagePoll();
+  if (hub && hub.view === "usage" && app && app.authed) startUsagePoll();
 }
 
 /* ---------- helpers ---------- */
@@ -1474,10 +1969,16 @@ function initHeader() {
   $("drawerClose").innerHTML = ICONS.x;
   $("addClose").innerHTML = ICONS.x;
   $("routeClose").innerHTML = ICONS.x;
+  $("ocIcon").innerHTML = ICONS.code;
+  $("ocClose").innerHTML = ICONS.x;
+  $("ocQualCopy").innerHTML = ICONS.copy;
   $("advChev").innerHTML = ICONS.chevRight;
   $("rtAddRowIc").innerHTML = ICONS.plus;
   $("hubIcProviders").innerHTML = ICONS.server;
   $("hubIcRouting").innerHTML = ICONS.route;
+  $("hubIcUsage").innerHTML = ICONS.chart;
+  $("usageRefreshIc").innerHTML = ICONS.refresh;
+  $("usageExportIc").innerHTML = ICONS.download;
   $("btnAddIc").innerHTML = ICONS.plus;
   $("btnRouteIc").innerHTML = ICONS.plus;
   $("btnTheme").innerHTML = themeIsDark() ? ICONS.sun : ICONS.moon;
@@ -1518,6 +2019,7 @@ function cycleLang() {
   if (app.authed) { renderSummary(); renderBanner(); renderChips(); renderGrid(); renderRouting(); }
   if (detail.open && detail.inst) renderDetail();
   renderAddStrings();
+  if (ocDrawerOpen()) ocRefreshTexts();
 }
 function doDisconnect() {
   setKey(""); stopAll(); stopStatusPoll();
@@ -1601,6 +2103,10 @@ function renderStatCards(boxId, defs, loading) {
     if (loading) v.innerHTML = '<span class="skel s-val">&nbsp;</span>';
     else v.textContent = typeof d.val === "number" ? fmtNum(d.val) : d.val;
     mid.appendChild(v);
+    if (d.title) {
+      card.title = d.title;
+      card.setAttribute("aria-label", d.label + " — " + d.title);
+    }
     card.appendChild(ic); card.appendChild(mid);
     box.appendChild(card);
   });
@@ -3015,15 +3521,19 @@ function fmtNum(n) {
   if (n >= 1000) return Math.round(n / 1000) + "k";
   return String(n);
 }
-function copyText(str, done) {
+function copyText(str, done, fail) {
   function fallback() {
     var ta = document.createElement("textarea");
     ta.value = str;
     ta.style.position = "fixed"; ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand("copy"); } catch (e) {}
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
     document.body.removeChild(ta);
+    // Existing callers pass no fail handler: keep their optimistic "copied"
+    // state. The OpenCode drawer passes one and reports the failure instead.
+    if (!ok && fail) { fail(); return; }
     done();
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -4235,6 +4745,27 @@ function field(label, id, val, type, ph) {
    Routing (hub-level) — virtual model aliases with live fallback state
    ====================================================================== */
 
+// OpenCode export preferences — non-secret (provider prefix + inference URL),
+// stored per-tab via sessionStorage like the theme/view prefs: writing host
+// localStorage is off-limits (auth binding contract). Never stores credentials.
+var OC_PREF_KEY = "ph_oc_pref";
+function loadOCPref() {
+  try {
+    var raw = readStore(OC_PREF_KEY);
+    var o = raw ? JSON.parse(raw) : null;
+    if (!o || typeof o !== "object") return { provider: "", base: "" };
+    return {
+      provider: typeof o.provider === "string" ? o.provider : "",
+      base: typeof o.base === "string" ? o.base : ""
+    };
+  } catch (e) { return { provider: "", base: "" }; }
+}
+function saveOCPref() {
+  writeStore(OC_PREF_KEY, JSON.stringify({
+    provider: hub.oc.provider, base: hub.oc.base
+  }));
+}
+
 var hub = {
   view: "providers",      // providers | routing
   routing: null,          // last /routing payload
@@ -4248,10 +4779,63 @@ var hub = {
   modelDefsAt: 0,         // Date.now() of last defs sweep (TTL'd)
   modelDefsBusy: false,
   eventsOpen: false,
-  pubOpen: {},             // per-alias "Public model IDs" disclosure state
+  pubOpen: {},             // per-alias "Public model ID" disclosure state
   routingSig: null,        // skip list rebuilds when poll data is unchanged
-  pubIds: loadPubIds()     // last known public IDs per alias
+  pubIds: loadPubIds(),    // last known public IDs per alias
+  oc: {                    // OpenCode export drawer state
+    alias: "",
+    provider: "",
+    base: "",
+    tab: "id",             // id | model | full
+    data: null             // last /routing/opencode response (cache)
+  },
+  ocPref: loadOCPref(),  // persisted provider/base defaults
+  // --- usage tab: wipeable view state, rebuilt on each fetch ---
+  usageFilter: loadUsageFilter(), // persisted via provider-hub-usage-filter
+  usageLoading: false,
+  usageErr: null,        // first-load error (empty state with retry)
+  usageStale: false,     // refresh failed after data was shown -> .qstale card
+  usageCollected: false, // true once real data rendered; enables qstale path
+  usageStatus: null,
+  usageSummary: null,
+  usageTimeseries: null,
+  usageVirtualModels: null,
+  usageModels: null,
+  usageReqRows: [],
+  usageReqCursor: null,  // next_cursor; null = exhausted or first page pending
+  usageReqMoreLoading: false,
+  usageReqMoreLoaded: false, // true once "load more" appended a page
+  usageChartMetric: "total",
+  usageModelSort: { key: "total_tokens", dir: -1 },
+  usageModelSearch: "",
+  usageVmOpen: {},       // expanded virtual-model cards, keyed by model id
+  usageModelOpen: {},    // expanded actual-model rows, keyed model+provider
+  usageReqOpen: {},      // expanded request rows, keyed by request id
+  usageSig: null,        // skip list rebuilds when poll data is unchanged
+  usageFilterSig: null,  // filter bar rebuild only when options change
+  usageExporting: false
 };
+var usagePollTimer = null;
+var USAGE_POLL_MS = 30000; // poll only while tab active + document visible
+function loadUsageFilter() {
+  var def = {
+    range: "7d", from: "", to: "",
+    virtual_model: "", target_model: "", provider: "", status: "",
+    timezone: ""
+  };
+  try {
+    var raw = sessionStorage.getItem("provider-hub-usage-filter");
+    var o = raw ? JSON.parse(raw) : null;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return def;
+    for (var k in def) {
+      if (typeof o[k] === "string") def[k] = o[k];
+    }
+    return def;
+  } catch (e) { return def; }
+}
+function saveUsageFilter() {
+  try { sessionStorage.setItem("provider-hub-usage-filter", JSON.stringify(hub.usageFilter)); } catch (e) {}
+}
 // sessionStorage cache (per tab — auth binding contract allows it): the
 // server clears public_ids while routing is paused, so a page opened while
 // paused would otherwise fall back to the "smart/<alias>" template.
@@ -4283,25 +4867,30 @@ function renderHubTabs() {
   }
 }
 function selectHubView(v, focusTab) {
-  if (v !== "routing") v = "providers";
+  if (v !== "routing" && v !== "usage") v = "providers";
   var leaving = hub.view;
   hub.view = v;
   writeStore("provider-hub-tab", v);
   renderHubTabs();
   $("viewProviders").classList.toggle("hidden", v !== "providers");
   $("viewRouting").classList.toggle("hidden", v !== "routing");
+  $("viewUsage").classList.toggle("hidden", v !== "usage");
   if (v === "routing") {
+    stopUsagePoll();
     if (!hub.routingLoaded && !hub.routingBusy) fetchRouting(true);
     startRoutePoll();
     renderRouting();
-    if (focusTab && leaving !== "routing") {
-      var b = $("hubtab-routing"); if (b) b.focus();
-    }
+  } else if (v === "usage") {
+    stopRoutePoll();
+    if (!hub.usageCollected && !hub.usageLoading) fetchUsageAll(false);
+    startUsagePoll();
+    renderUsage();
   } else {
     stopRoutePoll();
-    if (focusTab && leaving === "routing") {
-      var pb = $("hubtab-providers"); if (pb) pb.focus();
-    }
+    stopUsagePoll();
+  }
+  if (focusTab && leaving !== v) {
+    var b = $("hubtab-" + v); if (b) b.focus();
   }
 }
 
@@ -4474,7 +5063,15 @@ function routingAliases(rt) {
       out.push({
         alias: alias,
         public_id: vm.public_id,
+        public_ids: vm.public_ids,
+        canonical_id: vm.canonical_id,
         display_name: vm.display_name,
+        context_policy: vm.context_policy,
+        context_window: vm.context_window,
+        output_budget: vm.output_budget,
+        max_output: vm.max_output,
+        context_source: vm.context_source,
+        max_output_source: vm.max_output_source,
         enabled: vm.enabled != null ? vm.enabled : !vm.disabled,
         targets: vm.targets,
         state: vm.state
@@ -4489,6 +5086,146 @@ function routingEvents(rt) {
   var ev = rt && (rt.recent_events || rt.recent);
   return Array.isArray(ev) ? ev.slice(0, 50) : [];
 }
+
+// --- context metadata labels/formatting (Adaptive Context Routing) ---
+// The server reports provenance as runtime/catalog/spec/override/unknown;
+// the UI reads runtime as Verified and override as Manual.
+function rtPolicyKey(v) {
+  var s = String(v == null ? "" : v).trim().toLowerCase();
+  return (s === "safe" || s === "adaptive" || s === "custom") ? s : "";
+}
+// Capability policy (independent gate from context): legacy|safe|adaptive.
+// "" means "not reported" — older backends omit it and the card shows no badge.
+function rtCapPolicyKey(v) {
+  var s = String(v == null ? "" : v).trim().toLowerCase();
+  return (s === "legacy" || s === "safe" || s === "adaptive") ? s : "";
+}
+function rtCapPolicyName(v) {
+  var s = rtCapPolicyKey(v);
+  if (s === "safe") return t("rt.cap.nameSafe");
+  if (s === "adaptive") return t("rt.cap.nameAdaptive");
+  return t("rt.cap.nameLegacy");
+}
+function rtPolicyName(v) {
+  var s = rtPolicyKey(v);
+  if (s === "safe") return t("rt.ctx.nameSafe");
+  if (s === "adaptive") return t("rt.ctx.nameAdaptive");
+  if (s === "custom") return t("rt.ctx.nameCustom");
+  return t("rt.ctx.nameLegacy");
+}
+function rtSourceKey(v) {
+  var s = String(v == null ? "" : v).trim().toLowerCase();
+  if (s === "runtime" || s === "verified") return "verified";
+  if (s === "catalog") return "catalog";
+  if (s === "spec") return "spec";
+  if (s === "override" || s === "manual") return "manual";
+  return "unknown";
+}
+function rtSourceLabel(v) { return t("rt.ctxSrc." + rtSourceKey(v)); }
+// 262144 → "262K", 1000000 → "1M", 64000 → "64K"; full values stay in titles.
+function rtCompactTokens(v) {
+  var n = Number(v);
+  if (!isFinite(n) || n <= 0) return t("rt.ctx.unknownValue");
+  var loc = LANG === "vi" ? "vi-VN" : "en-US";
+  var render = function(x, suffix) {
+    var digits = x >= 100 ? 0 : 1;
+    var s;
+    try { s = x.toLocaleString(loc, { maximumFractionDigits: digits }); }
+    catch (e) { s = String(Math.round(x * 10) / 10); }
+    return s + suffix;
+  };
+  if (n >= 999500) return render(n / 1000000, "M");
+  if (n >= 1000) return render(n / 1000, "K");
+  return String(Math.round(n));
+}
+function rtHasContextMeta(o) {
+  return !!o && (Number(o.context_window) > 0 || Number(o.max_output) > 0);
+}
+function rtAdvertisedLabel(vm) {
+  var ctx = rtCompactTokens(vm && vm.context_window) + " " + t("rt.ctx.contextUnit");
+  var out = rtCompactTokens(vm && vm.max_output) + " " + t("rt.ctx.outputUnit");
+  return t("rt.ctx.advertised", { ctx: ctx, out: out });
+}
+function rtAdvertisedTitle(vm) {
+  var ctx = vm && Number(vm.context_window) > 0 ? fmtNum(vm.context_window) : t("rt.ctx.unknownValue");
+  var out = vm && Number(vm.max_output) > 0 ? fmtNum(vm.max_output) : t("rt.ctx.unknownValue");
+  return t("rt.ctx.advertisedTitle", {
+    ctx: ctx + " (" + rtSourceLabel(vm && vm.context_source) + ")",
+    out: out + " (" + rtSourceLabel(vm && vm.max_output_source) + ")"
+  });
+}
+function rtParsePositiveInt(raw) {
+  var s = String(raw == null ? "" : raw).trim();
+  if (!/^\d+$/.test(s)) return 0;
+  var n = parseInt(s, 10);
+  return isFinite(n) && n > 0 ? n : 0;
+}
+// Only an override-backed value belongs in the override input. Resolved
+// values from runtime/catalog/spec must never round-trip as a new override.
+function rtTargetOverride(tgt, kind) {
+  if (!tgt) return 0;
+  var src = kind === "context" ? tgt.context_source : tgt.max_output_source;
+  if (rtSourceKey(src) !== "manual") return 0;
+  var n = Number(kind === "context" ? tgt.context_window : tgt.max_output);
+  return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+function rtResolvedTargetField(tgt, row, kind) {
+  var input = row ? row.querySelector(kind === "context" ? ".rt-f-ctxwin" : ".rt-f-maxout") : null;
+  var typed = input ? rtParsePositiveInt(input.value) : 0;
+  if (typed > 0) return { value: typed, source: "manual" };
+  var src = rtSourceKey(kind === "context" ? tgt.context_source : tgt.max_output_source);
+  // A cleared manual override resolves from unknown until the save returns
+  // fresh /routing metadata; do not present the stale value as current.
+  if (src === "manual") return { value: 0, source: "unknown" };
+  var n = Number(kind === "context" ? tgt.context_window : tgt.max_output);
+  return { value: isFinite(n) && n > 0 ? n : 0, source: src };
+}
+function rtRenderTargetMeta(line, tgt, row) {
+  if (!line) return;
+  clear(line);
+  line.appendChild(el("span", null, t("rt.ctx.resolved") + ":"));
+  var fields = [
+    { f: rtResolvedTargetField(tgt, row, "context"), unit: "rt.ctx.contextUnit" },
+    { f: rtResolvedTargetField(tgt, row, "output"), unit: "rt.ctx.outputUnit" }
+  ];
+  // One compact chip per field: "Source · 262K context" — chip edges keep
+  // the source↔value pairing unambiguous without another divider.
+  fields.forEach(function(item) {
+    var v = item.f.value > 0 ? rtCompactTokens(item.f.value) : t("rt.ctx.unknownValue");
+    var chip = el("span", "rt-prov",
+      rtSourceLabel(item.f.source) + " · " + v + " " + t(item.unit));
+    chip.title = rtSourceLabel(item.f.source) + " · " +
+      (item.f.value > 0 ? fmtNum(item.f.value) : t("rt.ctx.unknownValue"));
+    line.appendChild(chip);
+  });
+}
+function rtShortRequestId(v) {
+  var s = String(v == null ? "" : v);
+  if (!s) return "";
+  return s.length > 12 ? s.slice(0, 10) + "…" : s;
+}
+// Localized label for a skip bucket (context|output + capability skips
+// vision|audio|tools and quota|cooldown|error). "" when the value is not a
+// known bucket — callers fall back to the raw string.
+function rtEvSkipLabel(v) {
+  var s = String(v == null ? "" : v).trim().toLowerCase();
+  if (!s) return "";
+  if (s === "ctx") s = "context"; // alias for the legacy bucket name
+  var k = "rt.evSkip." + s;
+  return (I18N[LANG][k] || I18N.en[k]) ? t(k) : "";
+}
+function rtEvStats(ev, full) {
+  var out = [];
+  var push = function(n, compact, key) {
+    if (!isFinite(n) || n <= 0) return;
+    out.push(full ? t(key, { v: fmtNum(n) }) : compact + " " + rtCompactTokens(n));
+  };
+  push(Number(ev && ev.input_tokens), "E", "rt.evStatsInput");
+  push(Number(ev && ev.output_budget), "O", "rt.evStatsOutput");
+  push(Number(ev && ev.context_limit), "C", "rt.evStatsContext");
+  return out.join(" · ");
+}
+
 // Upstream errors arrive as prose with an embedded JSON blob:
 //   '... stream error: {"message":"insufficient_quota: ...","type":"..."}'
 // Never show the raw object. Pull `.message` (also nested error.message /
@@ -4783,6 +5520,7 @@ function rtAliasMenu(anchor, vm) {
   var m = el("div", "menu");
   m.setAttribute("role", "menu");
   m.appendChild(menuItem("route", t("rt.edit"), false, function() { openRouteEdit(vm); }));
+  m.appendChild(menuItem("code", t("rt.ocExport"), false, function() { openOCExport(vm); }));
   m.appendChild(el("div", "menu-sep"));
   m.appendChild(menuItem("trash", t("rt.delete"), true, function() { deleteAlias(vm); }));
   showMenu(m, anchor);
@@ -4813,7 +5551,7 @@ function deleteAlias(vm) {
 /* Virtual-model card = the alias + its ordered fallback chain: name row
    (icon · alias · display name · status · enable switch · copy · overflow),
    then numbered target rows joined by a dashed connector, then the public
-   ids inside a <details> so multi-instance cards stay short. */
+   id inside a <details> so multi-instance cards stay short. */
 function aliasCard(vm, rt) {
   var alias = String(vm.alias || "");
   var vmOff = vm.enabled === false;
@@ -4826,8 +5564,12 @@ function aliasCard(vm, rt) {
   card.setAttribute("data-alias", alias);
 
   var pubIds = Array.isArray(vm.public_ids) ? vm.public_ids : [];
-  var pub = (typeof vm.public_id === "string" && vm.public_id)
-    ? vm.public_id : (pubIds[0] || "smart/" + alias);
+  // The canonical "smart/<alias>" id is THE public identity — the only one
+  // rendered (older backends only send public_id/public_ids — tolerated).
+  var pub = (typeof vm.canonical_id === "string" && vm.canonical_id)
+    ? vm.canonical_id
+    : ((typeof vm.public_id === "string" && vm.public_id)
+      ? vm.public_id : (pubIds[0] || "smart/" + alias));
 
   var head = el("div", "rt-card-head");
   var ic = el("span", "rt-card-ic"); ic.innerHTML = ICONS.route;
@@ -4846,6 +5588,41 @@ function aliasCard(vm, rt) {
   var nEnabled = targets.filter(function(tg) { return !tg || tg.enabled !== false; }).length;
   main.appendChild(el("div", "rt-card-sub",
     t("rt.usage", { id: pub, e: nEnabled, n: targets.length })));
+  // Context policy + advertised window/output (Adaptive Context Routing):
+  // a compact meta row under the usage line — no extra columns. Legacy
+  // aliases announce "no context gate" and carry no advertised values.
+  var policy = rtPolicyKey(vm.context_policy);
+  var ctxMeta = el("div", "rt-cmeta");
+  var policyBadge = el("span", "badge soft",
+    policy === "" ? t("rt.ctx.legacyBadge") : rtPolicyName(policy));
+  policyBadge.title = t("rt.ctx.policyTitle", { p: rtPolicyName(policy) });
+  ctxMeta.appendChild(policyBadge);
+  if (policy !== "") {
+    var adv = el("span", "chip-id", rtAdvertisedLabel(vm));
+    adv.title = rtAdvertisedTitle(vm);
+    ctxMeta.appendChild(adv);
+  }
+  // Capability policy is a separate gate (legacy|safe|adaptive). Older
+  // backends omit it — then the whole badge disappears instead of
+  // advertising an assumed "legacy".
+  var capPolicy = rtCapPolicyKey(vm.capability_policy);
+  if (capPolicy !== "") {
+    var capBadge = el("span", "badge soft", t("rt.cap." + capPolicy));
+    capBadge.title = t("rt.cap.policyTitle", { p: rtCapPolicyName(capPolicy) });
+    ctxMeta.appendChild(capBadge);
+  }
+  // Advertised input modalities (text/image/audio) — informational, no
+  // gate claim; an empty list stays hidden on legacy payloads.
+  var mods = Array.isArray(vm.input_modalities)
+    ? vm.input_modalities.filter(function(m) {
+        return typeof m === "string" && m.trim() !== "";
+      }) : [];
+  if (mods.length) {
+    var modsChip = el("span", "chip-id", t("rt.inputMods", { list: mods.join(", ") }));
+    modsChip.title = modsChip.textContent;
+    ctxMeta.appendChild(modsChip);
+  }
+  main.appendChild(ctxMeta);
   head.appendChild(main);
 
   var acts = el("div", "rt-card-actions");
@@ -4889,6 +5666,20 @@ function aliasCard(vm, rt) {
   });
   acts.appendChild(cp);
 
+  // OpenCode export — the same qualified id lives in the drawer's preview;
+  // this button only opens it (no copy on click itself).
+  var ocb = document.createElement("button");
+  ocb.className = "btn icon"; ocb.type = "button";
+  ocb.innerHTML = ICONS.code;
+  ocb.setAttribute("aria-label", t("rt.ocExport"));
+  ocb.setAttribute("title", t("rt.ocExport"));
+  ocb.setAttribute("data-fid", "rt-oc-" + alias);
+  ocb.addEventListener("click", function(e) {
+    e.stopPropagation();
+    openOCExport(vm);
+  });
+  acts.appendChild(ocb);
+
   var ov = document.createElement("button");
   ov.className = "btn icon"; ov.type = "button";
   ov.innerHTML = ICONS.dots;
@@ -4920,6 +5711,14 @@ function aliasCard(vm, rt) {
       t(i === 0 ? "rt.role.primary" : "rt.role.fallback")));
     if (tgt.provider) meta.appendChild(el("span", "rt-prov", rtProvName(String(tgt.provider))));
     if (tgt.reasoning) meta.appendChild(el("span", "chip-id", String(tgt.reasoning)));
+    // Resolved context metadata stays factual per target (no eligibility
+    // claim). Legacy aliases have no gate, so only advertise it on gated
+    // policies where the value actually drives routing.
+    if (policy !== "" && rtHasContextMeta(tgt)) {
+      var tmeta = el("span", "chip-id", rtAdvertisedLabel(tgt));
+      tmeta.title = rtAdvertisedTitle(tgt);
+      meta.appendChild(tmeta);
+    }
     cn.appendChild(meta);
     row.appendChild(cn);
     var stBox = el("span", "rt-cstatus");
@@ -4949,8 +5748,12 @@ function aliasCard(vm, rt) {
   });
   card.appendChild(chain);
 
-  // --- public ids: collapsed <details>, copy per id; open state survives
+  // --- public id: the canonical id is the only public identity — one
+  // copyable row, no count and no compatibility list. Open state survives
   // poll rebuilds (same as the events disclosure). ---
+  // Routing paused: the server clears the published ids, so keep the empty
+  // hint instead of advertising a canonical id that is not being served.
+  var published = (typeof vm.canonical_id === "string" && vm.canonical_id) || pubIds.length > 0;
   var pubDet = el("details", "adv rt-pub");
   if (hub.pubOpen[alias]) pubDet.setAttribute("open", "");
   pubDet.addEventListener("toggle", function() { hub.pubOpen[alias] = pubDet.open; });
@@ -4958,34 +5761,38 @@ function aliasCard(vm, rt) {
   pubSum.setAttribute("data-fid", "rt-pub-" + alias);
   var pubChev = el("span", "adv-chev"); pubChev.innerHTML = ICONS.chevRight;
   pubSum.appendChild(pubChev);
-  pubSum.appendChild(el("span", null, t("rt.publicIds") + " (" + pubIds.length + ")"));
+  pubSum.appendChild(el("span", null, t("rt.publicIds")));
   pubDet.appendChild(pubSum);
   var pubBody = el("div", "adv-body");
-  if (!pubIds.length) {
+  if (!published) {
     pubBody.appendChild(el("p", "muted", t("rt.noPublicIds")));
   } else {
-    pubIds.forEach(function(pid) {
-      var prow = el("div", "rt-pub-row");
-      prow.appendChild(el("span", "rt-pub-id", String(pid)));
-      var pb = document.createElement("button");
-      pb.className = "btn icon copy-btn"; pb.type = "button";
-      pb.innerHTML = ICONS.copy;
-      pb.setAttribute("aria-label", t("rt.copyId"));
-      pb.setAttribute("title", t("rt.copyId"));
-      pb.addEventListener("click", function() {
-        copyText(String(pid), function() {
-          pb.innerHTML = ICONS.check; pb.classList.add("copied");
-          announce(t("models.copied") + ": " + pid);
-          setTimeout(function() { pb.innerHTML = ICONS.copy; pb.classList.remove("copied"); }, 1500);
-        });
-      });
-      prow.appendChild(pb);
-      pubBody.appendChild(prow);
-    });
+    pubBody.appendChild(rtPubRow(pub, "rt-copy-" + alias));
   }
   pubDet.appendChild(pubBody);
   card.appendChild(pubDet);
   return card;
+}
+
+// One copyable public-id row (canonical id only).
+function rtPubRow(id, fid) {
+  var prow = el("div", "rt-pub-row");
+  prow.appendChild(el("span", "rt-pub-id", String(id)));
+  var pb = document.createElement("button");
+  pb.className = "btn icon copy-btn"; pb.type = "button";
+  if (fid) pb.setAttribute("data-fid", fid);
+  pb.innerHTML = ICONS.copy;
+  pb.setAttribute("aria-label", t("rt.copyId"));
+  pb.setAttribute("title", t("rt.copyId"));
+  pb.addEventListener("click", function() {
+    copyText(String(id), function() {
+      pb.innerHTML = ICONS.check; pb.classList.add("copied");
+      announce(t("models.copied") + ": " + id);
+      setTimeout(function() { pb.innerHTML = ICONS.copy; pb.classList.remove("copied"); }, 1500);
+    });
+  });
+  prow.appendChild(pb);
+  return prow;
 }
 
 function rtProvName(id) {
@@ -5010,7 +5817,16 @@ function evEventLabel(v) {
 function evStatusInfo(ev) {
   var raw = String((ev && ev.status) || "").trim();
   var s = raw.toLowerCase();
-  if (!s) return { cls: "stale", label: t("rt.evUnknown"), raw: "" };
+  var name = String((ev && ev.event) || "").trim().toLowerCase();
+  // A context skip is a decision, not an upstream failure: show "Skipped"
+  // instead of the generic Unknown that an empty status would imply.
+  if (name === "ctx_skip" || name === "ctx_overflow_skip")
+    return { cls: "stale", label: t("rt.evSkipped"), raw: raw };
+  if (!s) {
+    if (name === "selected")
+      return { cls: "ok", label: t("rt.evSelected"), raw: "" };
+    return { cls: "stale", label: t("rt.evUnknown"), raw: "" };
+  }
   if (s === "ok" || s === "success" || s === "stream" || /^2\d\d$/.test(s))
     return { cls: "ok", label: t("rt.evOk"), raw: raw };
   if (s === "fallback" || s === "warn" || s === "warning" || s === "429")
@@ -5050,9 +5866,39 @@ function eventsSection(rt) {
       st.appendChild(el("span", "dot " + stInfo.cls));
       st.appendChild(document.createTextNode(stInfo.label));
       if (stInfo.raw) st.title = stInfo.raw;
+      // Request-scoped fields land on the existing six columns: a shortened
+      // request id on time, E/O/C stats + skip reason appended to the reason
+      // cell (full values and decision stay in the titles). Legacy events
+      // carry none of these fields and render exactly as before.
+      var compactStats = rtEvStats(ev, false);
+      var fullStats = rtEvStats(ev, true);
+      var skipLabel = rtEvSkipLabel(ev.skip_reason) || String(ev.skip_reason || "");
       var h = humanizeReason(ev.reason);
-      var reason = el("span", "ev-r", h.text || "—");
-      if (h.raw) reason.title = h.raw;
+      // A ctx_skip records the same bucket in reason AND skip_reason — the
+      // bucket is localized, then "Skip reason: X" is only appended when it
+      // adds information (reason and bucket differ).
+      var baseReason = rtEvSkipLabel(ev.reason) || h.text;
+      var reasonParts = [];
+      if (baseReason) reasonParts.push(baseReason);
+      if (compactStats) reasonParts.push(compactStats);
+      if (skipLabel && skipLabel !== baseReason)
+        reasonParts.push(t("rt.evSkip") + ": " + skipLabel);
+      var reasonText = reasonParts.length ? reasonParts.join(" · ") : "—";
+      var reason = el("span", "ev-r", reasonText);
+      var reasonTitle = [];
+      if (h.raw) reasonTitle.push(h.raw);
+      if (fullStats) reasonTitle.push(fullStats);
+      if (ev.decision) reasonTitle.push(t("rt.evDecision") + ": " + evEventLabel(ev.decision));
+      if (skipLabel) reasonTitle.push(t("rt.evSkip") + ": " + skipLabel);
+      if (reasonTitle.length) reason.title = reasonTitle.join(" · ");
+      var evLabel = evEventLabel(ev.event);
+      // Decision stays in the tooltip: appending it to the nowrap event
+      // track would widen the grid on localized labels.
+      var eventCell = el("span", "ev-event", evLabel);
+      var eventTitle = [];
+      if (ev.decision) eventTitle.push(t("rt.evDecision") + ": " + evEventLabel(ev.decision));
+      if (skipLabel) eventTitle.push(t("rt.evSkip") + ": " + skipLabel);
+      if (eventTitle.length) eventCell.title = eventTitle.join(" · ");
       var flow = el("span", "ev-flow");
       flow.appendChild(el("span", "mono", ev.alias || "—"));
       flow.appendChild(el("span", "ev-flow-arrow", " → "));
@@ -5060,13 +5906,24 @@ function eventsSection(rt) {
       // The event column is redundant when its label already equals the
       // status ("… · Success" next to a Success dot) — keep it only for
       // meaningful transitions like fallback/cooldown/probe.
-      var evLabel = evEventLabel(ev.event);
       if (evLabel !== "—" && evLabel !== stInfo.label)
         flow.appendChild(el("span", "ev-flow-ev", " · " + evLabel));
-      row.appendChild(el("span", "ev-time", relTime(ev.ts)));
+      // On phones the reason cell clamps to one line — the merged flow line
+      // carries the compact request stats and skip reason instead.
+      if (compactStats)
+        flow.appendChild(el("span", "ev-flow-ev", " · " + compactStats));
+      if (skipLabel)
+        flow.appendChild(el("span", "ev-flow-ev",
+          " · " + t("rt.evSkip") + ": " + skipLabel));
+      var timeCell = el("span", "ev-time", relTime(ev.ts));
+      if (ev.request_id) {
+        timeCell.appendChild(el("span", "muted", " #" + rtShortRequestId(ev.request_id)));
+        timeCell.title = t("rt.evRequestId") + ": " + ev.request_id;
+      }
+      row.appendChild(timeCell);
       row.appendChild(el("span", "mono ev-alias", ev.alias || "—"));
       row.appendChild(el("span", "mono ev-target", ev.target || "—"));
-      row.appendChild(el("span", "ev-event", evEventLabel(ev.event)));
+      row.appendChild(eventCell);
       row.appendChild(st);
       row.appendChild(reason);
       row.appendChild(flow);
@@ -5083,6 +5940,80 @@ function eventsSection(rt) {
 
 var routeState = { mode: "create", alias: null, dirty: false, submitting: false };
 var RT_REASONING = ["", "none", "low", "high", "max"]; // generic fallback list
+
+// Context-policy fields: Custom is the only policy with extra inputs. Their
+// values are kept while hidden (no surprise loss on a misclick), but the
+// submit always sends context_window (0 off Custom, clearing a stale pair)
+// and omits output_budget off Custom so a stored default budget survives.
+function rtSyncCtxPolicy() {
+  var sel = $("rContextPolicy");
+  var custom = rtPolicyKey(sel && sel.value) === "custom";
+  var wrap = $("rCtxCustom");
+  if (wrap) wrap.classList.toggle("hidden", !custom);
+  return custom;
+}
+function rtResetCtxErrors() {
+  var win = $("rContextWindow"), out = $("rOutputBudget");
+  var winErr = $("rContextWindowErr"), outErr = $("rOutputBudgetErr");
+  if (win && winErr) fieldErr(win, winErr, null);
+  if (out && outErr) fieldErr(out, outErr, null);
+}
+function rtCtxFormValues() {
+  var sel = $("rContextPolicy");
+  var policy = rtPolicyKey(sel && sel.value);
+  var winEl = $("rContextWindow"), outEl = $("rOutputBudget");
+  var winErr = $("rContextWindowErr"), outErr = $("rOutputBudgetErr");
+  var win = rtParsePositiveInt(winEl && winEl.value);
+  var out = rtParsePositiveInt(outEl && outEl.value);
+  var ok = true, bad = null;
+  if (policy === "custom") {
+    // Client-side structural check mirrors config.BuildRouting: both values
+    // positive and window >= budget. Service-layer "≤ chain" errors still
+    // come back through the route alert like every other backend message.
+    if (!win) {
+      fieldErr(winEl, winErr, t("rt.err.ctxPositive")); bad = winEl; ok = false;
+    } else fieldErr(winEl, winErr, null);
+    if (!out) {
+      fieldErr(outEl, outErr, t("rt.err.ctxPositive"));
+      if (!bad) bad = outEl;
+      ok = false;
+    } else fieldErr(outEl, outErr, null);
+    if (win && out && win < out) {
+      fieldErr(winEl, winErr, t("rt.err.ctxWindowLtBudget"));
+      if (!bad) bad = winEl;
+      ok = false;
+    }
+  } else {
+    rtResetCtxErrors();
+    win = 0; out = 0;
+  }
+  return { policy: policy, window: win, budget: out, ok: ok, bad: bad };
+}
+// One row error line serves model + context overrides: rtRowIssue finds the
+// first invalid field (model required, overrides positive-or-empty) and
+// rtRefreshRowErr repaints the shared .rt-row-err so re-editing any field
+// never loses another field's message.
+function rtRowIssue(rowEl) {
+  var model = rowEl.querySelector(".rt-f-model");
+  var cw = rowEl.querySelector(".rt-f-ctxwin");
+  var mo = rowEl.querySelector(".rt-f-maxout");
+  if (model && !model.value.trim())
+    return { input: model, msg: t("rt.err.modelField") };
+  if (cw && cw.value.trim() && !rtParsePositiveInt(cw.value))
+    return { input: cw, msg: t("rt.err.ctxOverridePositive") };
+  if (mo && mo.value.trim() && !rtParsePositiveInt(mo.value))
+    return { input: mo, msg: t("rt.err.ctxOverridePositive") };
+  return null;
+}
+function rtRefreshRowErr(rowEl) {
+  var err = rowEl.querySelector(".rt-row-err");
+  if (!err) return null;
+  var issue = rtRowIssue(rowEl);
+  if (issue) { fieldErr(issue.input, err, issue.msg); return issue; }
+  var fs = rowEl.querySelectorAll(".rt-f-model, .rt-f-ctxwin, .rt-f-maxout");
+  for (var i = 0; i < fs.length; i++) fieldErr(fs[i], err, null);
+  return null;
+}
 
 // Levels for the reasoning dropdown of a row: the model's declared
 // thinking.levels when definitions were fetched for its provider channel —
@@ -5260,6 +6191,34 @@ function rtRow(target, idx) {
   en.appendChild(document.createTextNode(t("rt.targetEnabled")));
   sub.appendChild(prov); sub.appendChild(rs); sub.appendChild(en);
   row.appendChild(sub);
+  // Optional context overrides (Adaptive Context Routing). The inputs carry
+  // the user's override only — the /routing view reports resolved metadata,
+  // so an override input is prefilled only when that field's source is the
+  // override itself; anything else would round-trip as a spurious override.
+  var ovr = el("div", "rt-trow-sub rt-f-ctxrow");
+  var ctxIn = document.createElement("input");
+  ctxIn.className = "input mono-input rt-f-ctxwin"; ctxIn.type = "number";
+  ctxIn.min = "1"; ctxIn.step = "1"; ctxIn.inputMode = "numeric";
+  ctxIn.autocomplete = "off"; ctxIn.spellcheck = false;
+  ctxIn.placeholder = t("rt.ctx.overrideWindowPh");
+  ctxIn.setAttribute("aria-label", t("rt.ctx.overrideWindow"));
+  ctxIn.title = t("rt.ctx.overrideWindow");
+  var maxIn = document.createElement("input");
+  maxIn.className = "input mono-input rt-f-maxout"; maxIn.type = "number";
+  maxIn.min = "1"; maxIn.step = "1"; maxIn.inputMode = "numeric";
+  maxIn.autocomplete = "off"; maxIn.spellcheck = false;
+  maxIn.placeholder = t("rt.ctx.overrideMaxPh");
+  maxIn.setAttribute("aria-label", t("rt.ctx.overrideMax"));
+  maxIn.title = t("rt.ctx.overrideMax");
+  var ovCtx = rtTargetOverride(target, "context");
+  var ovOut = rtTargetOverride(target, "output");
+  if (ovCtx > 0) ctxIn.value = String(ovCtx);
+  if (ovOut > 0) maxIn.value = String(ovOut);
+  ovr.appendChild(ctxIn); ovr.appendChild(maxIn);
+  row.appendChild(ovr);
+  var metaLine = el("div", "rt-mhint rt-target-meta");
+  rtRenderTargetMeta(metaLine, target, row);
+  row.appendChild(metaLine);
   var reasonHint = el("p", "hint rt-f-reason-hint hidden", t("rt.reasoningModelHint"));
   row.appendChild(reasonHint);
   var rowErr = el("p", "err rt-row-err hidden");
@@ -5270,7 +6229,10 @@ function rtRow(target, idx) {
   model.addEventListener("input", function() {
     routeState.dirty = true;
     mclear.classList.toggle("vis", !!model.value.trim());
-    fieldErr(model, rowErr, null);
+    // A visible row error repaints from the current fields — never lose one
+    // field's message by clearing another's.
+    if (!rowErr.classList.contains("hidden")) rtRefreshRowErr(row);
+    else { model.removeAttribute("aria-invalid"); model.removeAttribute("aria-describedby"); }
     // Typing is also "picking": enable/disable the reasoning select on the
     // fly so a fully typed (not datalist-committed) id already unlocks it.
     var id = model.value.trim();
@@ -5280,11 +6242,20 @@ function rtRow(target, idx) {
   });
   mclear.addEventListener("click", function() {
     model.value = ""; mclear.classList.remove("vis");
-    fieldErr(model, rowErr, null);
+    if (!rowErr.classList.contains("hidden")) rtRefreshRowErr(row);
+    else { model.removeAttribute("aria-invalid"); model.removeAttribute("aria-describedby"); }
     rtSyncReason(row, "", false);
     model.focus();
     routeState.dirty = true;
   });
+  var metaChanged = function(input) {
+    routeState.dirty = true;
+    if (!rowErr.classList.contains("hidden")) rtRefreshRowErr(row);
+    else { input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby"); }
+    rtRenderTargetMeta(metaLine, target, row);
+  };
+  ctxIn.addEventListener("input", function() { metaChanged(ctxIn); });
+  maxIn.addEventListener("input", function() { metaChanged(maxIn); });
   prov.addEventListener("change", function() { routeState.dirty = true; });
   // Model matched by the models union with exactly one provider → prefill
   // that provider (still an explicit Auto pick; editable afterwards).
@@ -5383,6 +6354,22 @@ function openRouteForm(mode, vm) {
   a.disabled = (mode === "edit");
   $("rName").value = vm && vm.display_name ? String(vm.display_name) : "";
   $("rEnabled").checked = vm ? vm.enabled !== false : true;
+  // Alias-level context policy. The /routing view exposes the alias's own
+  // declared window/budget only under "custom" (advertised aggregates under
+  // safe/adaptive would be mistaken for a stored override).
+  var policy = rtPolicyKey(vm && vm.context_policy);
+  $("rContextPolicy").value = policy;
+  var declaredWin = policy === "custom" && vm && Number(vm.context_window) > 0
+    ? Math.floor(Number(vm.context_window)) : 0;
+  // Status advertises the custom OutputBudget as max_output (source
+  // "override"); the config-map fallback shape carries output_budget.
+  var budgetSrc = vm && Number(vm.max_output) > 0 ? vm.max_output : vm && vm.output_budget;
+  var declaredOut = policy === "custom" && Number(budgetSrc) > 0
+    ? Math.floor(Number(budgetSrc)) : 0;
+  $("rContextWindow").value = declaredWin > 0 ? String(declaredWin) : "";
+  $("rOutputBudget").value = declaredOut > 0 ? String(declaredOut) : "";
+  rtSyncCtxPolicy();
+  rtResetCtxErrors();
   $("rAliasErr").classList.add("hidden"); $("rAliasErr").textContent = "";
   a.removeAttribute("aria-invalid"); a.removeAttribute("aria-describedby");
   var lock = $("rAliasLocked");
@@ -5422,11 +6409,19 @@ function collectRouteTargets() {
     var prov = rows[i].querySelector(".rt-f-prov").value.trim();
     var reason = rows[i].querySelector(".rt-f-reason").value;
     var en = rows[i].querySelector(".rt-f-enabled").checked;
-    if (!model && !prov && !reason) continue; // a fully blank row is ignored
+    // Optional metadata overrides: 0/absent means "use resolved metadata".
+    var cwEl = rows[i].querySelector(".rt-f-ctxwin");
+    var moEl = rows[i].querySelector(".rt-f-maxout");
+    var cw = rtParsePositiveInt(cwEl ? cwEl.value : "");
+    var mo = rtParsePositiveInt(moEl ? moEl.value : "");
+    if (!model && !prov && !reason && !cw && !mo) continue; // a fully blank row is ignored
     out.push({ model: model });
-    if (prov) out[out.length - 1].provider = prov;
-    if (reason) out[out.length - 1].reasoning = reason;
-    if (!en) out[out.length - 1].enabled = false;
+    var last = out.length - 1;
+    if (prov) out[last].provider = prov;
+    if (reason) out[last].reasoning = reason;
+    if (!en) out[last].enabled = false;
+    if (cw > 0) out[last].context_window = cw;
+    if (mo > 0) out[last].max_output = mo;
   }
   return out;
 }
@@ -5445,20 +6440,27 @@ function submitRoute() {
       : null;
     ok = !fieldErr($("rAlias"), $("rAliasErr"), msg) && ok;
   }
-  // Per-target inline validation: every row must carry a model.
+  // Alias-level Custom validation (positive, window >= budget). The server
+  // still owns the "within chain capability" check and its error lands in
+  // the route alert through the normal API error path.
+  var ctxForm = rtCtxFormValues();
+  if (!ctxForm.ok) ok = false;
+  // Per-target inline validation: every row must carry a model; optional
+  // context overrides must be positive whole numbers when present.
   var rowEls = $("rtRows").querySelectorAll(".rt-trow");
-  var firstBad = null;
+  var firstBad = ctxForm.bad || null;
   for (var i = 0; i < rowEls.length; i++) {
-    var mi = rowEls[i].querySelector(".rt-f-model");
+    var issue = rtRowIssue(rowEls[i]);
     var me = rowEls[i].querySelector(".rt-row-err");
-    if (!mi) continue;
-    if (!mi.value.trim()) {
-      if (me) fieldErr(mi, me, t("rt.err.modelField"));
-      else { mi.setAttribute("aria-invalid", "true"); }
-      if (!firstBad) firstBad = mi;
+    if (issue) {
+      if (me) fieldErr(issue.input, me, issue.msg);
+      else issue.input.setAttribute("aria-invalid", "true");
+      if (!firstBad) firstBad = issue.input;
       ok = false;
     } else if (me) {
-      fieldErr(mi, me, null);
+      // Clear the shared row error from every field it may have flagged.
+      var fs = rowEls[i].querySelectorAll(".rt-f-model, .rt-f-ctxwin, .rt-f-maxout");
+      for (var j = 0; j < fs.length; j++) fieldErr(fs[j], me, null);
     }
   }
   var targets = collectRouteTargets();
@@ -5478,9 +6480,17 @@ function submitRoute() {
     return;
   }
   // POST create / PUT partial update — a non-nil targets replaces the
-  // whole target list (RoutingAliasPatch semantics).
+  // whole target list (RoutingAliasPatch semantics). context_policy and
+  // context_window always ride (window 0 clears a stale custom pair);
+  // output_budget stays out of the patch under non-custom policies so a
+  // previously stored budget is kept rather than silently cleared — the
+  // form only edits it under Custom.
   var body = { alias: alias, display_name: $("rName").value.trim(),
-    enabled: $("rEnabled").checked, targets: targets };
+    enabled: $("rEnabled").checked,
+    context_policy: ctxForm.policy,
+    context_window: ctxForm.window,
+    targets: targets };
+  if (ctxForm.policy === "custom") body.output_budget = ctxForm.budget;
   routeState.submitting = true;
   var btn = $("routeSubmit");
   btn.disabled = true;
@@ -5524,6 +6534,378 @@ function requestCloseRoute() {
   removeLayer($("routeDrawer")); restoreFocus();
 }
 
+/* ---------- OpenCode config export (routing alias) ---------- */
+
+var ocDebounce = null;
+var ocSeq = 0;
+var ocBusy = false;
+var OC_WARN_KEYS = {
+  legacy_policy: "rt.oc.warn.legacy",
+  context_unknown: "rt.oc.warn.ctx",
+  output_unknown: "rt.oc.warn.out",
+  capabilities_unknown: "rt.oc.warn.caps",
+  not_published: "rt.oc.warn.unpub",
+  base_url_missing: "rt.oc.warn.base"
+};
+
+function ocDrawerOpen() {
+  var d = $("ocDrawer");
+  return !!(d && d.getAttribute("aria-hidden") === "false");
+}
+
+function openOCExport(vm) {
+  var alias = String((vm && vm.alias) || "");
+  if (!alias) return;
+  if (ocDebounce) { clearTimeout(ocDebounce); ocDebounce = null; }
+  var wasOpen = ocDrawerOpen();
+  ocSeq++;
+  hub.oc.alias = alias;
+  hub.oc.provider = hub.ocPref.provider || "cliproxy";
+  // Base URL priority: a user-edited pref > the CPAMC session apiBase > empty.
+  // No origin guess: the management UI origin is not necessarily the public
+  // inference host (and may be embedded behind another domain). An empty
+  // base keeps the full config off with a base_url_missing warning until the
+  // user types the real inference URL.
+  hub.oc.base = hub.ocPref.base || cpamcApiBase() || "";
+  hub.oc.tab = "id";
+  hub.oc.data = null;
+  ocBusy = false;
+  $("ocProvider").value = hub.oc.provider;
+  $("ocBase").value = hub.oc.base;
+  $("ocEnv").value = "";
+  ocHideAlert();
+  ocRefreshTexts();
+  ocLoad();
+  if (!wasOpen) openDrawer($("ocDrawer"));
+}
+
+function ocHideAlert() {
+  var a = $("ocAlert");
+  if (!a) return;
+  a.classList.add("hidden"); a.textContent = "";
+}
+function ocShowAlert(msg) {
+  var a = $("ocAlert");
+  if (!a) return;
+  a.textContent = String(msg || t("rt.fetchFail"));
+  a.classList.remove("hidden");
+}
+
+function ocRefreshTexts() {
+  if (!hub.oc.alias) return;
+  $("ocTitle").textContent = t("rt.oc.title", { alias: hub.oc.alias });
+  ocRenderAll();
+}
+
+function ocRenderAll() {
+  ocRenderFields();
+  ocRenderSummary();
+  ocRenderTabs();
+  ocRenderPreview();
+}
+
+function ocRenderFields() {
+  var d = hub.oc.data || {};
+  var env = typeof d.env_var === "string" ? d.env_var : "";
+  var inp = $("ocEnv");
+  if (inp.value !== env) inp.value = env;
+  inp.placeholder = "—";
+  inp.title = env;
+  $("ocEnvHint").textContent = t("rt.oc.envHint", { v: env || "—" });
+  var qc = $("ocQualCopy");
+  if (qc) {
+    qc.setAttribute("aria-label", t("rt.copyId"));
+    qc.setAttribute("title", t("rt.copyId"));
+  }
+}
+
+function ocQualifiedId() {
+  var d = hub.oc.data || {};
+  var id = (typeof d.qualified_model_id === "string" && d.qualified_model_id) ||
+    (typeof d.public_model_id === "string" && d.public_model_id) || "";
+  return id || (hub.oc.alias ? "smart/" + hub.oc.alias : "");
+}
+
+function ocRenderSummary() {
+  var qual = ocQualifiedId();
+  var q = $("ocQualified");
+  q.textContent = qual || "—";
+  q.title = qual;
+  ocRenderMeta();
+  ocRenderWarnings();
+}
+
+function ocRenderMeta() {
+  var box = $("ocMeta");
+  clear(box);
+  var d = hub.oc.data;
+  var m = d && d.metadata;
+  var has = false;
+  if (m && typeof m === "object") {
+    var ctx = Number(m.context);
+    if (isFinite(ctx) && ctx > 0) {
+      has = true;
+      var c = el("span", "chip-id", rtCompactTokens(ctx) + " " + t("rt.ctx.contextUnit"));
+      c.title = fmtNum(ctx) + " (" + rtSourceLabel(m.context_source) + ")";
+      box.appendChild(c);
+    }
+    var out = Number(m.output);
+    if (isFinite(out) && out > 0) {
+      has = true;
+      var o = el("span", "chip-id", rtCompactTokens(out) + " " + t("rt.ctx.outputUnit"));
+      o.title = fmtNum(out) + " (" + rtSourceLabel(m.output_source) + ")";
+      box.appendChild(o);
+    }
+    var mods = Array.isArray(m.input_modalities) ? m.input_modalities.filter(function(x) {
+      return typeof x === "string" && x.trim() !== "";
+    }) : [];
+    if (mods.length) {
+      has = true;
+      var mc = el("span", "chip-id", t("rt.inputMods", { list: mods.join(", ") }));
+      mc.title = mc.textContent;
+      box.appendChild(mc);
+    }
+    if (m.tools === true) {
+      has = true;
+      box.appendChild(el("span", "chip-id", t("rt.oc.tools")));
+    }
+    if (m.advertised === false) {
+      has = true;
+      var lb = el("span", "badge soft", t("rt.ctx.nameLegacy"));
+      lb.title = t("rt.oc.noMeta");
+      box.appendChild(lb);
+    }
+  }
+  if (!has) box.appendChild(el("span", "oc-nometa muted", t("rt.oc.noMeta")));
+}
+
+function ocWarnText(code, message) {
+  var key = OC_WARN_KEYS[String(code || "")];
+  if (key && (I18N[LANG][key] || I18N.en[key])) return t(key);
+  return message ? String(message) : String(code || "");
+}
+
+function ocRenderWarnings() {
+  var box = $("ocWarn");
+  clear(box);
+  var d = hub.oc.data;
+  var warns = d && Array.isArray(d.warnings) ? d.warnings : [];
+  warns.forEach(function(w) {
+    var code = w && typeof w === "object" ? String(w.code || "") : "";
+    var rawMsg = w && typeof w === "object" && typeof w.message === "string" ? w.message : "";
+    var text = ocWarnText(code, rawMsg);
+    if (!text) return;
+    var row = el("div", "oc-warn-item");
+    var ic = el("span", "oc-warn-ic"); ic.innerHTML = ICONS.warn;
+    var txt = el("span", "oc-warn-txt", text);
+    if (rawMsg && rawMsg !== text) txt.title = rawMsg;
+    row.appendChild(ic); row.appendChild(txt);
+    box.appendChild(row);
+  });
+  box.classList.toggle("hidden", !box.childNodes.length);
+}
+
+function ocRenderTabs() {
+  var pairs = [
+    ["id", $("ocTabId")],
+    ["model", $("ocTabModel")],
+    ["full", $("ocTabFull")]
+  ];
+  var active = null;
+  pairs.forEach(function(p) {
+    var on = hub.oc.tab === p[0];
+    p[1].setAttribute("aria-selected", on ? "true" : "false");
+    p[1].tabIndex = on ? 0 : -1;
+    if (on) active = p[1];
+  });
+  if (active) $("ocPreview").setAttribute("aria-labelledby", active.id);
+}
+
+function ocTabText() {
+  var d = hub.oc.data;
+  if (!d) return "";
+  if (hub.oc.tab === "id") return ocQualifiedId();
+  if (hub.oc.tab === "model") return d.models_fragment ? JSON.stringify(d.models_fragment, null, 2) : "";
+  if (hub.oc.tab === "full") return d.full_config ? JSON.stringify(d.full_config, null, 2) : "";
+  return "";
+}
+
+function ocRenderMergeHint() {
+  var hint = $("ocMergeHint");
+  var d = hub.oc.data;
+  var prov = hub.oc.provider || (d && d.provider_id) || "cliproxy";
+  var path = (d && d.provider_id === prov && typeof d.models_path === "string" && d.models_path)
+    ? d.models_path : "providers." + prov + ".models";
+  hint.textContent = t("rt.oc.mergeHint", { path: path });
+  hint.classList.toggle("hidden", hub.oc.tab !== "model");
+}
+
+function ocRenderPreview() {
+  var code = $("ocPre");
+  if (!code) return;
+  var d = hub.oc.data;
+  var tab = hub.oc.tab;
+  var text = "";
+  var obj = null;
+  if (!d) {
+    text = ocBusy ? t("rt.oc.loading") : "";
+  } else if (tab === "id") {
+    text = ocQualifiedId();
+  } else if (tab === "model") {
+    if (d.models_fragment) obj = d.models_fragment;
+    else text = t("rt.oc.noMeta");
+  } else if (tab === "full") {
+    if (d.full_config) obj = d.full_config;
+    else {
+      text = t("rt.oc.fullMissing");
+      var bm = ocWarnMessage("base_url_missing");
+      if (bm) text += "\n" + bm;
+    }
+  }
+  if (obj) code.innerHTML = ocHighlight(obj, 2);
+  else code.textContent = text;
+  ocRenderMergeHint();
+  ocRenderActions();
+}
+
+function ocRenderActions() {
+  var btn = $("ocCopy");
+  if (!btn) return;
+  btn.disabled = !hub.oc.data || !ocTabText();
+}
+
+function ocWarnMessage(code) {
+  var d = hub.oc.data;
+  var warns = d && Array.isArray(d.warnings) ? d.warnings : [];
+  for (var i = 0; i < warns.length; i++) {
+    var w = warns[i];
+    if (w && typeof w === "object" && String(w.code || "") === code)
+      return ocWarnText(w.code, w.message);
+  }
+  return "";
+}
+
+// Highlight a JSON value without ever injecting unescaped text: every
+// literal chunk and every token is passed through esc() first.
+function ocHighlight(value, indent) {
+  indent = indent == null ? 2 : indent;
+  var raw;
+  try {
+    raw = typeof value === "string" ? value : JSON.stringify(value, null, indent);
+  } catch (e) { raw = String(value); }
+  if (raw == null) return "";
+  var re = /"(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"|-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|\b(?:true|false|null)\b/g;
+  var out = "", last = 0, m;
+  while ((m = re.exec(raw))) {
+    out += esc(raw.slice(last, m.index));
+    var tok = m[0], cls;
+    if (tok.charAt(0) === '"') {
+      cls = /^\s*:/.test(raw.slice(m.index + tok.length)) ? "oc-tok-k" : "oc-tok-s";
+    } else if (/^(true|false|null)$/.test(tok)) {
+      cls = "oc-tok-b";
+    } else {
+      cls = "oc-tok-n";
+    }
+    out += '<span class="' + cls + '">' + esc(tok) + "</span>";
+    last = m.index + tok.length;
+  }
+  out += esc(raw.slice(last));
+  return out;
+}
+
+function ocSelectTab(tab, focusTab) {
+  if (tab !== "id" && tab !== "model" && tab !== "full") return;
+  hub.oc.tab = tab;
+  ocRenderTabs();
+  ocRenderPreview();
+  if (focusTab) {
+    var b = tab === "id" ? $("ocTabId") : tab === "model" ? $("ocTabModel") : $("ocTabFull");
+    if (b) b.focus();
+  }
+}
+
+function ocScheduleLoad() {
+  if (ocDebounce) clearTimeout(ocDebounce);
+  ocDebounce = setTimeout(function() {
+    ocDebounce = null;
+    ocLoad();
+  }, 350);
+}
+
+function ocLoad() {
+  if (!hub.oc.alias) return;
+  if (ocDebounce) { clearTimeout(ocDebounce); ocDebounce = null; }
+  var seq = ++ocSeq;
+  var dr = $("ocDrawer");
+  ocBusy = true;
+  if (dr) dr.setAttribute("aria-busy", "true");
+  ocHideAlert();
+  ocRenderPreview();
+  var path = "/routing/opencode?alias=" + encodeURIComponent(hub.oc.alias) +
+    "&provider=" + encodeURIComponent(hub.oc.provider) +
+    "&baseURL=" + encodeURIComponent(hub.oc.base);
+  api(path).then(function(d) {
+    if (seq !== ocSeq) return;
+    ocBusy = false;
+    if (dr) dr.setAttribute("aria-busy", "false");
+    hub.oc.data = (d && typeof d === "object") ? d : {};
+    if (!ocDrawerOpen()) return;
+    ocRenderAll();
+  }).catch(function(e) {
+    if (seq !== ocSeq) return;
+    ocBusy = false;
+    if (dr) dr.setAttribute("aria-busy", "false");
+    if (isAuthErr(e)) return;
+    if (!ocDrawerOpen()) return;
+    // Keep the last good payload/preview; only the alert is replaced.
+    ocShowAlert(e && e.message ? String(e.message) : t("rt.fetchFail"));
+    ocRenderPreview();
+  });
+}
+
+function ocSyncPrefs() {
+  hub.ocPref = { provider: hub.oc.provider, base: hub.oc.base };
+  saveOCPref();
+}
+
+function ocCopyFail() {
+  toast(t("rt.oc.copyFail"), "err");
+  ocShowAlert(t("rt.oc.copyFail"));
+}
+
+function ocCopyCurrent() {
+  var txt = ocTabText();
+  if (!hub.oc.data || !txt) return;
+  var modeKey = hub.oc.tab === "id" ? "rt.oc.tabId"
+    : hub.oc.tab === "model" ? "rt.oc.tabModel" : "rt.oc.tabFull";
+  var label = t(modeKey);
+  var qual = ocQualifiedId();
+  if (qual) label += " · " + qual;
+  copyText(txt, function() {
+    toast(t("rt.oc.copied", { label: label }), "ok");
+  }, ocCopyFail);
+}
+
+function ocCopyQualified() {
+  var qual = ocQualifiedId();
+  if (!qual) return;
+  copyText(qual, function() {
+    toast(t("rt.oc.copied", { label: qual }), "ok");
+  }, ocCopyFail);
+}
+
+function requestCloseOC() {
+  if (ocDebounce) { clearTimeout(ocDebounce); ocDebounce = null; }
+  ocSeq++;
+  ocBusy = false;
+  var dr = $("ocDrawer");
+  if (dr) dr.setAttribute("aria-busy", "false");
+  hub.ocPref = { provider: hub.oc.provider, base: hub.oc.base };
+  saveOCPref();
+  removeLayer($("ocDrawer"));
+  restoreFocus();
+}
+
 /* ---------- status poll (only while detail open) ---------- */
 
 function startStatusPoll() {
@@ -5544,6 +6926,1454 @@ function startStatusPoll() {
 function stopStatusPoll() {
   if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
   ccStopPoll();
+}
+
+/* ======================================================================
+   usage analytics — frozen GET /usage/* contract (docs/USAGE_ANALYTICS_PLAN §8)
+   Read-only: fetch + cursor pagination + CSV download. All token math is
+   display-only; missing counters stay null and render as "—", never 0.
+   ====================================================================== */
+
+var usageSeq = 0; // invalidates in-flight responses after filter/tab reset
+// Chart palette: var(--ug-cN, fallback) so themes can override; fallbacks
+// are the CPAMC warm-neutral tones tuned for both light and dark.
+var USAGE_N_COLORS = 8;
+var USAGE_COLOR_FB = [
+  "#b5623f", "#5f7f5b", "#54748f", "#a37a36",
+  "#7f6394", "#8a6a52", "#4f857d", "#a15572"
+];
+var USAGE_RANGES = ["today", "yesterday", "7d", "30d", "month", "all", "custom"];
+var USAGE_STATUSES = ["success", "failed", "exhausted", "interrupted"];
+
+/* ---------- pure helpers (extracted by poc/tests/ui_usage.mjs) ---------- */
+
+function usageIsoDay(d) {
+  var m = d.getMonth() + 1, dd = d.getDate();
+  return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m +
+    "-" + (dd < 10 ? "0" : "") + dd;
+}
+function usageDayAfter(day) {
+  var d = new Date(day + "T00:00:00");
+  if (isNaN(d.getTime())) return day;
+  d.setDate(d.getDate() + 1);
+  return usageIsoDay(d);
+}
+function usageParseDay(s) {
+  var d = new Date(s + "T00:00:00");
+  return isNaN(d.getTime()) ? null : d;
+}
+function usageTz() {
+  var tz = hub && hub.usageFilter && hub.usageFilter.timezone;
+  if (tz) return tz;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch (e) { return "UTC"; }
+}
+// The backend interprets a date-only "from" as 00:00 in `timezone`, and a
+// date-only "to" as that day at 00:00. Presets ending today therefore send
+// to=now (RFC3339); a custom end date sends the day *after* so the chosen
+// day is fully included. `oldest` is status.oldest_retained_at ("all").
+function usageRangeParams(range, now, oldest, customFrom, customTo) {
+  now = now || new Date();
+  var today = usageIsoDay(now);
+  var tomorrow = usageDayAfter(today); // "to" is exclusive on the backend
+  var day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var out = null;
+  if (range === "today") {
+    out = { from: today, to: tomorrow };
+  } else if (range === "yesterday") {
+    day.setDate(day.getDate() - 1);
+    out = { from: usageIsoDay(day), to: today };
+  } else if (range === "30d") {
+    day.setDate(day.getDate() - 29);
+    out = { from: usageIsoDay(day), to: tomorrow };
+  } else if (range === "month") {
+    out = { from: usageIsoDay(new Date(now.getFullYear(), now.getMonth(), 1)), to: tomorrow };
+  } else if (range === "all") {
+    var oldTs = oldest ? Date.parse(oldest) : NaN;
+    if (isNaN(oldTs) || oldTs <= 0) {
+      day.setDate(day.getDate() - 364);
+      out = { from: usageIsoDay(day), to: tomorrow };
+    } else {
+      out = { from: usageIsoDay(new Date(oldTs)), to: tomorrow };
+    }
+  } else if (range === "custom") {
+    var f = customFrom || today;
+    var t2 = customTo || today;
+    out = { from: f, to: usageDayAfter(t2) };
+  } else { // 7d default, also normalizes unknown values
+    day.setDate(day.getDate() - 6);
+    out = { from: usageIsoDay(day), to: tomorrow };
+  }
+  // Backend requires from < to: collapse to a single day window.
+  var fd = usageParseDay(out.from);
+  var td = usageParseDay(out.to);
+  if (fd && td && fd.getTime() >= td.getTime()) out.to = usageDayAfter(out.from);
+  return out;
+}
+// Token compaction: up to 2 decimals, trailing zeros trimmed.
+// 850 → "850", 12500 → "12.5K", 256000 → "256K", 1250000 → "1.25M",
+// 42850000 → "42.85M", 1020000000 → "1.02B". Exact value goes in title.
+function fmtTokens(n) {
+  if (n === null || n === undefined || n === "") return "—";
+  n = Number(n);
+  if (!isFinite(n)) return "—";
+  var sign = n < 0 ? "-" : "";
+  var v = Math.abs(n);
+  var units = ["", "K", "M", "B", "T"];
+  var u = 0;
+  while (u < units.length - 1 && Math.round(v * 100) / 100 >= 1000) {
+    v = v / 1000; u++;
+  }
+  var s = v.toFixed(2);
+  if (s.indexOf(".") !== -1) s = s.replace(/0+$/, "").replace(/\.$/, "");
+  return sign + s + units[u];
+}
+// Exact-value tooltip text: "Input tokens: 12,500".
+function usageExact(label, v) {
+  var num;
+  try { num = Number(v).toLocaleString("en-US"); }
+  catch (e) { num = String(v); }
+  return label + ": " + num;
+}
+// Stability: one model always hashes to one palette slot.
+function usageHash(s) {
+  var h = 0;
+  for (var i = 0; i < String(s).length; i++) {
+    h = ((h << 5) - h + String(s).charCodeAt(i)) | 0;
+  }
+  return h < 0 ? -h : h;
+}
+function usageColorFor(modelId, idx) {
+  var i = typeof idx === "number" ? idx : usageHash(modelId) % USAGE_N_COLORS;
+  var n = (i % USAGE_N_COLORS + USAGE_N_COLORS) % USAGE_N_COLORS + 1;
+  return "var(--chart-" + n + ", " + USAGE_COLOR_FB[n - 1] + ")";
+}
+// CSV download name: server Content-Disposition wins, else the documented
+// provider-hub-usage-<kind>-<date>.csv pattern.
+function csvFilename(disposition, kind, dateStr) {
+  var name = "";
+  if (disposition) {
+    var m = /filename\*?=(?:UTF-8'')?["']?([^;"']+)/i.exec(disposition);
+    if (m) { try { name = decodeURIComponent(m[1].trim()); } catch (e) { name = m[1].trim(); } }
+  }
+  name = name.replace(/[\\/:*?"<>|]/g, "_");
+  if (!name) name = "provider-hub-usage-" + kind + "-" + (dateStr || usageIsoDay(new Date())) + ".csv";
+  if (!/\.csv$/i.test(name)) name += ".csv";
+  return name;
+}
+// Backend share is 0..1; tolerate 0..100 sources.
+function usageSharePct(v) {
+  v = Number(v);
+  if (!isFinite(v)) return 0;
+  if (v <= 1) v = v * 100;
+  return Math.round(v * 10) / 10;
+}
+function usageDur(ms) {
+  ms = Math.max(0, Number(ms) || 0);
+  if (ms < 1000) return t("usageTab.durMs", { n: Math.round(ms) });
+  if (ms < 60000) return t("usageTab.durSec", { n: Math.round(ms / 100) / 10 });
+  var m = Math.floor(ms / 60000);
+  var s = Math.round((ms - m * 60000) / 1000);
+  return t("usageTab.durMinSec", { m: m, s: s });
+}
+// Sum one token field over attempts; null everywhere means "unknown" (—).
+function usageReqTotals(row, field) {
+  var seen = false, sum = 0;
+  (row.attempts || []).forEach(function(a) {
+    if (typeof a[field] === "number") { seen = true; sum += a[field]; }
+  });
+  return seen ? sum : null;
+}
+// Distinct reasoning levels across a request's attempts → single level,
+// "Mixed", or "" when upstream reported none.
+function usageReqReasoning(attempts) {
+  var set = {};
+  (attempts || []).forEach(function(a) {
+    var r = a.reasoning || "default";
+    set[r] = true;
+  });
+  var keys = Object.keys(set);
+  if (!keys.length) return "";
+  if (keys.length > 1) return t("usageTab.reasoning.mixed");
+  return keys[0] === "default" ? t("usageTab.reasoning.default") : keys[0];
+}
+function usageReqStatusOf(row) {
+  var st = row.status || "";
+  var m = { cls: "", label: t("usageTab.unknown") };
+  if (st === "success") m = { cls: "ok", label: t("usageTab.status.success") };
+  else if (st === "failed") m = { cls: "bad", label: t("usageTab.status.failed") };
+  else if (st === "exhausted") m = { cls: "bad", label: t("usageTab.status.exhausted") };
+  else if (st === "interrupted") m = { cls: "stale", label: t("usageTab.status.interrupted") };
+  else if (st === "canceled" || st === "cancelled") m = { cls: "stale", label: t("usageTab.status.canceled") };
+  else if (st === "in_progress") m = { cls: "paused", label: t("usageTab.status.in_progress") };
+  return m;
+}
+
+/* ---------- api ---------- */
+
+function usageOldest() {
+  var st = hub.usageStatus;
+  return st && st.oldest_retained_at ? st.oldest_retained_at : "";
+}
+function usageQuery(extra) {
+  var f = hub.usageFilter;
+  var r = usageRangeParams(f.range, new Date(), usageOldest(), f.from, f.to);
+  var pairs = [];
+  function add(k, v) {
+    if (v !== undefined && v !== null && v !== "") {
+      pairs.push(encodeURIComponent(k) + "=" + encodeURIComponent(v));
+    }
+  }
+  add("from", r.from); add("to", r.to); add("timezone", usageTz());
+  add("virtual_model", f.virtual_model);
+  add("target_model", f.target_model);
+  add("provider", f.provider);
+  add("status", f.status);
+  if (extra) Object.keys(extra).forEach(function(k) { add(k, extra[k]); });
+  return pairs.length ? "?" + pairs.join("&") : "";
+}
+function usageRowsPayload(v) {
+  // Current shape {from,to,timezone,rows:[]}; tolerate a bare array.
+  if (Array.isArray(v)) return v;
+  if (v && Array.isArray(v.rows)) return v.rows;
+  return [];
+}
+function resetUsageData() {
+  usageSeq++; // stale responses must not overwrite the new filter's data
+  hub.usageLoading = false;
+  hub.usageErr = null; hub.usageStale = false; hub.usageCollected = false;
+  hub.usageSummary = null; hub.usageTimeseries = null;
+  hub.usageVirtualModels = null; hub.usageModels = null;
+  hub.usageReqRows = []; hub.usageReqCursor = null;
+  hub.usageReqMoreLoading = false; hub.usageReqMoreLoaded = false;
+}
+// Full refresh of every usage section. opts.req=false skips the request
+// history page-1 reload (polls keep the user's loaded "more" pages).
+function fetchUsageAll(silent, opts) {
+  if (hub.usageLoading) return;
+  opts = opts || {};
+  var seq = ++usageSeq;
+  hub.usageLoading = true;
+  if (!silent) { hub.usageErr = null; renderUsage(true); }
+  var tasks = [
+    api("/usage/status"),
+    api("/usage/summary" + usageQuery()),
+    api("/usage/timeseries" + usageQuery({ granularity: "auto" })),
+    api("/usage/virtual-models" + usageQuery()),
+    api("/usage/models" + usageQuery({ virtuals: "1" }))
+  ];
+  // Polls pass req=false once the user paged forward, so loaded "more"
+  // pages are not yanked away every 30s.
+  var wantReq = opts.req !== false;
+  tasks.push(wantReq ? api("/usage/requests" + usageQuery({ limit: "50" })) : null);
+  Promise.all(tasks.map(function(p) {
+    if (!p) return { ok: true, skip: true };
+    return p.then(function(v) { return { ok: true, v: v }; },
+      function(e) { return { ok: false, e: e }; });
+  })).then(function(res) {
+    if (seq !== usageSeq) return;
+    hub.usageLoading = false;
+    if (res.some(function(r) { return !r.ok && isAuthErr(r.e); })) return;
+    if (res[0].ok) hub.usageStatus = res[0].v || {};
+    if (res[1].ok) {
+      hub.usageSummary = res[1].v || {};
+      hub.usageErr = null; hub.usageStale = false;
+      hub.usageCollected = true;
+    } else if (!res[1].skip) {
+      if (hub.usageCollected) hub.usageStale = true;
+      else hub.usageErr = res[1].e;
+    }
+    if (res[2].ok) hub.usageTimeseries = res[2].v || {};
+    if (res[3].ok) hub.usageVirtualModels = usageRowsPayload(res[3].v);
+    if (res[4].ok) hub.usageModels = usageRowsPayload(res[4].v);
+    if (res[5].ok && !res[5].skip) {
+      var page = res[5].v || {};
+      hub.usageReqRows = Array.isArray(page.rows) ? page.rows : [];
+      hub.usageReqCursor = page.next_cursor || null;
+      hub.usageReqMoreLoaded = false;
+    }
+    renderUsage(false);
+  });
+}
+function loadMoreUsageRequests() {
+  if (hub.usageReqMoreLoading || !hub.usageReqCursor) return;
+  hub.usageReqMoreLoading = true;
+  var seq = usageSeq;
+  renderUsage(true);
+  api("/usage/requests" + usageQuery({ limit: "50", cursor: hub.usageReqCursor }))
+    .then(function(page) {
+      if (seq !== usageSeq) return;
+      hub.usageReqMoreLoading = false;
+      page = page || {};
+      (Array.isArray(page.rows) ? page.rows : []).forEach(function(r) {
+        hub.usageReqRows.push(r);
+      });
+      hub.usageReqCursor = page.next_cursor || null;
+      hub.usageReqMoreLoaded = true;
+      renderUsage(true);
+    }).catch(function(e) {
+      if (seq !== usageSeq) return;
+      hub.usageReqMoreLoading = false;
+      toast(e && e.message ? e.message : t("usageTab.fetchFail"), "error");
+      renderUsage(true);
+    });
+}
+
+/* ---------- poll: 30s, active tab + visible document only ---------- */
+
+function startUsagePoll() {
+  stopUsagePoll();
+  usagePollTimer = setInterval(usageTick, USAGE_POLL_MS);
+}
+function stopUsagePoll() {
+  if (usagePollTimer) { clearInterval(usagePollTimer); usagePollTimer = null; }
+}
+function usageTick() {
+  if (hub.view !== "usage" || !app.authed ||
+      document.visibilityState !== "visible") { stopUsagePoll(); return; }
+  // Never poll while a CSV export or a "load more" fetch is in flight, and
+  // don't yank a menu/list selection mid-click.
+  if (menuEl || hub.usageExporting || hub.usageReqMoreLoading) return;
+  fetchUsageAll(true, { req: !hub.usageReqMoreLoaded });
+}
+function usageVisibility() {
+  if (document.visibilityState === "visible") {
+    if (hub.view === "usage" && app.authed) {
+      startUsagePoll();
+      fetchUsageAll(true, { req: false });
+    }
+  } else {
+    stopUsagePoll();
+  }
+}
+
+/* ---------- csv export ---------- */
+
+// Raw fetch for the CSV endpoint: same Bearer scoping as apiFetch but keeps
+// the response blob + Content-Disposition for the download.
+function apiFetchRaw(url, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign(
+    { "Authorization": "Bearer " + mgmtKey() }, opts.headers || {});
+  return fetch(url, opts).then(function(r) {
+    setConn("connected");
+    if (r.status === 401 || r.status === 403) {
+      return r.text().then(function() {
+        setKey(""); stopAll(); stopStatusPoll();
+        detail.open = false; app.status = null;
+        closeAllLayers();
+        showKey(t("auth.rejected"));
+        throw new Error("__auth__");
+      });
+    }
+    if (!r.ok) {
+      return r.text().then(function(txt) {
+        var j = null; try { j = JSON.parse(txt); } catch (e) {}
+        var msg = (j && j.error && j.error.message) || ("HTTP " + r.status);
+        var err = new Error(msg); err.httpStatus = r.status;
+        throw err;
+      });
+    }
+    return r.blob().then(function(b) {
+      return { blob: b, disposition: r.headers.get("Content-Disposition") };
+    });
+  }).catch(function(e) {
+    if (!isAuthErr(e) && !(e && e.httpStatus)) setConn("offline");
+    throw e;
+  });
+}
+// The export endpoint caps the window at 90 days (plan §8); clamp "all"
+// and note the clamp so the file's range is never silently wrong.
+function usageExportClamped() {
+  var r = usageRangeParams(hub.usageFilter.range, new Date(), usageOldest(),
+    hub.usageFilter.from, hub.usageFilter.to);
+  var from = Date.parse(r.from);
+  var to = Date.parse(r.to);
+  var clamped = false;
+  if (isNaN(from)) { from = Date.parse(usageIsoDay(new Date())) - 7 * 864e5; }
+  if (isNaN(to)) to = Date.now();
+  var max = 89 * 864e5;
+  if (to - from > max) { from = to - max; clamped = true; }
+  return {
+    from: usageIsoDay(new Date(from)),
+    // RFC3339 to passes through; date-only stays date-only (backend reads
+    // it as 00:00 in `timezone`, matching the display range).
+    to: r.to.length === 10 ? r.to : new Date(to).toISOString(),
+    clamped: clamped
+  };
+}
+function exportUsage(kind) {
+  if (hub.usageExporting) return;
+  hub.usageExporting = true;
+  var er = usageExportClamped();
+  var f = hub.usageFilter;
+  var pairs = [];
+  function add(k, v) {
+    if (v !== undefined && v !== null && v !== "") {
+      pairs.push(encodeURIComponent(k) + "=" + encodeURIComponent(v));
+    }
+  }
+  add("from", er.from); add("to", er.to); add("timezone", usageTz());
+  add("virtual_model", f.virtual_model); add("target_model", f.target_model);
+  add("provider", f.provider); add("status", f.status);
+  add("kind", kind); add("format", "csv");
+  var q = "?" + pairs.join("&");
+  var btn = $("usageExport");
+  if (btn) btn.disabled = true;
+  apiFetchRaw(API + "/usage/export" + q).then(function(res) {
+    var name = csvFilename(res.disposition, kind);
+    var url = URL.createObjectURL(res.blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1500);
+    toast(t("usageTab.exported", { kind: t("usageTab.export." + kind) }), "ok");
+    if (er.clamped) toast(t("usageTab.exportClamped"), "info");
+  }).catch(function(e) {
+    if (!isAuthErr(e)) {
+      toast((e && e.message) || t("usageTab.exportFail"), "error");
+    }
+  }).then(function() {
+    hub.usageExporting = false;
+    if (btn) btn.disabled = false;
+  });
+}
+function openUsageExportMenu(anchor) {
+  if (menuEl && menuAnchor === anchor) { closeMenu(); return; }
+  closeMenu();
+  var m = el("div", "menu");
+  m.setAttribute("role", "menu");
+  ["requests", "virtual-models", "models"].forEach(function(k) {
+    m.appendChild(menuItem("download", t("usageTab.export." + k), false, function() {
+      exportUsage(k);
+    }));
+  });
+  showMenu(m, anchor);
+}
+
+/* ---------- render: orchestration ---------- */
+
+function renderUsage(force) {
+  var panel = $("viewUsage");
+  if (!panel) return;
+  var sig = viewSig({
+    f: hub.usageFilter, s: hub.usageStatus, sum: hub.usageSummary,
+    ts: hub.usageTimeseries, vm: hub.usageVirtualModels,
+    m: hub.usageModels, r: hub.usageReqRows, c: hub.usageReqCursor,
+    err: hub.usageErr, st: hub.usageStale, load: hub.usageLoading,
+    lang: LANG
+  });
+  if (!force && sig === hub.usageSig) return;
+  hub.usageSig = sig;
+  var tk = captureFocusToken(panel);
+  renderUsageFilters(false);
+  renderUsageNotes();
+  renderUsageStats();
+  renderUsageBody();
+  restoreFocusToken(panel, tk);
+}
+
+/* ---------- render: shared filter bar ---------- */
+
+function usageFilterSig() {
+  return viewSig({
+    f: hub.usageFilter, lang: LANG,
+    v: (hub.usageVirtualModels || []).map(function(r) {
+      return r.virtual_model_id + "|" + (r.virtual_model_name || "");
+    }),
+    m: (hub.usageModels || []).map(function(r) {
+      return r.target_model_id + "|" + (r.target_provider || "");
+    })
+  });
+}
+function renderUsageFilters(force) {
+  var host = $("usageFilters");
+  if (!host) return;
+  var sig = usageFilterSig();
+  if (!force && sig === hub.usageFilterSig && host.childNodes.length) return;
+  hub.usageFilterSig = sig;
+  var f = hub.usageFilter;
+  var tk = captureFocusToken(host);
+  clear(host);
+
+  var row1 = el("div", "ug-filter-row");
+  var presets = el("div", "chips ug-presets");
+  USAGE_RANGES.forEach(function(r) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "chip";
+    b.textContent = t("usageTab.range." + r);
+    b.setAttribute("aria-pressed", f.range === r ? "true" : "false");
+    b.setAttribute("data-fid", "usage-range-" + r);
+    b.addEventListener("click", function() { usageSetRange(r); });
+    presets.appendChild(b);
+  });
+  row1.appendChild(presets);
+  if (f.range === "custom") {
+    var custom = el("div", "ug-custom");
+    custom.appendChild(usageDateField("usageTab.filter.customFrom",
+      "usage-from", f.from, function(v) { usageSetCustom("from", v); }));
+    custom.appendChild(usageDateField("usageTab.filter.customTo",
+      "usage-to", f.to, function(v) { usageSetCustom("to", v); }));
+    row1.appendChild(custom);
+  }
+  host.appendChild(row1);
+
+  var row2 = el("div", "ug-selects");
+  row2.appendChild(usageSel("usageTab.filter.virtual", "usage-virtual",
+    f.virtual_model, usageVirtualOptions(), function(v) {
+      usageSetFilter("virtual_model", v);
+    }));
+  row2.appendChild(usageSel("usageTab.filter.target", "usage-target",
+    f.target_model, usageTargetOptions(), function(v) {
+      usageSetFilter("target_model", v);
+    }));
+  row2.appendChild(usageSel("usageTab.filter.provider", "usage-provider",
+    f.provider, usageProviderOptions(), function(v) {
+      usageSetFilter("provider", v);
+    }));
+  var statOpts = USAGE_STATUSES.map(function(s) {
+    return { value: s, label: t("usageTab.status." + s) };
+  });
+  row2.appendChild(usageSel("usageTab.filter.status", "usage-status",
+    f.status, statOpts, function(v) { usageSetFilter("status", v); }));
+  var reset = document.createElement("button");
+  reset.className = "btn secondary sm ug-reset";
+  reset.type = "button"; reset.setAttribute("data-fid", "usage-reset");
+  reset.textContent = t("usageTab.filter.reset");
+  reset.addEventListener("click", usageResetFilters);
+  row2.appendChild(reset);
+  host.appendChild(row2);
+  restoreFocusToken(host, tk);
+}
+function usageDateField(labelKey, fid, value, onChange) {
+  var lab = el("label", "ug-field");
+  lab.appendChild(el("span", "ug-field-label", t(labelKey)));
+  var inp = document.createElement("input");
+  inp.className = "input"; inp.type = "date";
+  inp.value = value || "";
+  inp.setAttribute("data-fid", fid);
+  inp.addEventListener("change", function() { onChange(inp.value); });
+  lab.appendChild(inp);
+  return lab;
+}
+function usageSel(labelKey, fid, value, options, onChange) {
+  var lab = el("label", "ug-field");
+  lab.appendChild(el("span", "ug-field-label", t(labelKey)));
+  var sel = document.createElement("select");
+  sel.className = "input"; sel.setAttribute("data-fid", fid);
+  var all = document.createElement("option");
+  all.value = ""; all.textContent = t("usageTab.filter.all");
+  sel.appendChild(all);
+  var seen = {};
+  options.forEach(function(o) {
+    if (!o.value || seen[o.value]) return;
+    seen[o.value] = true;
+    var op = document.createElement("option");
+    op.value = o.value; op.textContent = o.label || o.value;
+    sel.appendChild(op);
+  });
+  // Keep a persisted selection visible even when the current window has
+  // no rows for it — otherwise the select would lie by showing "All".
+  if (value && !seen[value]) {
+    var op = document.createElement("option");
+    op.value = value; op.textContent = value;
+    sel.appendChild(op);
+  }
+  sel.value = value || "";
+  if (sel.value !== (value || "")) sel.value = ""; // unreachable value → All
+  sel.addEventListener("change", function() { onChange(sel.value); });
+  lab.appendChild(sel);
+  return lab;
+}
+function usageVirtualOptions() {
+  return (hub.usageVirtualModels || []).map(function(r) {
+    return {
+      value: r.virtual_model_id || "",
+      label: (r.virtual_model_name || r.virtual_model_id) +
+        (r.virtual_model_name && r.virtual_model_name !== r.virtual_model_id
+          ? " (" + r.virtual_model_id + ")" : "")
+    };
+  });
+}
+function usageTargetOptions() {
+  var seen = {}, out = [];
+  (hub.usageModels || []).forEach(function(r) {
+    var id = r.target_model_id || "";
+    if (id && !seen[id]) { seen[id] = true; out.push({ value: id, label: id }); }
+  });
+  return out;
+}
+function usageProviderOptions() {
+  var seen = {}, out = [];
+  (hub.usageModels || []).forEach(function(r) {
+    var p = r.target_provider || "";
+    if (p && !seen[p]) { seen[p] = true; out.push({ value: p, label: p }); }
+  });
+  return out;
+}
+function usageSetRange(r) {
+  if (hub.usageFilter.range === r) {
+    renderUsageFilters(true);
+    return;
+  }
+  hub.usageFilter.range = r;
+  saveUsageFilter();
+  resetUsageData();
+  renderUsageFilters(true);
+  renderUsage(true);
+  fetchUsageAll(false);
+}
+function usageSetCustom(key, v) {
+  hub.usageFilter[key] = v;
+  // Keep the window ordered: a start after the end (or vice versa) moves
+  // the other bound to the same day instead of silently submitting an
+  // inverted range the backend would reject.
+  if (key === "from" && hub.usageFilter.to && v && hub.usageFilter.to < v) {
+    hub.usageFilter.to = v;
+  }
+  if (key === "to" && hub.usageFilter.from && v && v < hub.usageFilter.from) {
+    hub.usageFilter.from = v;
+  }
+  saveUsageFilter();
+  resetUsageData();
+  renderUsage(true);
+  fetchUsageAll(false);
+}
+function usageSetFilter(key, v) {
+  hub.usageFilter[key] = v;
+  saveUsageFilter();
+  resetUsageData();
+  renderUsage(true);
+  fetchUsageAll(false);
+}
+function usageResetFilters() {
+  var tz = hub.usageFilter.timezone;
+  hub.usageFilter = {
+    range: "7d", from: "", to: "",
+    virtual_model: "", target_model: "", provider: "", status: "",
+    timezone: tz
+  };
+  saveUsageFilter();
+  resetUsageData();
+  renderUsageFilters(true);
+  renderUsage(true);
+  fetchUsageAll(false);
+}
+
+/* ---------- render: banners / notes ---------- */
+
+function usageBanner(cls, icon, text) {
+  var b = el("div", "qstale" + (cls ? " " + cls : ""));
+  var ic = el("span", "qstale-ic"); ic.innerHTML = icon;
+  var txt = el("div", "qstale-txt"); txt.textContent = text;
+  b.appendChild(ic); b.appendChild(txt);
+  return b;
+}
+function renderUsageNotes() {
+  var host = $("usageNotes");
+  if (!host) return;
+  clear(host);
+  var st = hub.usageStatus || {};
+  if (hub.usageStale) {
+    host.appendChild(usageBanner("", ICONS.warn, t("usageTab.stale")));
+  }
+  if (st.enabled === false) {
+    host.appendChild(usageBanner("", ICONS.power, t("usageTab.disabled")));
+  }
+  if (st.error) {
+    host.appendChild(usageBanner("ug-banner-err", ICONS.warn,
+      t("usageTab.storageError") + ": " + String(st.error).slice(0, 200)));
+  }
+  if (st.dropped_records > 0) {
+    host.appendChild(usageBanner("", ICONS.warn,
+      t("usageTab.bannerDropped", { n: fmtNum(st.dropped_records) })));
+  }
+  if (st.write_errors > 0) {
+    host.appendChild(usageBanner("", ICONS.warn,
+      t("usageTab.bannerWrite", { n: fmtNum(st.write_errors) })));
+  }
+  var meta = [];
+  if (st.collecting_since) meta.push(t("usageTab.collecting", { t: fmtDateTime(st.collecting_since) }));
+  if (st.oldest_retained_at) meta.push(t("usageTab.oldest", { t: fmtDateTime(st.oldest_retained_at) }));
+  if (st.retention_days) meta.push(t("usageTab.retention", { n: fmtNum(st.retention_days) }));
+  var sum = hub.usageSummary;
+  var cov = sum && sum.coverage;
+  if (cov && cov.attempts_total > 0 && cov.attempts_with_usage < cov.attempts_total) {
+    host.appendChild(usageBanner("ug-banner-info", ICONS.info, t("usageTab.partial")));
+  }
+  if (meta.length) {
+    var p = el("p", "ug-meta");
+    p.textContent = meta.join(" · ");
+    host.appendChild(p);
+  }
+}
+
+/* ---------- render: stat cards + secondary row ---------- */
+
+function usageTotals() {
+  return (hub.usageSummary && hub.usageSummary.totals) || {};
+}
+function renderUsageStats() {
+  var box = $("usageStats");
+  if (!box) return;
+  var loading = hub.usageLoading && !hub.usageSummary;
+  var tt = usageTotals();
+  var defs = [
+    { label: t("usageTab.totalTokens"), ic: "gauge",
+      val: "—", title: t("usageTab.totalTokensHint") },
+    { label: t("usageTab.requests"), ic: "list",
+      val: "—", title: t("usageTab.requestsHint") },
+    { label: t("usageTab.input"), ic: "download",
+      val: "—", title: t("usageTab.inputHint") },
+    { label: t("usageTab.output"), ic: "chart",
+      val: "—", title: t("usageTab.outputHint") }
+  ];
+  if (hub.usageSummary) {
+    defs[0].val = fmtTokens(tt.total_tokens);
+    defs[0].title = usageExact(defs[0].label, tt.total_tokens) +
+      " — " + defs[0].title;
+    defs[1].val = fmtNum(tt.requests || 0);
+    defs[1].title = usageExact(defs[1].label, tt.requests || 0) +
+      " — " + defs[1].title;
+    defs[2].val = fmtTokens(tt.input_tokens);
+    defs[2].title = usageExact(defs[2].label, tt.input_tokens) +
+      " — " + defs[2].title;
+    defs[3].val = fmtTokens(tt.output_tokens);
+    defs[3].title = usageExact(defs[3].label, tt.output_tokens) +
+      " — " + defs[3].title;
+  }
+  renderStatCards("usageStats", defs, loading);
+  renderUsageMini();
+}
+function usageMiniItem(label, val, hint) {
+  var it = el("span", "ug-mini-item");
+  it.appendChild(el("span", "ug-mini-label", label));
+  var v = el("span", "ug-mini-val", val);
+  if (hint) it.title = hint;
+  it.appendChild(v);
+  return it;
+}
+function renderUsageMini() {
+  var host = $("usageMini");
+  if (!host) return;
+  clear(host);
+  if (!hub.usageSummary) { host.hidden = true; return; }
+  var tt = usageTotals();
+  var cov = hub.usageSummary.coverage || {};
+  var rate = tt.attempts > 0 ? Math.round((tt.success / tt.attempts) * 1000) / 10 : null;
+  var items = [
+    usageMiniItem(t("usageTab.cached"), fmtTokens(tt.cached_tokens),
+      usageExact(t("usageTab.cached"), tt.cached_tokens) + " — " + t("usageTab.cachedHint")),
+    usageMiniItem(t("usageTab.reasoning"), fmtTokens(tt.reasoning_tokens),
+      usageExact(t("usageTab.reasoning"), tt.reasoning_tokens) + " — " + t("usageTab.reasoningHint")),
+    usageMiniItem(t("usageTab.successRate"), rate === null ? "—" : fmtNum(rate) + "%",
+      t("usageTab.successRateHint", { ok: fmtNum(tt.success || 0), n: fmtNum(tt.attempts || 0) })),
+    usageMiniItem(t("usageTab.fallback"), fmtNum(tt.fallback_requests || 0),
+      t("usageTab.fallbackHint")),
+    usageMiniItem(t("usageTab.missing"), fmtNum(tt.missing_usage_attempts || 0),
+      t("usageTab.missingHint")),
+    usageMiniItem(t("usageTab.coverage"),
+      cov.attempts_total ? fmtNum(Math.round((cov.ratio || 0) * 1000) / 10) + "%" : "—",
+      t("usageTab.coverageHint", {
+        withUsage: fmtNum(cov.attempts_with_usage || 0),
+        total: fmtNum(cov.attempts_total || 0)
+      }))
+  ];
+  items.forEach(function(i) { host.appendChild(i); });
+  host.hidden = false;
+}
+
+/* ---------- render: body sections ---------- */
+
+function usageCard(titleKey, subKey, head) {
+  var card = el("section", "ug-card");
+  var hd = el("div", "ug-card-head");
+  var tx = el("div", "ug-card-text");
+  tx.appendChild(el("h3", "ug-card-title", t(titleKey)));
+  if (subKey) tx.appendChild(el("p", "ug-card-sub", t(subKey)));
+  hd.appendChild(tx);
+  if (head) hd.appendChild(head);
+  card.appendChild(hd);
+  return card;
+}
+function renderUsageBody() {
+  var body = $("usageBody");
+  if (!body) return;
+  clear(body);
+  var loading = hub.usageLoading && !hub.usageSummary;
+  if (hub.usageErr && !hub.usageCollected) {
+    var err = hub.usageErr;
+    body.appendChild(emptyState("chart", t("usageTab.fetchFail"),
+      (err && err.message && String(err.message).slice(0, 300)) || "",
+      t("usageTab.retry"), function() { fetchUsageAll(false); }));
+    return;
+  }
+  if (loading) {
+    var sk = el("div", "ug-skel-wrap");
+    var c1 = el("div", "ug-card");
+    c1.appendChild(skeletonRows(1));
+    sk.appendChild(c1);
+    var c2 = el("div", "ug-card");
+    c2.appendChild(skeletonRows(5));
+    sk.appendChild(c2);
+    body.appendChild(sk);
+    return;
+  }
+  body.appendChild(usageChartCard());
+  body.appendChild(usageDistCard());
+  body.appendChild(usageVirtualCard());
+  body.appendChild(usageModelsCard());
+  body.appendChild(usageRequestsCard());
+}
+
+/* ---------- render: stacked token chart (inline SVG, no CDN) ---------- */
+
+// Per-bucket stacked series keyed by target model; top 8 by range total,
+// the remainder folded into "Other". Returns the same shape for all
+// metric choices so the SVG builder stays dumb.
+function usageChartData() {
+  var ts = hub.usageTimeseries || {};
+  var rows = Array.isArray(ts.buckets) ? ts.buckets : [];
+  var metric = hub.usageChartMetric || "total";
+  var field = metric === "input" ? "input_tokens"
+    : metric === "output" ? "output_tokens" : "total_tokens";
+  var models = {}, order = [], keys = [];
+  rows.forEach(function(b) {
+    var id = b.target_model_id || "?";
+    if (!models[id]) { models[id] = { id: id, sum: 0, vals: {} }; order.push(id); }
+    var v = Number(b[field]) || 0;
+    models[id].sum += v;
+    models[id].vals[b.bucket] = (models[id].vals[b.bucket] || 0) + v;
+    if (keys.indexOf(b.bucket) === -1) keys.push(b.bucket);
+  });
+  keys.sort();
+  var sorted = order.map(function(id) { return models[id]; })
+    .sort(function(a, b) { return b.sum - a.sum; });
+  var top = sorted.slice(0, USAGE_N_COLORS);
+  var rest = sorted.slice(USAGE_N_COLORS);
+  var series = top.map(function(m) {
+    return { id: m.id, name: m.id, color: usageColorFor(m.id), vals: m.vals };
+  });
+  if (rest.length) {
+    var vals = {};
+    rest.forEach(function(m) {
+      Object.keys(m.vals).forEach(function(k) { vals[k] = (vals[k] || 0) + m.vals[k]; });
+    });
+    series.push({ id: "__other", name: t("usageTab.chart.other"),
+      color: "var(--text-tertiary, #a29c95)", vals: vals });
+  }
+  var max = 0;
+  keys.forEach(function(k) {
+    var s = 0;
+    series.forEach(function(sr) { s += sr.vals[k] || 0; });
+    if (s > max) max = s;
+  });
+  return { keys: keys, series: series, max: max, granularity: ts.granularity };
+}
+function usageBucketLabel(bucket, granularity) {
+  var d = new Date(bucket);
+  if (isNaN(d.getTime())) return String(bucket).slice(0, 16);
+  try {
+    var tz = usageTz();
+    if (granularity === "hour") {
+      return new Intl.DateTimeFormat(LANG === "vi" ? "vi-VN" : "en-US",
+        { day: "numeric", month: "short", hour: "2-digit", timeZone: tz }).format(d);
+    }
+    return new Intl.DateTimeFormat(LANG === "vi" ? "vi-VN" : "en-US",
+      { day: "numeric", month: "short", timeZone: tz }).format(d);
+  } catch (e) { return String(bucket).slice(0, 10); }
+}
+function usageChartCard() {
+  var head = el("div", "ug-metric");
+  ["total", "input", "output"].forEach(function(m) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "chip sm";
+    b.textContent = t("usageTab.chart.metric." + m);
+    b.setAttribute("aria-pressed", hub.usageChartMetric === m ? "true" : "false");
+    b.setAttribute("data-fid", "usage-metric-" + m);
+    b.addEventListener("click", function() {
+      if (hub.usageChartMetric === m) return;
+      hub.usageChartMetric = m;
+      renderUsage(true);
+    });
+    head.appendChild(b);
+  });
+  var card = usageCard("usageTab.chart.title", "usageTab.chart.sub", head);
+  var data = usageChartData();
+  if (!data.keys.length) {
+    card.appendChild(el("p", "muted ug-empty-line", t("usageTab.chart.empty")));
+    return card;
+  }
+  var SVG = "http://www.w3.org/2000/svg";
+  var W = 720, H = 250, padL = 46, padR = 8, padT = 8, padB = 26;
+  var plotW = W - padL - padR, plotH = H - padT - padB;
+  var nice = usageNiceMax(data.max);
+  var svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.setAttribute("class", "ug-chart-svg");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", t("usageTab.chart.title"));
+  // horizontal gridlines + y labels
+  for (var g = 0; g <= 4; g++) {
+    var gy = padT + plotH - (plotH * g / 4);
+    var line = document.createElementNS(SVG, "line");
+    line.setAttribute("x1", padL); line.setAttribute("x2", W - padR);
+    line.setAttribute("y1", gy); line.setAttribute("y2", gy);
+    line.setAttribute("class", "ug-grid" + (g === 0 ? " ug-grid-base" : ""));
+    svg.appendChild(line);
+    var lbl = document.createElementNS(SVG, "text");
+    lbl.setAttribute("x", padL - 6); lbl.setAttribute("y", gy + 4);
+    lbl.setAttribute("class", "ug-ylab");
+    lbl.textContent = fmtTokens(nice * g / 4);
+    svg.appendChild(lbl);
+  }
+  var wrap = el("div", "ug-chart-wrap");
+  var tip = el("div", "ug-tip"); tip.hidden = true;
+  var n = data.keys.length;
+  var slot = plotW / n;
+  var barW = Math.min(36, slot * 0.7);
+  var halfSlot = slot / 2;
+  function showTip(ev, txt) {
+    tip.textContent = txt;
+    tip.hidden = false;
+    var r = wrap.getBoundingClientRect();
+    var x = ev.clientX - r.left + 10;
+    var y = ev.clientY - r.top - 8;
+    if (x > r.width - 160) x -= 170;
+    if (y < 4) y = 4;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  }
+  data.keys.forEach(function(k, ki) {
+    var x = padL + ki * slot + (slot - barW) / 2;
+    var y = padT + plotH;
+    data.series.forEach(function(sr) {
+      var v = sr.vals[k] || 0;
+      if (!v) return;
+      var h = nice ? (v / nice) * plotH : 0;
+      if (h > 0 && h < 1) h = 1;
+      y -= h;
+      var rect = document.createElementNS(SVG, "rect");
+      rect.setAttribute("x", x.toFixed(2)); rect.setAttribute("y", y.toFixed(2));
+      rect.setAttribute("width", barW.toFixed(2));
+      rect.setAttribute("height", h.toFixed(2));
+      rect.setAttribute("class", "ug-bar");
+      rect.style.fill = sr.color;
+      var ttl = document.createElementNS(SVG, "title");
+      ttl.textContent = t("usageTab.chart.tip", {
+        model: sr.name, bucket: usageBucketLabel(k, data.granularity),
+        tokens: fmtNum(v)
+      });
+      rect.appendChild(ttl);
+      (function(txt) {
+        rect.addEventListener("pointerenter", function(ev) { showTip(ev, txt); });
+        rect.addEventListener("pointermove", function(ev) { showTip(ev, txt); });
+        rect.addEventListener("pointerleave", function() { tip.hidden = true; });
+      })(ttl.textContent);
+      svg.appendChild(rect);
+    });
+  });
+  // x labels: first/middle/last buckets so wide ranges stay readable
+  var xmarks = [0, Math.floor((n - 1) / 2), n - 1];
+  xmarks.forEach(function(ki) {
+    var k = data.keys[ki];
+    if (k === undefined) return;
+    var lbl = document.createElementNS(SVG, "text");
+    lbl.setAttribute("x", padL + ki * slot + halfSlot);
+    lbl.setAttribute("y", H - 6);
+    lbl.setAttribute("class", "ug-xlab");
+    lbl.setAttribute("text-anchor", ki === 0 ? "start" : (ki === n - 1 ? "end" : "middle"));
+    lbl.textContent = usageBucketLabel(k, data.granularity);
+    svg.appendChild(lbl);
+  });
+  wrap.appendChild(svg);
+  wrap.appendChild(tip);
+  card.appendChild(wrap);
+  var leg = el("div", "ug-legend");
+  data.series.forEach(function(sr) {
+    var it = el("span", "ug-legend-item");
+    var sw = el("span", "ug-swatch");
+    sw.style.background = sr.color;
+    it.appendChild(sw);
+    it.appendChild(el("span", "ug-legend-name", sr.name));
+    leg.appendChild(it);
+  });
+  card.appendChild(leg);
+  return card;
+}
+// Round the y-max up to a display-friendly step (1/2/5 × 10^k).
+function usageNiceMax(max) {
+  max = Number(max) || 0;
+  if (max <= 0) return 10;
+  var mag = Math.pow(10, Math.floor(Math.log10(max)));
+  var f = max / mag;
+  var nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+  return nice * mag;
+}
+
+/* ---------- render: token distribution ---------- */
+
+function usageDistCard() {
+  var card = usageCard("usageTab.dist.title", "usageTab.dist.sub", null);
+  var rows = (hub.usageModels || []).slice();
+  var total = 0;
+  rows.forEach(function(r) { total += Number(r.total_tokens) || 0; });
+  if (!rows.length || !total) {
+    card.appendChild(el("p", "muted ug-empty-line", t("usageTab.dist.empty")));
+    return card;
+  }
+  rows.sort(function(a, b) { return (b.total_tokens || 0) - (a.total_tokens || 0); });
+  var box = el("div", "ug-dist");
+  rows.slice(0, 12).forEach(function(r, i) {
+    var v = Number(r.total_tokens) || 0;
+    var pct = Math.round(v / total * 1000) / 10;
+    var row = document.createElement("button");
+    row.type = "button";
+    row.className = "ug-dist-row";
+    row.title = usageExact(r.target_model_id || "", v) +
+      " — " + fmtNum(pct) + "%";
+    row.setAttribute("data-fid", "usage-dist-" + i);
+    row.addEventListener("click", function() {
+      usageSetFilter("target_model", r.target_model_id || "");
+    });
+    row.appendChild(el("span", "ug-dist-label", r.target_model_id || "?"));
+    var track = el("span", "ug-dist-track");
+    var fill = el("span", "ug-dist-fill");
+    fill.style.width = Math.max(pct, v ? 0.5 : 0) + "%";
+    fill.style.background = usageColorFor(r.target_model_id || "?");
+    track.appendChild(fill);
+    row.appendChild(track);
+    row.appendChild(el("span", "ug-dist-val",
+      fmtNum(pct) + "% · " + fmtTokens(v)));
+    box.appendChild(row);
+  });
+  card.appendChild(box);
+  return card;
+}
+
+/* ---------- render: virtual models ---------- */
+
+function usageVirtualCard() {
+  var card = usageCard("usageTab.vm.title", "usageTab.vm.sub", null);
+  var rows = hub.usageVirtualModels || [];
+  if (!rows.length) {
+    card.appendChild(el("p", "muted ug-empty-line", t("usageTab.vm.empty")));
+    return card;
+  }
+  var box = el("div", "ug-vms");
+  rows.forEach(function(vm, i) {
+    var id = vm.virtual_model_id || ("vm" + i);
+    var open = !!hub.usageVmOpen[id];
+    var item = el("div", "ug-vm" + (open ? " open" : ""));
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ug-vm-head";
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.setAttribute("data-fid", "usage-vm-" + i);
+    var chev = el("span", "adv-chev"); chev.innerHTML = ICONS.chevRight;
+    btn.appendChild(chev);
+    var name = el("span", "ug-vm-name", vm.virtual_model_name || id);
+    name.title = id;
+    btn.appendChild(name);
+    var stats = el("span", "ug-vm-stats");
+    stats.appendChild(el("span", "ug-vm-stat",
+      t("usageTab.vm.requests", { n: fmtNum(vm.requests || 0) })));
+    var tok = el("span", "ug-vm-stat ug-vm-tokens",
+      t("usageTab.vm.tokens", { v: fmtTokens(vm.total_tokens) }));
+    tok.title = usageExact(vm.virtual_model_name || id, vm.total_tokens);
+    stats.appendChild(tok);
+    if (vm.missing_usage) {
+      var miss = el("span", "ug-vm-stat ug-warn",
+        t("usageTab.vm.missing", { n: fmtNum(vm.missing_usage) }));
+      stats.appendChild(miss);
+    }
+    btn.appendChild(stats);
+    btn.addEventListener("click", function() {
+      hub.usageVmOpen[id] = !hub.usageVmOpen[id];
+      renderUsage(true);
+    });
+    item.appendChild(btn);
+    if (open) {
+      var body = el("div", "ug-vm-body");
+      var targets = vm.targets || [];
+      if (!targets.length) {
+        body.appendChild(el("p", "muted", t("usageTab.vm.empty")));
+      } else {
+        // Group rows by model+provider: multiple reasoning levels under one
+        // target collapse to "Mixed" (spec §9).
+        var groups = {}, gorder = [];
+        targets.forEach(function(tg) {
+          var k = (tg.target_model_id || "?") + "" + (tg.target_provider || "");
+          if (!groups[k]) {
+            groups[k] = {
+              model: tg.target_model_id || "?", prov: tg.target_provider || "",
+              levels: {}, in: 0, out: 0, cached: 0, reasoning: 0,
+              total: 0, attempts: 0, share: 0, missing: 0
+            };
+            gorder.push(k);
+          }
+          var g = groups[k];
+          g.levels[tg.reasoning || "default"] = true;
+          g.in += Number(tg.input_tokens) || 0;
+          g.out += Number(tg.output_tokens) || 0;
+          g.cached += Number(tg.cached_tokens) || 0;
+          g.reasoning += Number(tg.reasoning_tokens) || 0;
+          g.total += Number(tg.total_tokens) || 0;
+          g.attempts += Number(tg.attempts) || 0;
+          g.share += usageSharePct(tg.share);
+          g.missing += Number(tg.missing_usage) || 0;
+        });
+        var hdr = el("div", "ug-vm-trow ug-vm-thdr");
+        [t("usageTab.vm.target"), t("usageTab.vm.reasoning"),
+         t("usageTab.input"), t("usageTab.output"),
+         t("usageTab.totalTokens"), t("usageTab.vm.share")].forEach(function(h) {
+          hdr.appendChild(el("span", null, h));
+        });
+        body.appendChild(hdr);
+        gorder.forEach(function(k) {
+          var g = groups[k];
+          var tr = el("div", "ug-vm-trow");
+          var md = el("span", "ug-vm-model");
+          md.appendChild(document.createTextNode(g.model));
+          if (g.prov) md.appendChild(el("span", "ug-vm-prov", g.prov));
+          tr.appendChild(md);
+          var keys = Object.keys(g.levels);
+          tr.appendChild(el("span", null,
+            keys.length > 1 ? t("usageTab.reasoning.mixed")
+              : keys[0] === "default" ? t("usageTab.reasoning.default") : keys[0]));
+          var ic = el("span", "ug-num", fmtTokens(g.in));
+          ic.title = usageExact(g.model, g.in);
+          tr.appendChild(ic);
+          var oc = el("span", "ug-num", fmtTokens(g.out));
+          oc.title = usageExact(g.model, g.out);
+          tr.appendChild(oc);
+          var tc = el("span", "ug-num", fmtTokens(g.total));
+          tc.title = usageExact(g.model, g.total);
+          tr.appendChild(tc);
+          tr.appendChild(el("span", "ug-num", fmtNum(Math.round(g.share * 10) / 10) + "%"));
+          body.appendChild(tr);
+        });
+      }
+      item.appendChild(body);
+    }
+    box.appendChild(item);
+  });
+  card.appendChild(box);
+  return card;
+}
+
+/* ---------- render: actual model statistics ---------- */
+
+function usageModelsCard() {
+  var head = el("div", "ug-models-tools");
+  var inp = document.createElement("input");
+  inp.className = "input ug-model-search";
+  inp.type = "search";
+  inp.placeholder = t("usageTab.models.search");
+  inp.value = hub.usageModelSearch;
+  inp.setAttribute("data-fid", "usage-model-search");
+  inp.addEventListener("input", function() {
+    hub.usageModelSearch = inp.value;
+    renderUsageModelList();
+  });
+  head.appendChild(inp);
+  var card = usageCard("usageTab.models.title", "usageTab.models.sub", head);
+  var list = el("div");
+  list.id = "ugModelList";
+  card.appendChild(list);
+  renderUsageModelList(list);
+  return card;
+}
+function usageModelsFiltered() {
+  var q = (hub.usageModelSearch || "").trim().toLowerCase();
+  var rows = (hub.usageModels || []).filter(function(r) {
+    if (!q) return true;
+    var hay = ((r.target_model_id || "") + " " + (r.target_provider || "")).toLowerCase();
+    return hay.indexOf(q) !== -1;
+  });
+  var sk = hub.usageModelSort.key, dir = hub.usageModelSort.dir;
+  rows.sort(function(a, b) {
+    var d = (Number(b[sk]) || 0) - (Number(a[sk]) || 0);
+    if (!d) d = String(a.target_model_id).localeCompare(String(b.target_model_id));
+    return dir * d;
+  });
+  return rows;
+}
+function usageSortHeader(label, key) {
+  var b = document.createElement("button");
+  b.type = "button"; b.className = "ug-sort";
+  var active = hub.usageModelSort.key === key;
+  b.setAttribute("aria-pressed", active ? "true" : "false");
+  b.appendChild(document.createTextNode(label));
+  var ic = el("span", "ug-sort-ic");
+  if (active) {
+    ic.innerHTML = ICONS.chevDown;
+    if (hub.usageModelSort.dir > 0) ic.style.transform = "rotate(180deg)";
+  }
+  b.appendChild(ic);
+  b.addEventListener("click", function() {
+    if (hub.usageModelSort.key === key) hub.usageModelSort.dir *= -1;
+    else { hub.usageModelSort.key = key; hub.usageModelSort.dir = -1; }
+    renderUsageModelList();
+  });
+  return b;
+}
+function renderUsageModelList(hostEl) {
+  var host = hostEl || $("ugModelList");
+  if (!host) return;
+  var rows = usageModelsFiltered();
+  clear(host);
+  if (!rows.length) {
+    host.appendChild(el("p", "muted ug-empty-line", t("usageTab.models.empty")));
+    return;
+  }
+  var scroll = el("div", "ug-scroll");
+  var grid = el("div", "ug-grid ug-mgrid");
+  var hdr = el("div", "ug-grow ug-ghead");
+  var hmodel = el("span", null, t("usageTab.models.model"));
+  hdr.appendChild(hmodel);
+  hdr.appendChild(usageSortHeader(t("usageTab.input"), "input_tokens"));
+  hdr.appendChild(usageSortHeader(t("usageTab.output"), "output_tokens"));
+  hdr.appendChild(usageSortHeader(t("usageTab.models.cached"), "cached_tokens"));
+  hdr.appendChild(usageSortHeader(t("usageTab.totalTokens"), "total_tokens"));
+  hdr.appendChild(usageSortHeader(t("usageTab.req.attempts"), "attempts"));
+  hdr.appendChild(el("span", null, ""));
+  grid.appendChild(hdr);
+  rows.forEach(function(r, i) {
+    var key = (r.target_model_id || "?") + "" + (r.target_provider || "");
+    var open = !!hub.usageModelOpen[key];
+    var tr = document.createElement("button");
+    tr.type = "button";
+    tr.className = "ug-grow ug-mrow";
+    tr.setAttribute("aria-expanded", open ? "true" : "false");
+    tr.setAttribute("data-fid", "usage-mrow-" + i);
+    tr.title = (r.missing_usage
+      ? t("usageTab.models.missing", { n: fmtNum(r.missing_usage) })
+      : "");
+    var md = el("span", "ug-mcell ug-model");
+    md.appendChild(document.createTextNode(r.target_model_id || "?"));
+    if (r.target_provider) {
+      md.appendChild(el("span", "ug-prov", r.target_provider));
+    }
+    tr.appendChild(md);
+    tr.appendChild(usageNumCell(r.target_model_id, r.input_tokens));
+    tr.appendChild(usageNumCell(r.target_model_id, r.output_tokens));
+    tr.appendChild(usageNumCell(r.target_model_id, r.cached_tokens));
+    var tc = usageNumCell(r.target_model_id, r.total_tokens);
+    tc.classList.add("ug-strong");
+    tr.appendChild(tc);
+    var ac = el("span", "ug-mcell ug-num", fmtNum(r.attempts || 0));
+    tr.appendChild(ac);
+    var chev = el("span", "ug-mcell ug-chev");
+    chev.innerHTML = ICONS.chevRight;
+    tr.appendChild(chev);
+    tr.addEventListener("click", function() {
+      hub.usageModelOpen[key] = !hub.usageModelOpen[key];
+      renderUsageModelList();
+    });
+    grid.appendChild(tr);
+    if (open) {
+      var det = el("div", "ug-mdetail");
+      var vs = r.virtuals || [];
+      if (!vs.length) {
+        det.appendChild(el("span", "muted", t("usageTab.models.noVirtuals")));
+      } else {
+        var vhdr = el("div", "ug-mvdet-head", t("usageTab.models.virtuals"));
+        det.appendChild(vhdr);
+        var vg = el("div", "ug-mvgrid");
+        vs.forEach(function(v) {
+          var vr = el("div", "ug-mvrow");
+          vr.appendChild(el("span", "ug-mvname",
+            v.virtual_model_name || v.virtual_model_id || "?"));
+          var tv = el("span", "ug-num", fmtTokens(v.total_tokens));
+          tv.title = usageExact(v.virtual_model_name || "", v.total_tokens);
+          vr.appendChild(tv);
+          vr.appendChild(el("span", "ug-num", fmtNum(v.attempts || 0)));
+          vg.appendChild(vr);
+        });
+        det.appendChild(vg);
+      }
+      grid.appendChild(det);
+    }
+  });
+  scroll.appendChild(grid);
+  host.appendChild(scroll);
+}
+function usageNumCell(label, v) {
+  var c = el("span", "ug-mcell ug-num", fmtTokens(v));
+  if (v !== null && v !== undefined) c.title = usageExact(label || "", v);
+  return c;
+}
+
+/* ---------- render: request history ---------- */
+
+function usageReqActual(row) {
+  if (row.selected_target) return row.selected_target;
+  var at = row.attempts || [];
+  for (var i = at.length - 1; i >= 0; i--) {
+    if (at[i].target_model_id) return at[i].target_model_id;
+  }
+  return "";
+}
+function usageRequestsCard() {
+  var card = usageCard("usageTab.req.title", "usageTab.req.sub", null);
+  var rows = hub.usageReqRows || [];
+  if (!rows.length) {
+    card.appendChild(el("p", "muted ug-empty-line", t("usageTab.req.empty")));
+  } else {
+    var scroll = el("div", "ug-scroll");
+    var grid = el("div", "ug-grid ug-rgrid");
+    var hdr = el("div", "ug-grow ug-ghead");
+    [t("usageTab.req.time"), t("usageTab.req.virtual"), t("usageTab.req.actual"),
+     t("usageTab.req.reasoning"), t("usageTab.input"), t("usageTab.output"),
+     t("usageTab.totalTokens"), t("usageTab.req.duration"),
+     t("usageTab.req.status"), t("usageTab.req.attempts"), ""
+    ].forEach(function(h) { hdr.appendChild(el("span", null, h)); });
+    grid.appendChild(hdr);
+    rows.forEach(function(r, i) {
+      grid.appendChild(usageReqRow(r, i));
+      if (hub.usageReqOpen[r.request_id || i]) {
+        grid.appendChild(usageReqDetail(r));
+      }
+    });
+    scroll.appendChild(grid);
+    card.appendChild(scroll);
+    var foot = el("div", "ug-req-foot");
+    var more = document.createElement("button");
+    more.className = "btn secondary sm";
+    more.type = "button";
+    more.setAttribute("data-fid", "usage-req-more");
+    more.textContent = hub.usageReqMoreLoading
+      ? t("usageTab.req.loading") : t("usageTab.req.loadMore");
+    more.disabled = !hub.usageReqCursor || hub.usageReqMoreLoading;
+    more.addEventListener("click", loadMoreUsageRequests);
+    foot.appendChild(more);
+    card.appendChild(foot);
+  }
+  return card;
+}
+function usageReqRow(r, i) {
+  var open = !!hub.usageReqOpen[r.request_id || i];
+  var tr = document.createElement("button");
+  tr.type = "button";
+  tr.className = "ug-grow ug-rrow";
+  tr.setAttribute("aria-expanded", open ? "true" : "false");
+  tr.setAttribute("data-fid", "usage-req-" + i);
+  var time = el("span", "ug-mcell ug-rtime",
+    fmtDateTime(r.started_at) || t("usageTab.unknown"));
+  tr.appendChild(time);
+  tr.appendChild(el("span", "ug-mcell",
+    r.virtual_model_name || r.virtual_model_id || "—"));
+  tr.appendChild(el("span", "ug-mcell ug-model", usageReqActual(r) || "—"));
+  tr.appendChild(el("span", "ug-mcell",
+    usageReqReasoning(r.attempts) || "—"));
+  var inp = usageReqTotals(r, "input_tokens");
+  var outp = usageReqTotals(r, "output_tokens");
+  var tot = usageReqTotals(r, "total_tokens");
+  tr.appendChild(usageTokCell(inp));
+  tr.appendChild(usageTokCell(outp));
+  tr.appendChild(usageTokCell(tot));
+  var dur = el("span", "ug-mcell ug-num", usageDur(r.duration_ms));
+  dur.title = fmtNum(r.duration_ms || 0) + " ms";
+  tr.appendChild(dur);
+  var st = el("span", "ug-mcell");
+  st.appendChild(statusPill(usageReqStatusOf(r)));
+  tr.appendChild(st);
+  tr.appendChild(el("span", "ug-mcell ug-num",
+    t("usageTab.req.attemptCount", { n: fmtNum(r.attempt_count || (r.attempts || []).length) })));
+  var chev = el("span", "ug-mcell ug-chev");
+  chev.innerHTML = ICONS.chevRight;
+  tr.appendChild(chev);
+  tr.addEventListener("click", function() {
+    var k = r.request_id || i;
+    hub.usageReqOpen[k] = !hub.usageReqOpen[k];
+    renderUsage(true);
+  });
+  return tr;
+}
+function usageTokCell(v) {
+  var c = el("span", "ug-mcell ug-num", v === null ? "—" : fmtTokens(v));
+  if (v !== null) c.title = usageExact("", v).replace(/^: /, "");
+  else c.title = t("usageTab.req.usageUnknown");
+  return c;
+}
+function usageReqDetail(r) {
+  var det = el("div", "ug-rdetail");
+  var at = r.attempts || [];
+  if (!at.length) {
+    det.appendChild(el("p", "muted", t("usageTab.req.noAttempts")));
+    return det;
+  }
+  var meta = el("div", "ug-rdetail-meta");
+  if (r.stream) meta.appendChild(el("span", "badge soft", t("usageTab.req.stream")));
+  if (r.skipped_targets) {
+    meta.appendChild(el("span", "badge soft",
+      t("usageTab.req.skipped", { n: fmtNum(r.skipped_targets) })));
+  }
+  if (r.fallback_reason) {
+    var fk = "usageTab.err." + r.fallback_reason;
+    var fl = t(fk);
+    meta.appendChild(el("span", "badge", fl === fk ? r.fallback_reason : fl));
+  }
+  if (at.some(function(a) { return a.total_tokens === null || a.total_tokens === undefined; })) {
+    meta.appendChild(el("span", "badge", t("usageTab.req.partialHint")));
+  }
+  if (meta.childNodes.length) det.appendChild(meta);
+  var g = el("div", "ug-agrids");
+  var hdr = el("div", "ug-grow ug-ghead ug-arow");
+    ["#", t("usageTab.models.model"),
+     t("usageTab.models.provider"), t("usageTab.req.reasoning"),
+     t("usageTab.input"), t("usageTab.output"), t("usageTab.totalTokens"),
+     t("usageTab.req.duration"), t("usageTab.req.status"), t("usageTab.req.error")]
+    .forEach(function(h) { hdr.appendChild(el("span", null, h)); });
+  g.appendChild(hdr);
+  at.forEach(function(a) {
+    var tr = el("div", "ug-grow ug-arow");
+    tr.appendChild(el("span", "ug-mcell ug-num", "#" + (a.index + 1)));
+    tr.appendChild(el("span", "ug-mcell ug-model", a.target_model_id || "—"));
+    tr.appendChild(el("span", "ug-mcell", a.target_provider || "—"));
+    tr.appendChild(el("span", "ug-mcell",
+      a.reasoning === "default" ? t("usageTab.reasoning.default") : (a.reasoning || "—")));
+    tr.appendChild(usageTokCell(a.input_tokens === undefined ? null : a.input_tokens));
+    tr.appendChild(usageTokCell(a.output_tokens === undefined ? null : a.output_tokens));
+    tr.appendChild(usageTokCell(a.total_tokens === undefined ? null : a.total_tokens));
+    var d = el("span", "ug-mcell ug-num", usageDur(a.duration_ms));
+    tr.appendChild(d);
+    var st = el("span", "ug-mcell");
+    st.appendChild(statusPill(usageReqStatusOf(a)));
+    if (a.may_have_consumed) {
+      st.appendChild(el("span", "ug-may", "· " + t("usageTab.req.mayConsume")));
+    }
+    tr.appendChild(st);
+    var err = el("span", "ug-mcell ug-err");
+    if (a.error_category) {
+      var k = "usageTab.err." + a.error_category;
+      var lbl = t(k);
+      err.textContent = (lbl === k ? a.error_category : lbl) +
+        (a.error_status ? " (" + a.error_status + ")" : "");
+    } else err.textContent = "—";
+    tr.appendChild(err);
+    g.appendChild(tr);
+  });
+  det.appendChild(g);
+  return det;
+}
+
+/* ---------- wire ---------- */
+
+function initUsageEvents() {
+  $("usageRefresh").addEventListener("click", function() {
+    var b = $("usageRefresh");
+    b.classList.add("spin-ic");
+    fetchUsageAll(false);
+    setTimeout(function() { b.classList.remove("spin-ic"); }, 600);
+    toast(t("usageTab.refreshed"), "ok");
+  });
+  $("usageExport").addEventListener("click", function(e) {
+    e.stopPropagation();
+    openUsageExportMenu($("usageExport"));
+  });
+  document.addEventListener("visibilitychange", usageVisibility);
 }
 
 /* ======================================================================
@@ -5629,7 +8459,7 @@ function initEvents() {
   // as the detail drawer tablist.
   var hubTabsEl = $("hubTabs");
   if (hubTabsEl) {
-    var hubOrder = ["providers", "routing"];
+    var hubOrder = ["providers", "routing", "usage"];
     hubTabsEl.addEventListener("click", function(e) {
       var b = e.target.closest && e.target.closest(".tab");
       if (!b) return;
@@ -5647,6 +8477,7 @@ function initEvents() {
       selectHubView(hubOrder[(cur + dir + hubOrder.length) % hubOrder.length], true);
     });
   }
+  initUsageEvents();
   $("routeClose").addEventListener("click", requestCloseRoute);
   $("routeCancel").addEventListener("click", requestCloseRoute);
   $("routeSubmit").addEventListener("click", submitRoute);
@@ -5667,8 +8498,64 @@ function initEvents() {
   });
   $("rName").addEventListener("input", function() { routeState.dirty = true; });
   $("rEnabled").addEventListener("change", function() { routeState.dirty = true; });
+  $("rContextPolicy").addEventListener("change", function() {
+    rtSyncCtxPolicy();
+    rtResetCtxErrors();
+    routeState.dirty = true;
+  });
+  ["rContextWindow", "rOutputBudget"].forEach(function(id) {
+    var inp = $(id), err = $(id + "Err");
+    var onEdit = function() {
+      if (err) fieldErr(inp, err, null);
+      routeState.dirty = true;
+    };
+    inp.addEventListener("input", onEdit);
+    inp.addEventListener("change", onEdit);
+  });
   $("routeDrawer").addEventListener("pointerdown", function(e) {
     if (e.target.classList && e.target.classList.contains("backdrop")) requestCloseRoute();
+  });
+
+  $("ocClose").addEventListener("click", requestCloseOC);
+  $("ocCancel").addEventListener("click", requestCloseOC);
+  $("ocCopy").addEventListener("click", ocCopyCurrent);
+  $("ocQualCopy").addEventListener("click", ocCopyQualified);
+  $("ocProvider").addEventListener("input", function() {
+    hub.oc.provider = $("ocProvider").value.trim();
+    ocRenderMergeHint();
+    ocScheduleLoad();
+  });
+  $("ocBase").addEventListener("input", function() {
+    hub.oc.base = $("ocBase").value.trim();
+    ocScheduleLoad();
+  });
+  $("ocProvider").addEventListener("blur", function() {
+    hub.oc.provider = $("ocProvider").value.trim();
+    ocSyncPrefs();
+  });
+  $("ocBase").addEventListener("blur", function() {
+    hub.oc.base = $("ocBase").value.trim();
+    ocSyncPrefs();
+  });
+  var ocTabsEl = $("ocTabs");
+  ocTabsEl.addEventListener("click", function(e) {
+    var b = e.target.closest && e.target.closest(".tab");
+    if (b) ocSelectTab(b.id.replace(/^ocTab/, "").toLowerCase());
+  });
+  ocTabsEl.addEventListener("keydown", function(e) {
+    var order = ["id", "model", "full"];
+    var dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!dir) {
+      if (e.key === "Home") { e.preventDefault(); ocSelectTab(order[0], true); }
+      else if (e.key === "End") { e.preventDefault(); ocSelectTab(order[order.length - 1], true); }
+      return;
+    }
+    e.preventDefault();
+    var cur = order.indexOf(hub.oc.tab);
+    ocSelectTab(order[(cur + dir + order.length) % order.length], true);
+  });
+  $("ocDrawer").addEventListener("pointerdown", function(e) {
+    if (e.target.classList && e.target.classList.contains("backdrop")) requestCloseOC();
   });
 
   $("drawer").addEventListener("pointerdown", function(e) {
@@ -5697,6 +8584,7 @@ function initEvents() {
               // otherwise keep the previous language until reopened.
               if (detail.open && detail.inst) renderDetail();
               renderAddStrings();
+              if (ocDrawerOpen()) ocRefreshTexts();
             }
             break;
           }
@@ -5725,6 +8613,14 @@ function doConnect() {
   initEvents();
   initChromeOffset();
   window.addEventListener("resize", initChromeOffset);
+  // The band we offset by is measured in the parent's viewport: the parent
+  // scrolling or resizing its window changes it without firing our resize.
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.addEventListener("scroll", initChromeOffset, true);
+      window.parent.addEventListener("resize", initChromeOffset);
+    }
+  } catch (e) {}
   window.addEventListener("resize", syncToastTop);
   syncToastTop();
 

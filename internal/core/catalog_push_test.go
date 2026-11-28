@@ -160,3 +160,64 @@ instances:
 		t.Fatalf("rejected credential was re-saved: %s", after)
 	}
 }
+
+// TestCatalogPushSkipsDisabledFiles pins the enable/disable race fix: a
+// discovery-driven sweep must not re-save a file that still carries
+// disabled:true on an ENABLED instance — the instance-enable just cleared
+// the flag and the sweep would otherwise write the stale value back,
+// leaving a model-less credential. Files on a disabled instance are
+// skipped too (the host retracts them anyway).
+func TestCatalogPushSkipsDisabledFiles(t *testing.T) {
+	host := newFakeHost(t)
+	up := &modelsUpstream{body: `{"data":[{"id":"m1"}]}`}
+	s := New(host, "test", Options{Upstream: up, SkipMint: true})
+	defer s.Stop(2 * time.Second)
+
+	doc := `enabled: true
+instances:
+  a:
+    adapter: openai-chat
+    base-url: "https://x"
+    keys: ["k1"]
+`
+	if err := s.Configure([]byte(doc), false); err != nil {
+		t.Fatal(err)
+	}
+	inst := s.current().Config.Instances["a"]
+	if inst == nil {
+		t.Fatal("instance a missing")
+	}
+
+	disabledDoc := `{"type":"provider-hub","instance":"a","upstream_key":"k1","disabled":true}`
+	path, err := host.AuthSave("provider-hub-a-k1.json", json.RawMessage(disabledDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := readFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := host.AuthList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.pushSweep(entries, "a", inst, 42)
+	after, err := readFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("disabled file was re-saved on an enabled instance: %s", after)
+	}
+
+	// A disabled instance is skipped as well.
+	inst.Disabled = true
+	s.pushSweep(entries, "a", inst, 43)
+	after, err = readFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("file was re-saved for a disabled instance: %s", after)
+	}
+}

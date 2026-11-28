@@ -30,9 +30,10 @@ Env: `CLIPROXY_BIN` (host binary, default
 
 ## Kết quả mới nhất
 
-`poc/RESULTS.md` — regenerate mỗi run (gitignored): **62 PASS / 0 FAIL /
-2 SKIP** trên root build (T13c `/v1/responses`+`/v1/messages` client path
-và T13d host reload — unit-covered). Chi tiết nhóm test: `docs/TESTING.md`.
+`poc/RESULTS.md` — regenerate mỗi run (gitignored). Integration gần
+nhất (v0.8.0): **106 PASS / 2 FAIL / 1 SKIP** — 2 fail flake fixture
+`cc-pause` (T17m1, T17e — stateful trên mock :9903), skip T13d host
+reload (unit-covered). Chi tiết nhóm test: `docs/TESTING.md`.
 
 ## Layout
 

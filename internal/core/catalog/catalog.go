@@ -11,6 +11,7 @@ import (
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/modelmeta"
 )
 
 // ProviderID is kept identical to auth.ProviderID; importing it directly
@@ -29,10 +30,22 @@ type ModelInfo struct {
 	// ContextLength is the discovered combined context window
 	// (0 = unknown; filled by adapters that can enrich, e.g. /api/show).
 	ContextLength int64 `json:"ContextLength,omitempty"`
+	// MaxCompletionTokens is the discovered maximum completion/output
+	// token count (0 = unknown). Wire-mirrors pluginapi.ModelInfo.
+	MaxCompletionTokens int64 `json:"MaxCompletionTokens,omitempty"`
+	// InputTokenLimit is the maximum accepted input token count
+	// (0 = unknown); filled with the context window when discovered.
+	InputTokenLimit int64 `json:"InputTokenLimit,omitempty"`
+	// OutputTokenLimit is the maximum generated output token count
+	// (0 = unknown); filled with MaxCompletionTokens when discovered.
+	OutputTokenLimit int64 `json:"OutputTokenLimit,omitempty"`
 	// Capability surface mapped from discovery (tools/thinking/vision).
 	SupportedParameters      []string         `json:"SupportedParameters,omitempty"`
 	SupportedInputModalities []string         `json:"SupportedInputModalities,omitempty"`
 	Thinking                 *ThinkingSupport `json:"Thinking,omitempty"`
+	// CapabilitiesKnown marks a verified capability record: absent
+	// tools/vision/audio then mean "known unsupported", not unknown.
+	CapabilitiesKnown bool `json:"-"`
 }
 
 // ThinkingSupport mirrors pluginapi.ThinkingSupport (subset).
@@ -100,9 +113,10 @@ func Info(inst *config.Instance, upstream string) ModelInfo {
 // across instances. Runtime-added keys may widen the list via the
 // credential's models field (applied after the source list).
 //
-// Smart-routing virtual aliases publish as "<inst>/smart/<alias>" on EVERY
-// enabled instance's auth: routing resolves targets globally, the instance
-// prefix only namespaces the public id.
+// Smart-routing virtual aliases publish under the canonical
+// "smart/<alias>" id on EVERY enabled instance's auth: routing resolves
+// targets globally, so the id carries no instance prefix. The host
+// registry dedupes the repeated identity across credentials.
 func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byte) []ModelInfo {
 	inst := cfg.Instances[instanceID]
 	if inst == nil {
@@ -125,7 +139,7 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 		}
 		out = append(out, info)
 	}
-	out = appendVirtualModels(out, cfg, inst)
+	out = appendVirtualModels(out, cfg, inst, src)
 	return out
 }
 
@@ -150,8 +164,12 @@ func reasoningTargetIDs(cfg config.Config) map[string]bool {
 }
 
 // appendVirtualModels appends the configured smart aliases (enabled
-// routing only) to one instance's model list.
-func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instance) []ModelInfo {
+// routing only) to one instance's model list. Every alias publishes the
+// canonical "smart/<alias>" id. Aliases carrying a context_policy
+// additionally advertise the resolved chain metadata (context window,
+// completion limit, tools/vision); policy-less aliases keep the
+// pre-policy shape so pre-existing clients see no change.
+func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instance, src Source) []ModelInfo {
 	if inst.Disabled || !cfg.Routing.Enabled {
 		return out
 	}
@@ -164,9 +182,9 @@ func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instan
 	sort.Strings(aliases)
 	for _, alias := range aliases {
 		vm := cfg.Routing.VirtualModels[alias]
-		name := config.SmartModelPrefix + alias
+		name := config.VirtualModelCanonicalID(alias)
 		info := ModelInfo{
-			ID:      inst.ID + "/" + name,
+			ID:      name,
 			Object:  "model",
 			OwnedBy: ProviderID,
 			Name:    name,
@@ -179,8 +197,135 @@ func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instan
 		if vm.DisplayName != "" {
 			info.DisplayName = vm.DisplayName
 		}
+		if vm.ContextPolicy != config.ContextPolicyLegacy {
+			fillVirtualMeta(&info, vm, src)
+		}
 		out = append(out, info)
 	}
+	return out
+}
+
+// VirtualMeta resolves the metadata a virtual alias advertises for its
+// context policy. Custom policy advertises the user-declared
+// window/budget; safe/adaptive aggregate the enabled targets' resolved
+// metadata (ResolveAlias: adaptive = max context chain, both = min known
+// output). Capabilities follow the same chain intersection. Fields with
+// no verified value stay zero — unknown is never guessed.
+func VirtualMeta(vm *config.VirtualModel, src Source) modelmeta.Meta {
+	targets := make([]modelmeta.Meta, 0, len(vm.Targets))
+	for _, t := range vm.Targets {
+		if !t.Enabled {
+			continue
+		}
+		targets = append(targets, TargetMeta(t, src))
+	}
+	meta := modelmeta.ResolveAlias(vm.ContextPolicy, targets)
+	if vm.ContextPolicy == config.ContextPolicyCustom {
+		meta.ContextWindow = vm.ContextWindow
+		meta.ContextSource = modelmeta.SourceOverride
+		meta.MaxOutput = vm.OutputBudget
+		meta.MaxOutputSource = modelmeta.SourceOverride
+		meta.Confidence = "override"
+	}
+	return meta
+}
+
+// fillVirtualMeta copies the resolved alias metadata onto the published
+// ModelInfo. Policy aliases always advertise modalities ("text" at
+// minimum); tools and image/audio are added only when every target
+// confirms them.
+func fillVirtualMeta(info *ModelInfo, vm *config.VirtualModel, src Source) {
+	meta := VirtualMeta(vm, src)
+	info.ContextLength = meta.ContextWindow
+	info.MaxCompletionTokens = meta.MaxOutput
+	info.InputTokenLimit = meta.ContextWindow
+	info.OutputTokenLimit = meta.MaxOutput
+	if meta.Tools {
+		info.SupportedParameters = []string{"tools", "tool_choice"}
+	}
+	if vm.ContextPolicy != config.ContextPolicyLegacy {
+		info.SupportedInputModalities = meta.InputModalities()
+	}
+}
+
+// TargetMeta resolves one routing target's metadata: per-target user
+// overrides fill gaps first, then the embedded upstream-spec catalog,
+// then the discovery catalog when src exposes Metadater (low→high:
+// override → spec → catalog/runtime).
+//
+// Derivation: with no provider pin (or the provider-hub pin — its
+// targets still point at hub instances) the model id splits on the
+// first "/" into instance + upstream name; a native-provider pin uses
+// the provider as the lookup key and the whole model id as upstream.
+func TargetMeta(t config.RouteTarget, src Source) modelmeta.Meta {
+	provider := strings.TrimSpace(t.Provider)
+	instID, upstreamName := provider, t.Model
+	if provider == "" || provider == auth.ProviderID {
+		if i := strings.IndexByte(t.Model, '/'); i > 0 {
+			instID, upstreamName = t.Model[:i], t.Model[i+1:]
+		} else {
+			instID, upstreamName = t.Model, t.Model
+		}
+	}
+	if provider == "" {
+		provider = instID
+	}
+	override := modelmeta.Meta{}
+	if t.ContextWindow > 0 {
+		override.ContextWindow, override.ContextSource = t.ContextWindow, modelmeta.SourceOverride
+	}
+	if t.MaxOutput > 0 {
+		override.MaxOutput, override.MaxOutputSource = t.MaxOutput, modelmeta.SourceOverride
+	}
+	var cat modelmeta.Lookup
+	if m, ok := src.(Metadater); ok && instID != "" && upstreamName != "" {
+		inst, up := instID, upstreamName
+		cat = func(_, _ string) modelmeta.Meta { return infoMeta(m.ModelMeta(inst, up)) }
+	}
+	return modelmeta.Resolve(provider, upstreamName, override, modelmeta.SpecFor, cat)
+}
+
+// infoMeta maps a discovered ModelInfo onto modelmeta.Meta. Discovery
+// records only assert capabilities when present, so false-valued caps
+// stay Unknown rather than a fabricated "no". Real runtime data (as
+// opposed to spec or config) is marked SourceRuntime.
+func infoMeta(info ModelInfo) modelmeta.Meta {
+	out := modelmeta.Meta{Confidence: "unknown"}
+	if info.ID == "" {
+		return out
+	}
+	if info.ContextLength > 0 {
+		out.ContextWindow, out.ContextSource = info.ContextLength, modelmeta.SourceRuntime
+	}
+	if info.MaxCompletionTokens > 0 {
+		out.MaxOutput, out.MaxOutputSource = info.MaxCompletionTokens, modelmeta.SourceRuntime
+	}
+	if info.CapabilitiesKnown {
+		// Verified capability record: an absent flag is a confirmed
+		// negative, not an unknown.
+		out.ToolsSource = modelmeta.SourceRuntime
+		out.VisionSource = modelmeta.SourceRuntime
+		out.AudioSource = modelmeta.SourceRuntime
+	}
+	for _, p := range info.SupportedParameters {
+		if p == "tools" || p == "tool_choice" {
+			out.Tools, out.ToolsSource = true, modelmeta.SourceRuntime
+			break
+		}
+	}
+	for _, m := range info.SupportedInputModalities {
+		switch m {
+		case "image":
+			out.Vision, out.VisionSource = true, modelmeta.SourceRuntime
+		case "audio":
+			out.Audio, out.AudioSource = true, modelmeta.SourceRuntime
+		}
+	}
+	if info.Thinking != nil && len(info.Thinking.Levels) > 0 {
+		out.Levels = append([]string(nil), info.Thinking.Levels...)
+		out.LevelsSource = modelmeta.SourceRuntime
+	}
+	out.Confidence = "verified"
 	return out
 }
 
@@ -202,7 +347,9 @@ func infoFor(src Source, inst *config.Instance, upstream string) ModelInfo {
 
 // All returns the full published catalog across instances (model.static is
 // skipped by the host under executor_model_scope=oauth, but kept for
-// debugging and manual probes).
+// debugging and manual probes). Virtual aliases publish one canonical
+// "smart/<alias>" id regardless of how many instances exist, so the final
+// list keeps the first occurrence of each virtual id.
 func All(src Source, cfg config.Config) []ModelInfo {
 	ids := make([]string, 0, len(cfg.Instances))
 	for id := range cfg.Instances {
@@ -215,6 +362,25 @@ func All(src Source, cfg config.Config) []ModelInfo {
 		for _, m := range src.Models(inst) {
 			out = append(out, infoFor(src, inst, m))
 		}
+		out = appendVirtualModels(out, cfg, inst, src)
+	}
+	return dedupeVirtualModels(out)
+}
+
+// dedupeVirtualModels keeps the first occurrence of each canonical
+// virtual id. Upstream model ids are scoped by instance prefix and stay
+// untouched; only the instance-independent "smart/<alias>" ids repeat.
+func dedupeVirtualModels(infos []ModelInfo) []ModelInfo {
+	seen := make(map[string]struct{})
+	out := infos[:0]
+	for _, info := range infos {
+		if strings.HasPrefix(info.ID, config.SmartModelPrefix) {
+			if _, dup := seen[info.ID]; dup {
+				continue
+			}
+			seen[info.ID] = struct{}{}
+		}
+		out = append(out, info)
 	}
 	return out
 }

@@ -87,7 +87,54 @@ Xóa instance/key → plugin `os.Remove` auth file → watcher → auth unregist
 - **Config-only** (generic OpenAI-compat): UI "Add provider" → adapter `openai-compat` + base-url + keys + (auto-discover `/v1/models`) — không cần rebuild. v0.1.0 ship adapter này tối thiểu để chứng minh.
 - **Adapter mới** (protocol/auth khác): viết package `internal/providers/<name>` implement `Adapter` interface → rebuild `.so`. Interface segregation: mỗi adapter khai `DiscoverModels`, `ChatEndpoint`, `MapError`, `SupportsTools`…
 
-## 8. Deployment & hạn chế nền tảng
+## 8. Usage analytics subsystem (v0.8.0)
+
+Smart Routing usage analytics là một **observer độc lập** bên trong
+plugin — không nằm trên quyết định routing:
+
+```
+Router.Execute / ExecuteStream
+   └─ usageTracker (per-request, nil-safe)
+        ├─ RequestStarted(request_id, virtual snapshot)
+        ├─ per target: beginAttempt → host.model.execute[_stream]
+        │    └─ AttemptFinished(attempt_id=request_id:index, counters)
+        └─ RequestFinished(status, selected, fallback_reason)
+              │  (bounded channel, non-blocking send)
+              ▼
+   usage.Collector ── worker batch tx ──► SQLite
+   <auth-dir>/provider-hub.usage.db     (WAL, busy_timeout)
+              │  lazy open + retry; markInterrupted on start;
+              │  retention job mỗi 6h
+              ▼
+   Querier/Exporter ──► GET /v0/management/plugins/provider-hub/usage/*
+                          └── UI tab "Sử dụng token"
+```
+
+Quyết định kiến trúc chính (chi tiết `docs/USAGE_ANALYTICS_RESEARCH.md`):
+
+- **Nguồn usage = response của từng attempt** tại router — non-stream
+  parse body, stream sniff từng `host.model.stream_read` chunk trong
+  pump (read-only, không đổi bytes emit). Native `usage.handle` của SDK
+  8.1.4 **không** được đăng ký: host suppress record cho nested
+  plugin-executor calls, nên không có record nào cho smart path.
+- **`attempt_id = request_id + ":" + index`** → ghi idempotent
+  (`INSERT OR IGNORE`); `request_id` random 128-bit hex, không chứa
+  credential/model.
+- **Canonical total = input + output**; cached ⊆ input, reasoning ⊆
+  output — không bao giờ cộng lần hai. `reported_total_tokens` giữ riêng
+  để audit.
+- **Failure isolation**: `Options.Usage` nil → zero overhead; channel
+  bounded + `select default` drop; panic/DB lỗi không lan vào inference;
+  crash → `in_progress` → `interrupted`.
+- **Snapshot identity**: alias/display/target/reasoning lấy tại attempt
+  start — đổi config không viết đè lịch sử; `virtual_model_id` là model
+  ID client gọi.
+- **Persistence**: SQLite pure-Go (`modernc.org/sqlite`) trong auth-dir
+  (non-`.json` → host watcher bỏ qua); host không cấp storage API.
+- **Read path**: management `usage.go` validate filter/timezone/cursor;
+  SQL parameterized; CSV export guard formula-injection + cap 50k rows.
+
+## 9. Deployment & hạn chế nền tảng
 
 - `.so` versioned: `provider-hub-v0.1.0.so` → plugin ID `provider-hub` (suffix `-v<semver>` strip).
 - Update `.so`: shadow copy + re-register khi config reload; image cũ map mãi (restart để giải phóng).

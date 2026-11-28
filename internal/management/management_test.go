@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/usage"
 )
 
 func errRaw(msg string) error { return errors.New(msg) }
@@ -20,6 +23,25 @@ type fakeBackend struct {
 	err           error
 	view          map[string]any
 	routingModels []RoutingModel
+
+	// Usage analytics fakes: zero values unless a test seeds them.
+	usageStatus      usage.Status
+	usageSummary     usage.Summary
+	usageTimeseries  usage.Timeseries
+	usageVirtualRows []usage.VirtualRow
+	usageModelRows   []usage.ModelRow
+	usagePage        usage.Page
+	usageCSV         []byte
+	usageCSVRows     int64
+	usageCSVErr      error
+	usageFilter      usage.Filter
+	usageFilterSet   bool
+	usageGranularity usage.Granularity
+	usageIncludeVirt bool
+	usageLimit       int
+	usageCursor      string
+	usageCursorSet   bool
+	usageExportKind  string
 }
 
 func (f *fakeBackend) StatusPayload() map[string]any { return f.status }
@@ -104,6 +126,79 @@ func (f *fakeBackend) RoutingCandidateModels() ([]RoutingModel, error) {
 	f.calls = append(f.calls, "routing:models")
 	return f.routingModels, f.err
 }
+func (f *fakeBackend) OpenCodeExport(alias, provider, baseURL string) (*OpenCodeExport, error) {
+	f.calls = append(f.calls, "routing:opencode:"+alias+"/"+provider+"/"+baseURL)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &OpenCodeExport{Alias: alias, ProviderID: provider, BaseURL: baseURL}, nil
+}
+
+// Usage analytics delegates (UsageBackend). Filter-bearing calls record the
+// last filter so tests can assert query parsing; zero-value results keep
+// older tests unaffected.
+func (f *fakeBackend) UsageStatus() usage.Status {
+	f.calls = append(f.calls, "usage:status")
+	return f.usageStatus
+}
+func (f *fakeBackend) UsageSummary(fl usage.Filter) (usage.Summary, error) {
+	f.calls = append(f.calls, "usage:summary")
+	f.usageFilter, f.usageFilterSet = fl, true
+	if f.err != nil {
+		return usage.Summary{}, f.err
+	}
+	return f.usageSummary, nil
+}
+func (f *fakeBackend) UsageTimeseries(fl usage.Filter, g usage.Granularity) (usage.Timeseries, error) {
+	f.calls = append(f.calls, "usage:timeseries:"+string(g))
+	f.usageFilter, f.usageFilterSet = fl, true
+	f.usageGranularity = g
+	if f.err != nil {
+		return usage.Timeseries{}, f.err
+	}
+	return f.usageTimeseries, nil
+}
+func (f *fakeBackend) UsageVirtualModels(fl usage.Filter) ([]usage.VirtualRow, error) {
+	f.calls = append(f.calls, "usage:virtual-models")
+	f.usageFilter, f.usageFilterSet = fl, true
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.usageVirtualRows, nil
+}
+func (f *fakeBackend) UsageModels(fl usage.Filter, includeVirtuals bool) ([]usage.ModelRow, error) {
+	f.calls = append(f.calls, "usage:models")
+	f.usageFilter, f.usageFilterSet = fl, true
+	f.usageIncludeVirt = includeVirtuals
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.usageModelRows, nil
+}
+func (f *fakeBackend) UsageRequests(fl usage.Filter, limit int, cursor string) (usage.Page, error) {
+	f.calls = append(f.calls, "usage:requests")
+	f.usageFilter, f.usageFilterSet = fl, true
+	f.usageLimit = limit
+	f.usageCursor, f.usageCursorSet = cursor, true
+	if f.err != nil {
+		return usage.Page{}, f.err
+	}
+	return f.usagePage, nil
+}
+func (f *fakeBackend) UsageExport(kind string, fl usage.Filter, w io.Writer) (int64, error) {
+	f.calls = append(f.calls, "usage:export:"+kind)
+	f.usageFilter, f.usageFilterSet = fl, true
+	f.usageExportKind = kind
+	if f.usageCSVErr != nil {
+		return 0, f.usageCSVErr
+	}
+	if len(f.usageCSV) > 0 {
+		if _, err := w.Write(f.usageCSV); err != nil {
+			return 0, err
+		}
+	}
+	return f.usageCSVRows, nil
+}
 
 func newBackend() *fakeBackend {
 	return &fakeBackend{
@@ -142,6 +237,14 @@ func TestRoutesRegistration(t *testing.T) {
 		"PUT " + RoutingAliasesPath:         "",
 		"DELETE " + RoutingAliasesPath:      "",
 		"GET " + RoutingModelsPath:          "",
+		"GET " + RoutingOpenCodePath:        "",
+		"GET " + UsageStatusPath:            "",
+		"GET " + UsageSummaryPath:           "",
+		"GET " + UsageTimeseriesPath:        "",
+		"GET " + UsageVirtualModelsPath:     "",
+		"GET " + UsageModelsPath:            "",
+		"GET " + UsageRequestsPath:          "",
+		"GET " + UsageExportPath:            "",
 	}
 	if len(reg.Routes) != len(want) {
 		t.Fatalf("routes = %+v", reg.Routes)
@@ -253,6 +356,7 @@ func TestUIAutoConnectDiscipline(t *testing.T) {
 		"enc::v1::",
 		"enc::v2::",   // current CPAMC obfuscation (salt without UA)
 		"cpamcImport", // manual fallback still present
+		"cpamcApiBase",
 		"showConnecting",
 	} {
 		if !strings.Contains(uiHTML, required) {

@@ -118,6 +118,9 @@
         <button class="tab" id="hubtab-routing" type="button" role="tab" aria-selected="false" aria-controls="viewRouting" tabindex="-1">
           <span class="hub-ic" id="hubIcRouting" aria-hidden="true"></span><span data-i18n="hubtab.routing"></span>
         </button>
+        <button class="tab" id="hubtab-usage" type="button" role="tab" aria-selected="false" aria-controls="viewUsage" tabindex="-1">
+          <span class="hub-ic" id="hubIcUsage" aria-hidden="true"></span><span data-i18n="hubtab.usage"></span>
+        </button>
       </div>
 
       <div id="viewProviders" role="tabpanel" aria-labelledby="hubtab-providers">
@@ -166,6 +169,28 @@
         </div>
         <div class="summary" id="rtSummary"></div>
         <div id="rtBody"></div>
+      </div>
+
+      <div id="viewUsage" class="hidden" role="tabpanel" tabindex="0" aria-labelledby="hubtab-usage">
+        <div class="page-head">
+          <div class="page-head-text">
+            <h2 class="page-title" data-i18n="page.usage.title"></h2>
+            <p class="page-sub" data-i18n="page.usage.sub"></p>
+          </div>
+          <div class="page-actions">
+            <button id="usageRefresh" class="btn secondary" type="button" data-i18n-aria="usageTab.refresh" data-i18n-title="usageTab.refresh">
+              <span class="btn-ic" id="usageRefreshIc" aria-hidden="true"></span><span data-i18n="usageTab.refresh"></span>
+            </button>
+            <button id="usageExport" class="btn secondary" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n-aria="usageTab.export" data-i18n-title="usageTab.export">
+              <span class="btn-ic" id="usageExportIc" aria-hidden="true"></span><span data-i18n="usageTab.export"></span>
+            </button>
+          </div>
+        </div>
+        <div id="usageFilters" class="usage-filters" role="group" data-i18n-aria="usageTab.filter.label"></div>
+        <div class="summary" id="usageStats"></div>
+        <div id="usageMini" class="usage-mini" hidden></div>
+        <div id="usageNotes"></div>
+        <div id="usageBody" aria-live="polite"></div>
       </div>
     </section>
   </main>
@@ -299,6 +324,33 @@
         </div>
       </section>
       <section class="rt-sec">
+        <h3 class="sec-label" data-i18n="rt.ctx.section"></h3>
+        <div class="field">
+          <label class="lbl" for="rContextPolicy" data-i18n="rt.ctx.policy"></label>
+          <select id="rContextPolicy" class="input" data-i18n-aria="rt.ctx.policy">
+            <option value="" data-i18n="rt.ctx.legacy"></option>
+            <option value="safe" data-i18n="rt.ctx.safe"></option>
+            <option value="adaptive" data-i18n="rt.ctx.adaptive"></option>
+            <option value="custom" data-i18n="rt.ctx.custom"></option>
+          </select>
+          <p class="hint" data-i18n="rt.ctx.policyHint"></p>
+        </div>
+        <div id="rCtxCustom" class="hidden">
+          <div class="field">
+            <label class="lbl" for="rContextWindow"><span data-i18n="rt.ctx.window"></span> <span class="req" aria-hidden="true">*</span></label>
+            <input id="rContextWindow" name="rContextWindow" class="input" type="number" min="1" step="1" inputmode="numeric" autocomplete="off" data-i18n-aria="rt.ctx.window">
+            <p id="rContextWindowErr" class="err hidden" role="alert"></p>
+            <p class="hint" data-i18n="rt.ctx.windowHint"></p>
+          </div>
+          <div class="field">
+            <label class="lbl" for="rOutputBudget"><span data-i18n="rt.ctx.outputBudget"></span> <span class="req" aria-hidden="true">*</span></label>
+            <input id="rOutputBudget" name="rOutputBudget" class="input" type="number" min="1" step="1" inputmode="numeric" autocomplete="off" data-i18n-aria="rt.ctx.outputBudget">
+            <p id="rOutputBudgetErr" class="err hidden" role="alert"></p>
+            <p class="hint" data-i18n="rt.ctx.outputHint"></p>
+          </div>
+        </div>
+      </section>
+      <section class="rt-sec">
         <h3 class="sec-label" id="rtTargetsLbl" data-i18n="rt.targets"></h3>
         <p class="hint" data-i18n="rt.targetsHint"></p>
         <div id="rtRows" role="group" aria-labelledby="rtTargetsLbl"></div>
@@ -323,6 +375,64 @@
     <div class="drawer-foot">
       <button id="routeCancel" class="btn ghost" type="button" data-i18n="common.cancel"></button>
       <button id="routeSubmit" class="btn primary" type="button" data-i18n="rt.createSubmit"></button>
+    </div>
+  </div>
+</div>
+
+<div id="ocDrawer" class="drawer add-drawer" aria-hidden="true">
+  <div class="backdrop"></div>
+  <div id="ocPanel" class="drawer-panel add-panel" role="dialog" aria-modal="true" aria-labelledby="ocTitle">
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <span id="ocIcon" class="drawer-icon" aria-hidden="true"></span>
+        <div class="drawer-titles">
+          <h2 id="ocTitle" class="drawer-title"></h2>
+        </div>
+      </div>
+      <button id="ocClose" class="btn icon" type="button" data-i18n-aria="common.close" data-i18n-title="common.close"></button>
+    </div>
+    <div id="ocAlert" class="form-alert hidden" role="alert"></div>
+    <div class="drawer-body" id="ocBody">
+      <section class="rt-sec">
+        <div class="oc-qual">
+          <span id="ocQualified" class="oc-qual-id" data-fid="oc-qualified"></span>
+          <button id="ocQualCopy" class="btn icon copy-btn oc-qual-copy" type="button" data-fid="oc-qual-copy"></button>
+        </div>
+        <div id="ocMeta" class="oc-meta"></div>
+        <div id="ocWarn" class="oc-warn hidden"></div>
+      </section>
+      <section class="rt-sec">
+        <h3 class="sec-label" data-i18n="rt.general"></h3>
+        <div class="field">
+          <label class="lbl" for="ocProvider" data-i18n="rt.oc.provider"></label>
+          <input id="ocProvider" name="ocProvider" class="input mono-input" type="text" autocomplete="off" spellcheck="false" data-fid="oc-provider" data-i18n-aria="rt.oc.provider">
+          <p class="hint" data-i18n="rt.oc.providerHint"></p>
+        </div>
+        <div class="field">
+          <label class="lbl" for="ocBase" data-i18n="rt.oc.base"></label>
+          <input id="ocBase" name="ocBase" class="input mono-input" type="text" autocomplete="off" spellcheck="false" data-fid="oc-base" data-i18n-aria="rt.oc.base">
+          <p class="hint" data-i18n="rt.oc.baseHint"></p>
+        </div>
+        <div class="field">
+          <label class="lbl" for="ocEnv" data-i18n="rt.oc.env"></label>
+          <input id="ocEnv" name="ocEnv" class="input mono-input" type="text" autocomplete="off" spellcheck="false" readonly data-fid="oc-env">
+          <p id="ocEnvHint" class="hint"></p>
+        </div>
+        <p class="hint oc-note" data-i18n="rt.oc.note"></p>
+      </section>
+      <div class="oc-tabs seg" id="ocTabs" role="tablist" aria-labelledby="ocTitle">
+        <button id="ocTabId" class="tab" type="button" role="tab" aria-selected="true" aria-controls="ocPreview" data-fid="oc-tab-id" data-i18n="rt.oc.tabId"></button>
+        <button id="ocTabModel" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="ocPreview" data-fid="oc-tab-model" data-i18n="rt.oc.tabModel"></button>
+        <button id="ocTabFull" class="tab" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="ocPreview" data-fid="oc-tab-full" data-i18n="rt.oc.tabFull"></button>
+      </div>
+      <p id="ocMergeHint" class="oc-merge-hint hidden"></p>
+      <div id="ocPreview" role="tabpanel" tabindex="0" aria-labelledby="ocTabId">
+        <pre id="ocPre" class="oc-pre"><code></code></pre>
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <button id="ocCancel" class="btn ghost" type="button" data-fid="oc-cancel" data-i18n="common.cancel"></button>
+      <button id="ocCopy" class="btn primary" type="button" data-fid="oc-copy" data-i18n="rt.oc.copy"></button>
     </div>
   </div>
 </div>

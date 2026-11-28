@@ -644,6 +644,47 @@ func TestDynamicModelMetaCapabilities(t *testing.T) {
 	}
 }
 
+// TestDynamicModelMetaCapabilitiesKnown: ModelMeta only marks the
+// capability surface authoritative when the adapter maps real upstream
+// capabilities — commandcode's embedded catalog and ollamacloud tag
+// entries qualify; the generic openai-compat adapter does not.
+func TestDynamicModelMetaCapabilitiesKnown(t *testing.T) {
+	models := []providers.Model{{
+		ID: "m1", DisplayName: "M1", ContextLength: 1000,
+		Capabilities: providers.Capabilities{Tools: true},
+		Raw:          json.RawMessage(`{"id":"m1"}`),
+	}}
+	for name, tc := range map[string]struct {
+		inst *config.Instance
+		want bool
+	}{
+		"commandcode authoritative": {
+			inst: &config.Instance{ID: "a", Adapter: config.AdapterCommandCode}, want: true,
+		},
+		"ollamacloud tagged": {
+			inst: &config.Instance{ID: "a", Adapter: config.AdapterOllamaCloud}, want: true,
+		},
+		"openai-compat has no surface": {
+			inst: &config.Instance{ID: "a", Adapter: config.AdapterOpenAICompat}, want: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := dynamicWithSnapshot(tc.inst, models, true)
+			if got := d.ModelMeta("a", "m1").CapabilitiesKnown; got != tc.want {
+				t.Fatalf("CapabilitiesKnown = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// An ollamacloud id without a matching tags entry (Raw empty) keeps
+	// capabilities unknown — the adapter cannot prove the absence.
+	inst := &config.Instance{ID: "a", Adapter: config.AdapterOllamaCloud}
+	d := dynamicWithSnapshot(inst, []providers.Model{{ID: "v1-only"}}, true)
+	if got := d.ModelMeta("a", "v1-only").CapabilitiesKnown; got {
+		t.Fatalf("untagged ollamacloud model claimed CapabilitiesKnown")
+	}
+}
+
 func TestForAuthExtraModelsMerge(t *testing.T) {
 	d := NewDynamic(&scriptUpstream{body: []byte(modelsV1)}, nil, nil)
 	defer d.Stop()
@@ -667,6 +708,130 @@ func TestDynamicStopIdempotent(t *testing.T) {
 	d.Sync(testCfg(nil, nil, 30*time.Millisecond))
 	d.Stop()
 	d.Stop() // second stop must not panic or hang
+}
+
+// dynamicWithSnapshot builds a Dynamic holding one pre-baked snapshot —
+// enough to exercise ModelMeta without a refresh loop.
+func dynamicWithSnapshot(inst *config.Instance, models []providers.Model, index bool) *Dynamic {
+	d := &Dynamic{procs: map[string]*instanceState{}}
+	st := &instanceState{}
+	st.inst.Store(inst)
+	snap := &Snapshot{Models: models, FetchedAt: time.Now()}
+	if index {
+		snap.Index = modelIndex(models)
+	}
+	st.snap.Store(snap)
+	d.procs[inst.ID] = st
+	return d
+}
+
+// TestDynamicModelMetaIndexAndTokenLimits: ModelMeta looks up via the
+// snapshot Index (O(1)) and fills the token-limit wire fields; a
+// last-known-good snapshot without Index still resolves via scan.
+func TestDynamicModelMetaIndexAndTokenLimits(t *testing.T) {
+	inst := &config.Instance{ID: "a"}
+	models := []providers.Model{{
+		ID: "m1", ContextLength: 262144, MaxCompletionTokens: 64000,
+		Capabilities: providers.Capabilities{Tools: true},
+	}}
+
+	d := dynamicWithSnapshot(inst, models, true)
+	meta := d.ModelMeta("a", "m1")
+	if meta.ContextLength != 262144 || meta.InputTokenLimit != 262144 {
+		t.Fatalf("context = %d/%d, want 262144", meta.ContextLength, meta.InputTokenLimit)
+	}
+	if meta.MaxCompletionTokens != 64000 || meta.OutputTokenLimit != 64000 {
+		t.Fatalf("output = %d/%d, want 64000", meta.MaxCompletionTokens, meta.OutputTokenLimit)
+	}
+	// A non-nil Index that lacks the id is authoritative — no scan fallback.
+	if got := d.ModelMeta("a", "ghost"); got.ID != "" {
+		t.Fatalf("ghost meta = %+v", got)
+	}
+
+	// Index-less snapshot (pre-index last-known-good): scan fallback works.
+	legacy := dynamicWithSnapshot(inst, models, false)
+	if got := legacy.ModelMeta("a", "m1"); got.ContextLength != 262144 {
+		t.Fatalf("scan-fallback meta = %+v", got)
+	}
+}
+
+// metaUpstream serves the ollamacloud discovery chain (/v1/models +
+// /api/tags + /api/show) with a context length that can be swapped
+// between refreshes; the tags digest varies with it so the /api/show
+// cache cannot mask the change.
+type metaUpstream struct {
+	mu      sync.Mutex
+	context int64
+}
+
+func (m *metaUpstream) Do(_ context.Context, req upstream.Request) (upstream.Response, error) {
+	m.mu.Lock()
+	ctxLen := m.context
+	m.mu.Unlock()
+	switch {
+	case strings.HasSuffix(req.URL, "/v1/models"):
+		return upstream.Response{StatusCode: 200, Body: []byte(`{"data":[{"id":"m1"}]}`)}, nil
+	case strings.HasSuffix(req.URL, "/api/tags"):
+		digest := fmt.Sprintf("d-%d", ctxLen)
+		body := fmt.Sprintf(`{"models":[{"name":"m1","digest":%q,"capabilities":["completion","tools"]}]}`, digest)
+		return upstream.Response{StatusCode: 200, Body: []byte(body)}, nil
+	case strings.HasSuffix(req.URL, "/api/show"):
+		body := fmt.Sprintf(`{"model_info":{"m.context_length":%d},"capabilities":["completion","tools"]}`, ctxLen)
+		return upstream.Response{StatusCode: 200, Body: []byte(body)}, nil
+	}
+	return upstream.Response{StatusCode: 404, Body: []byte(`{}`)}, nil
+}
+
+func (m *metaUpstream) DoStream(context.Context, upstream.Request) (upstream.Stream, error) {
+	return nil, fmt.Errorf("no stream")
+}
+
+func (m *metaUpstream) setContext(n int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.context = n
+}
+
+// TestDynamicOnChangeFiresOnMetaDiff: an unchanged published id set whose
+// metadata changed (context length here) still fires OnChange so the host
+// re-runs model.for_auth with fresh metadata.
+func TestDynamicOnChangeFiresOnMetaDiff(t *testing.T) {
+	up := &metaUpstream{context: 262144}
+	var mu sync.Mutex
+	var fired []string
+	d := NewDynamic(up, func(id string) {
+		mu.Lock()
+		fired = append(fired, id)
+		mu.Unlock()
+	}, nil)
+	defer d.Stop()
+	cfg := config.Config{Instances: map[string]*config.Instance{
+		"a": {ID: "a", Adapter: config.AdapterOllamaCloud,
+			BaseURL: "http://x", Keys: []string{"k"}, RefreshInterval: time.Minute},
+	}}
+	d.Sync(cfg)
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(fired) == 1
+	}, "initial discovery push")
+
+	// Same model set, same metadata -> no new push.
+	d.Refresh(context.Background(), "a")
+	mu.Lock()
+	if len(fired) != 1 {
+		t.Fatalf("identical refresh fired %d pushes", len(fired))
+	}
+	mu.Unlock()
+
+	// Same ids, context length changed -> metadata signature diff fires.
+	up.setContext(1000000)
+	d.Refresh(context.Background(), "a")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(fired) != 2 {
+		t.Fatalf("context change did not fire OnChange: %v", fired)
+	}
 }
 
 var _ = providers.Model{} // keep import referenced

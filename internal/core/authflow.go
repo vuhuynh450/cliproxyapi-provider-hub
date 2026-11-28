@@ -440,6 +440,12 @@ func (s *Service) pushCatalogModels(instanceID string) {
 // check are skipped — except when inst is nil (instance removed from
 // config): every parseable file claiming it is re-saved so the host
 // retracts its auths and their published models.
+//
+// A file still carrying disabled:true on an ENABLED instance is skipped:
+// an instance-enable just cleared the flag through enableInstanceFiles and
+// a discovery-driven sweep that read the file a moment earlier must not
+// write the stale flag back (the sweep would otherwise lose the race and
+// leave a model-less credential behind).
 func (s *Service) pushSweep(entries []auth.FileEntry, instanceID string, inst *config.Instance, rev uint64) {
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name, auth.ProviderID+"-") || !strings.HasSuffix(e.Name, ".json") || e.Path == "" {
@@ -454,6 +460,9 @@ func (s *Service) pushSweep(entries []auth.FileEntry, instanceID string, inst *c
 			continue
 		}
 		if inst != nil {
+			if inst.Disabled || doc.Disabled {
+				continue
+			}
 			if trust := s.Classify(doc.Instance, doc.UpstreamKey, doc.Sig); !trust.Accepted() {
 				continue
 			}

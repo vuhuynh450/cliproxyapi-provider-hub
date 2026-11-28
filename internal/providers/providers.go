@@ -50,6 +50,10 @@ type Model struct {
 	// ContextLength is the model's combined context window when the
 	// adapter could enrich it (0 = unknown).
 	ContextLength int64
+	// MaxCompletionTokens is the model's maximum generated output tokens
+	// when the adapter could enrich it (0 = unknown; the spec resolver
+	// fills the gap).
+	MaxCompletionTokens int64
 	// ThinkingLevels lists accepted reasoning effort values (e.g.
 	// ["low","medium","high"]) when the adapter could enrich them.
 	ThinkingLevels []string

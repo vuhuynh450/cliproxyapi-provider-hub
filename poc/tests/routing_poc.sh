@@ -20,7 +20,10 @@ MOCK_B="${MOCK_B:-http://127.0.0.1:9902}"
 CLIENT_KEY="${CLIENT_KEY:-poc-client-key}"
 MGMT_KEY="${MGMT_KEY:-poc-mgmt-key}"
 
-ALIAS_MODEL="ollama-cloud/smart/coding-auto"
+# Canonical public identity (advertised on /v1/models once). The old
+# instance-scoped form is no longer registered or routed.
+ALIAS_MODEL="smart/coding-auto"
+QUALIFIED_MODEL="ollama-cloud/smart/coding-auto"
 
 PASS=0; FAIL=0; SKIP=0
 declare -a RESULTS=()
@@ -108,14 +111,29 @@ if ! echo "$MODELS_JSON" | jq -e '.data|length>0' >/dev/null 2>&1; then
 	echo; echo "SUMMARY: pass=$PASS fail=$FAIL skip=$SKIP"; exit 0
 fi
 
-# ---- R1: virtual alias published ---------------------------------------------
-for inst in ollama-cloud provider-b; do
-	if echo "$MODELS_JSON" | jq -e --arg id "$inst/smart/coding-auto" '.data[]|select(.id==$id)' >/dev/null 2>&1; then
-		ok "R1 publish $inst/smart/coding-auto"
-	else
-		bad "R1 publish $inst/smart/coding-auto" "not in /v1/models"
-	fi
-done
+# ---- R1: canonical identity on /v1/models; no qualified ids ------------------
+# The canonical "smart/<alias>" identity must appear EXACTLY once on
+# /v1/models even though every instance's auth publishes it (host registry
+# dedupes). The instance-scoped "<inst>/smart/<alias>" form is gone: not
+# listed, not registered, not routed.
+CANON_COUNT=$(echo "$MODELS_JSON" | jq '[.data[]|select(.id=="smart/coding-auto")]|length' 2>/dev/null || echo 0)
+if [ "$CANON_COUNT" = "1" ]; then
+	ok "R1a canonical smart/coding-auto published exactly once"
+else
+	bad "R1a canonical smart/coding-auto published exactly once" "count=$CANON_COUNT"
+fi
+QUALIFIED_COUNT=$(echo "$MODELS_JSON" | jq '[.data[]|select(.id|test("/smart/coding-auto$"))]|length' 2>/dev/null || echo 0)
+if [ "$QUALIFIED_COUNT" = "0" ]; then
+	ok "R1b no <inst>/smart/coding-auto on /v1/models"
+else
+	bad "R1b no <inst>/smart/coding-auto on /v1/models" "still listed: $QUALIFIED_COUNT"
+fi
+chat "$QUALIFIED_MODEL"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "R1c instance-qualified id rejected (status=$CHAT_STATUS)"
+else
+	bad "R1c instance-qualified id rejected" "unexpected 200: $(echo "$CHAT_BODY" | head -c 200)"
+fi
 
 # ---- R2: non-stream happy path -> first target --------------------------------
 chat "$ALIAS_MODEL"
@@ -226,12 +244,18 @@ fi
 throttle "$MOCK_A" all 0
 throttle "$MOCK_B" pb-key-1 0
 
-# ---- R11: unknown alias -> not found -------------------------------------------
+# ---- R11: unknown alias -> not found (canonical + qualified) -------------------
+chat "smart/nonexistent"
+if [ "$CHAT_STATUS" != 200 ]; then
+	ok "R11a unknown canonical alias rejected (status=$CHAT_STATUS)"
+else
+	bad "R11a unknown canonical alias rejected" "unexpected 200"
+fi
 chat "ollama-cloud/smart/nonexistent"
 if [ "$CHAT_STATUS" != 200 ]; then
-	ok "R11 unknown alias rejected (status=$CHAT_STATUS)"
+	ok "R11b qualified smart id rejected (status=$CHAT_STATUS)"
 else
-	bad "R11 unknown alias rejected" "unexpected 200"
+	bad "R11b qualified smart id rejected" "unexpected 200"
 fi
 
 # ---- R12: nested target through our own executor (self-hosted target) ----------

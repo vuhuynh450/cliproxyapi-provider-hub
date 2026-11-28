@@ -6,9 +6,21 @@ import (
 )
 
 // SmartModelPrefix namespaces virtual model aliases. The public model ID
-// published on each instance is "<instance>/smart/<alias>"; the executor
-// detects the "smart/" remainder after stripping the instance prefix.
+// published on every instance credential is the canonical "smart/<alias>"
+// (instance-independent); the router resolves it without an instance
+// prefix. Instance-qualified "<inst>/smart/<alias>" ids are not virtual —
+// they are treated as ordinary model ids.
 const SmartModelPrefix = "smart/"
+
+// Context policies accepted on a virtual-model alias (Adaptive Context
+// Routing). The empty policy is the legacy default: no context gating and
+// no metadata advertisement — pre-policy aliases behave exactly as before.
+const (
+	ContextPolicyLegacy   = ""
+	ContextPolicySafe     = "safe"
+	ContextPolicyAdaptive = "adaptive"
+	ContextPolicyCustom   = "custom"
+)
 
 // Routing is the smart-routing section of the config document:
 //
@@ -33,11 +45,21 @@ type Routing struct {
 }
 
 // VirtualModel is one routable alias ("smart/<alias>").
+//
+// ContextPolicy selects the context-gating behavior for the alias
+// (ContextPolicy* constants; "" = legacy, no gate). ContextWindow is only
+// meaningful under ContextPolicyCustom — it names the user-declared
+// window the gate enforces. OutputBudget is the default output budget
+// used when the client body does not declare one (allowed on every
+// policy; > 0 when set, required on custom).
 type VirtualModel struct {
-	Alias       string        `json:"alias"`
-	DisplayName string        `json:"display_name,omitempty"`
-	Enabled     bool          `json:"enabled"`
-	Targets     []RouteTarget `json:"targets,omitempty"`
+	Alias         string        `json:"alias"`
+	DisplayName   string        `json:"display_name,omitempty"`
+	ContextPolicy string        `json:"context_policy,omitempty"`
+	ContextWindow int64         `json:"context_window,omitempty"`
+	OutputBudget  int64         `json:"output_budget,omitempty"`
+	Enabled       bool          `json:"enabled"`
+	Targets       []RouteTarget `json:"targets,omitempty"`
 }
 
 // RouteTarget is one fallback step: the real published model id
@@ -52,7 +74,12 @@ type RouteTarget struct {
 	Model     string `json:"model"`
 	Provider  string `json:"provider,omitempty"`
 	Reasoning string `json:"reasoning,omitempty"`
-	Enabled   bool   `json:"enabled"`
+	// ContextWindow and MaxOutput are optional metadata overrides the
+	// resolver picks up when upstream/discovery metadata is missing or
+	// wrong (0 = no override).
+	ContextWindow int64 `json:"context_window,omitempty"`
+	MaxOutput     int64 `json:"max_output,omitempty"`
+	Enabled       bool  `json:"enabled"`
 }
 
 // RoutingSpec is the transport-neutral routing declaration: the shape the
@@ -66,17 +93,23 @@ type RoutingSpec struct {
 
 // VirtualModelSpec declares one alias inside a RoutingSpec.
 type VirtualModelSpec struct {
-	DisplayName string            `json:"display_name,omitempty"`
-	Disabled    bool              `json:"disabled,omitempty"`
-	Targets     []RouteTargetSpec `json:"targets"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ContextPolicy string `json:"context_policy,omitempty"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	OutputBudget  int64  `json:"output_budget,omitempty"`
+	Disabled      bool   `json:"disabled,omitempty"`
+
+	Targets []RouteTargetSpec `json:"targets"`
 }
 
 // RouteTargetSpec declares one target inside a VirtualModelSpec.
 type RouteTargetSpec struct {
-	Model     string `json:"model"`
-	Provider  string `json:"provider,omitempty"`
-	Reasoning string `json:"reasoning,omitempty"`
-	Disabled  bool   `json:"disabled,omitempty"`
+	Model         string `json:"model"`
+	Provider      string `json:"provider,omitempty"`
+	Reasoning     string `json:"reasoning,omitempty"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	MaxOutput     int64  `json:"max_output,omitempty"`
+	Disabled      bool   `json:"disabled,omitempty"`
 }
 
 // SpecOf renders the declarative spec for a built Routing (overlay
@@ -93,11 +126,19 @@ func SpecOf(r Routing) *RoutingSpec {
 		if vm == nil {
 			continue
 		}
-		vs := VirtualModelSpec{DisplayName: vm.DisplayName, Disabled: !vm.Enabled}
+		vs := VirtualModelSpec{
+			DisplayName:   vm.DisplayName,
+			ContextPolicy: vm.ContextPolicy,
+			ContextWindow: vm.ContextWindow,
+			OutputBudget:  vm.OutputBudget,
+			Disabled:      !vm.Enabled,
+		}
 		for _, t := range vm.Targets {
 			vs.Targets = append(vs.Targets, RouteTargetSpec{
 				Model: t.Model, Provider: t.Provider,
-				Reasoning: t.Reasoning, Disabled: !t.Enabled,
+				Reasoning:     t.Reasoning,
+				ContextWindow: t.ContextWindow, MaxOutput: t.MaxOutput,
+				Disabled: !t.Enabled,
 			})
 		}
 		spec.VirtualModels[alias] = vs
@@ -116,19 +157,29 @@ type rawRouting struct {
 }
 
 type rawVirtualModel struct {
-	DisplayName      string           `yaml:"display-name"`
-	DisplayNameSnake string           `yaml:"display_name"`
-	Enabled          *bool            `yaml:"enabled"`
-	Disabled         *bool            `yaml:"disabled"`
-	Targets          []rawRouteTarget `yaml:"targets"`
+	DisplayName        string           `yaml:"display-name"`
+	DisplayNameSnake   string           `yaml:"display_name"`
+	ContextPolicy      string           `yaml:"context-policy"`
+	ContextPolicySnake string           `yaml:"context_policy"`
+	ContextWindow      *int64           `yaml:"context-window"`
+	ContextWindowSnake *int64           `yaml:"context_window"`
+	OutputBudget       *int64           `yaml:"output-budget"`
+	OutputBudgetSnake  *int64           `yaml:"output_budget"`
+	Enabled            *bool            `yaml:"enabled"`
+	Disabled           *bool            `yaml:"disabled"`
+	Targets            []rawRouteTarget `yaml:"targets"`
 }
 
 type rawRouteTarget struct {
-	Model     string `yaml:"model"`
-	Provider  string `yaml:"provider"`
-	Reasoning string `yaml:"reasoning"`
-	Enabled   *bool  `yaml:"enabled"`
-	Disabled  *bool  `yaml:"disabled"`
+	Model              string `yaml:"model"`
+	Provider           string `yaml:"provider"`
+	Reasoning          string `yaml:"reasoning"`
+	ContextWindow      *int64 `yaml:"context-window"`
+	ContextWindowSnake *int64 `yaml:"context_window"`
+	MaxOutput          *int64 `yaml:"max-output"`
+	MaxOutputSnake     *int64 `yaml:"max_output"`
+	Enabled            *bool  `yaml:"enabled"`
+	Disabled           *bool  `yaml:"disabled"`
 }
 
 // hasEntries reports whether any virtual model is defined (raw or merged).
@@ -152,9 +203,17 @@ func routingSpecFromRaw(r rawRouting) *RoutingSpec {
 	}
 	spec := &RoutingSpec{Enabled: r.Enabled, VirtualModels: map[string]VirtualModelSpec{}}
 	for alias, vm := range merged {
-		vs := VirtualModelSpec{DisplayName: vm.DisplayName}
+		vs := VirtualModelSpec{
+			DisplayName:   vm.DisplayName,
+			ContextPolicy: vm.ContextPolicy,
+			ContextWindow: firstInt64(vm.ContextWindow, vm.ContextWindowSnake),
+			OutputBudget:  firstInt64(vm.OutputBudget, vm.OutputBudgetSnake),
+		}
 		if vs.DisplayName == "" {
 			vs.DisplayName = vm.DisplayNameSnake
+		}
+		if vs.ContextPolicy == "" {
+			vs.ContextPolicy = vm.ContextPolicySnake
 		}
 		if vm.Enabled != nil {
 			vs.Disabled = !*vm.Enabled
@@ -163,7 +222,11 @@ func routingSpecFromRaw(r rawRouting) *RoutingSpec {
 			vs.Disabled = true
 		}
 		for _, rt := range vm.Targets {
-			ts := RouteTargetSpec{Model: rt.Model, Provider: rt.Provider, Reasoning: rt.Reasoning}
+			ts := RouteTargetSpec{
+				Model: rt.Model, Provider: rt.Provider, Reasoning: rt.Reasoning,
+				ContextWindow: firstInt64(rt.ContextWindow, rt.ContextWindowSnake),
+				MaxOutput:     firstInt64(rt.MaxOutput, rt.MaxOutputSnake),
+			}
 			if rt.Enabled != nil {
 				ts.Disabled = !*rt.Enabled
 			}
@@ -175,6 +238,19 @@ func routingSpecFromRaw(r rawRouting) *RoutingSpec {
 		spec.VirtualModels[alias] = vs
 	}
 	return spec
+}
+
+// firstInt64 returns *a when set, else *b, else 0 — the kebab-case field
+// is listed first so it wins over the snake_case alias like the rest of
+// the raw-fold logic.
+func firstInt64(a, b *int64) int64 {
+	if a != nil {
+		return *a
+	}
+	if b != nil {
+		return *b
+	}
+	return 0
 }
 
 // buildRouting compiles the YAML routing section (spec form after raw
@@ -212,9 +288,8 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 			return Routing{}, nil, fmt.Errorf("%s: alias collides with instance id %q", field, alias)
 		}
 		// An alias must not shadow an upstream model any instance
-		// publishes (the alias would prefix-match "<instance>/smart/<x>"
-		// anyway, but a bare "smart/<alias>" lookup could launder a real
-		// model named identically — refuse the ambiguity).
+		// publishes: the canonical "smart/<alias>" lookup could launder
+		// a real model named identically — refuse the ambiguity.
 		for id, inst := range cfg.Instances {
 			for _, m := range inst.Models {
 				if m == alias {
@@ -223,7 +298,49 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 			}
 		}
 		displayName := strings.TrimSpace(vm.DisplayName)
-		v := &VirtualModel{Alias: alias, DisplayName: displayName, Enabled: !vm.Disabled}
+		// Context-policy contract (Adaptive Context Routing):
+		//   ""       legacy — no gate; both override fields must stay 0.
+		//   safe     eligibility: payload <= min context of the chain.
+		//   adaptive per-target eligibility; output_budget may pre-declare
+		//            the default client-side output budget.
+		//   custom   user-set context_window + output_budget (window >=
+		//            budget); context_window on any other policy is an
+		//            error since it would silently mis-advertise.
+		policy := strings.TrimSpace(vm.ContextPolicy)
+		switch policy {
+		case ContextPolicyLegacy, ContextPolicySafe, ContextPolicyAdaptive, ContextPolicyCustom:
+		default:
+			return Routing{}, nil, fmt.Errorf("%s: invalid context_policy %q (want %q, %q or %q)",
+				field, vm.ContextPolicy, ContextPolicySafe, ContextPolicyAdaptive, ContextPolicyCustom)
+		}
+		if vm.ContextWindow < 0 {
+			return Routing{}, nil, fmt.Errorf("%s: context_window must not be negative", field)
+		}
+		if vm.OutputBudget < 0 {
+			return Routing{}, nil, fmt.Errorf("%s: output_budget must not be negative", field)
+		}
+		if vm.ContextWindow > 0 && policy != ContextPolicyCustom {
+			return Routing{}, nil, fmt.Errorf("%s: context_window requires context_policy %q", field, ContextPolicyCustom)
+		}
+		if policy == ContextPolicyCustom {
+			if vm.ContextWindow <= 0 {
+				return Routing{}, nil, fmt.Errorf("%s: context_policy %q requires context_window > 0", field, ContextPolicyCustom)
+			}
+			if vm.OutputBudget <= 0 {
+				return Routing{}, nil, fmt.Errorf("%s: context_policy %q requires output_budget > 0", field, ContextPolicyCustom)
+			}
+			if vm.ContextWindow < vm.OutputBudget {
+				return Routing{}, nil, fmt.Errorf("%s: context_window must be >= output_budget", field)
+			}
+		}
+		v := &VirtualModel{
+			Alias:         alias,
+			DisplayName:   displayName,
+			ContextPolicy: policy,
+			ContextWindow: vm.ContextWindow,
+			OutputBudget:  vm.OutputBudget,
+			Enabled:       !vm.Disabled,
+		}
 		if len(vm.Targets) == 0 {
 			return Routing{}, nil, fmt.Errorf("%s: targets must not be empty", field)
 		}
@@ -235,8 +352,10 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 				return Routing{}, nil, fmt.Errorf("%s: model must not be empty", tfield)
 			}
 			// Nested/self-recursion guard: a target must resolve to a
-			// REAL model id — never another virtual alias, which only ever
-			// appears as "smart/<alias>" or "<instance>/smart/<alias>".
+			// REAL model id — never another virtual alias. The canonical
+			// form is "smart/<alias>"; "<instance>/smart/<alias>"-shaped
+			// ids are rejected too so a stale config can never embed an
+			// old qualified virtual id.
 			if strings.HasPrefix(model, SmartModelPrefix) ||
 				strings.Contains(model, "/"+SmartModelPrefix) ||
 				firstSegment(model) == "smart" {
@@ -255,7 +374,17 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 			if reasoning != "" && (len(reasoning) > 32 || strings.ContainsAny(reasoning, " \t\r\n")) {
 				return Routing{}, nil, fmt.Errorf("%s: invalid reasoning level %q", tfield, reasoning)
 			}
-			target := RouteTarget{Model: model, Provider: provider, Reasoning: reasoning, Enabled: !rt.Disabled}
+			if rt.ContextWindow < 0 {
+				return Routing{}, nil, fmt.Errorf("%s: context_window must not be negative", tfield)
+			}
+			if rt.MaxOutput < 0 {
+				return Routing{}, nil, fmt.Errorf("%s: max_output must not be negative", tfield)
+			}
+			target := RouteTarget{
+				Model: model, Provider: provider, Reasoning: reasoning,
+				ContextWindow: rt.ContextWindow, MaxOutput: rt.MaxOutput,
+				Enabled: !rt.Disabled,
+			}
 			// Dedup on the cooldown key: the same model under two
 			// providers is a legitimate pair; an exact duplicate is noise.
 			dedupKey := provider + "\x00" + model
@@ -296,8 +425,9 @@ func (r Routing) EnabledAliases() map[string]struct{} {
 	return out
 }
 
-// VirtualModelInfo renders the publishable model id for an alias under
-// one instance prefix: "<inst>/smart/<alias>".
-func VirtualModelID(instanceID, alias string) string {
-	return instanceID + "/" + SmartModelPrefix + alias
+// VirtualModelCanonicalID is the instance-independent public id of an
+// alias ("smart/<alias>"): every enabled instance's auth registers the
+// same identity, so callers address the alias without naming a backend.
+func VirtualModelCanonicalID(alias string) string {
+	return SmartModelPrefix + alias
 }

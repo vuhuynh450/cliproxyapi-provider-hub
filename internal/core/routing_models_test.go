@@ -33,8 +33,8 @@ func (c *scriptedModelCaller) call(method string, _ any) (json.RawMessage, error
 func (c *scriptedModelCaller) count() int64 { return atomic.LoadInt64(&c.calls) }
 
 // TestRoutingCandidateModels exercises the host.auth.models merge:
-// union by model id, distinct sorted providers, smart alias exclusion,
-// ordering, TTL caching and the reconfigure reset.
+// union by model id, distinct sorted providers, canonical smart alias
+// exclusion, ordering, TTL caching and the reconfigure reset.
 func TestRoutingCandidateModels(t *testing.T) {
 	host := newFakeHost(t)
 	caller := &scriptedModelCaller{raw: json.RawMessage(`{"credentials":[
@@ -53,12 +53,16 @@ func TestRoutingCandidateModels(t *testing.T) {
 	if got := caller.lastMethod.Load().(string); got != upstream.MethodHostAuthModels {
 		t.Fatalf("method = %q", got)
 	}
-	// Merged + sorted: smart ids gone, providers unioned + sorted.
+	// Merged + sorted: only the canonical "smart/" id is dropped — the
+	// instance-qualified "smart/" shapes are ordinary model ids and stay
+	// routing candidates; providers are unioned + sorted.
 	want := []management.RoutingModel{
 		{ID: "gpt-4o", Providers: []string{"copilot", "oauth"}},
 		{ID: "inst-a/m1", Providers: []string{"copilot", "provider-hub"}},
 		{ID: "inst-a/m2", Providers: []string{"provider-hub"}},
+		{ID: "inst-a/smart/coding", Providers: []string{"provider-hub"}},
 		{ID: "inst-b/m9", Providers: []string{"provider-hub"}},
+		{ID: "weird/smart/inside", Providers: []string{"copilot"}},
 	}
 	if len(models) != len(want) {
 		t.Fatalf("models = %+v", models)

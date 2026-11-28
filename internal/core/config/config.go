@@ -63,6 +63,9 @@ type Config struct {
 	// Routing carries the smart-routing section (Phase-1 PoC):
 	// virtual-model aliases with prioritized fallback targets.
 	Routing Routing
+	// Analytics carries the usage-analytics section (collection toggles,
+	// retention and queue bounds; see analytics.go for defaults).
+	Analytics Analytics
 }
 
 // IssueLevelInfo marks expected, informational notes the UI should not
@@ -87,6 +90,7 @@ type rawConfig struct {
 	Priority  *int                   `yaml:"priority"`
 	Instances map[string]rawInstance `yaml:"instances"`
 	Routing   rawRouting             `yaml:"routing"`
+	Analytics rawAnalytics           `yaml:"analytics"`
 }
 
 type rawInstance struct {
@@ -120,6 +124,7 @@ type rawInstance struct {
 
 var knownTopLevelKeys = map[string]struct{}{
 	"enabled": {}, "priority": {}, "instances": {}, "store": {}, "routing": {},
+	"analytics": {},
 }
 
 // Adapter identifiers. AdapterOpenAICompat is the canonical generic
@@ -200,7 +205,7 @@ func ParseRefreshInterval(v string) (time.Duration, error) {
 // Parse decodes and validates the config_yaml document. A nil/empty or
 // empty-mapping document yields an empty (but valid) config.
 func Parse(data []byte) (Config, []Issue, error) {
-	cfg := Config{Instances: map[string]*Instance{}}
+	cfg := Config{Instances: map[string]*Instance{}, Analytics: defaultAnalytics()}
 	var issues []Issue
 
 	trimmed := strings.TrimSpace(string(data))
@@ -255,6 +260,10 @@ func Parse(data []byte) (Config, []Issue, error) {
 	}
 	cfg.Routing = routing
 	issues = append(issues, routingIssues...)
+
+	analytics, analyticsIssues := buildAnalytics(r.Analytics)
+	cfg.Analytics = analytics
+	issues = append(issues, analyticsIssues...)
 
 	return cfg, issues, nil
 }

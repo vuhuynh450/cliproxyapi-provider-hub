@@ -135,6 +135,55 @@ mục "Chưa hỗ trợ" = cần work item nếu bạn cần tính năng đó.
   host đều bị reject; một upstream hợp lệ thật hiếm khi cần các dạng này —
   viết lại dạng chuẩn (`https://1.2.3.4`) hoặc hostname.
 
+## Usage analytics (v0.8.0)
+
+- **Missing usage không được ước lượng** — upstream không trả object
+  `usage` thì attempt ghi `usage_completeness = missing` và token = NULL.
+  Tổng token trên dashboard là **lower bound**; coverage card cho biết tỷ
+  lệ attempt có dữ liệu.
+- **Không trộn host native usage** — `observability.usage` của
+  CLIProxyAPI là host-level/in-memory và **không emit record** cho smart
+  routing (nested plugin executor bị suppress trên SDK 8.1.4). Analytics
+  của Provider Hub là nguồn duy nhất cho tab `Sử dụng token`; số liệu sẽ
+  khác `/observability/usage` (by design).
+- **Retention xóa detail, chưa có daily aggregate (MVP)** — mặc định
+  90 ngày (`retention-days`); dữ liệu cũ hơn bị xóa khỏi DB, không được
+  cộng dồn vào bảng tổng. Preset "Tất cả thời gian còn được lưu" bị chặn
+  bởi `oldest_retained_at` (UI hiển thị mốc này).
+- **Timezone bucket theo offset tại `from`** — timestamps lưu UTC; cửa
+  sổ spanning DST có thể lệch ranh giới bucket 1 giờ ở các vùng có DST.
+  API trả `timezone` + `granularity` đã resolve để UI hiển thị đúng.
+- **Streaming usage phụ thuộc upstream** — normalizer merge last-wins
+  field-wise trên mọi event có `usage`; upstream chỉ trả usage khi
+  `stream_options.include_usage` (host executor đã inject cho
+  openai-compat) hoặc theo contract riêng. Event không có usage giữa
+  stream không reset accumulator.
+- **Đổi tên alias tách lịch sử** — `virtual_model_id` là model ID client
+  gọi (`smart/<alias>`); rename tạo ID mới. Xóa rồi tạo lại cùng alias →
+  cùng ID → lịch sử nhập lại (by design). Row lịch sử legacy
+  `<inst>/smart/<alias>` được normalize về canonical khi đọc (v0.8.0) nếu
+  alias còn trong config; alias đã xóa khỏi config thì history giữ raw
+  ID.
+- **`db_size_bytes` chỉ tính file DB chính** (không cộng `-wal`/`-shm`);
+  dung lượng thực trên đĩa lớn hơn một chút trong lúc WAL chưa
+  checkpoint.
+- **Target đã xóa vẫn hiện** — snapshot target/reasoning tại attempt
+  start; muốn "dọn" lịch sử cũ phải chờ retention.
+- **Queue đầy → drop có đếm** (`dropped_records`), UI banner cảnh báo;
+  DB lỗi → `write_errors` + retry, dữ liệu có thể thiếu cho tới khi DB
+  ghi được. Analytics không bao giờ làm fail inference.
+- **Crash/restart** — request còn `in_progress` được đánh `interrupted`
+  lúc startup; batch chưa flush (≤1s) có thể mất. Drop/flush counters
+  hiển thị trong `/usage/status`.
+- **DB nằm trong auth-dir** (`provider-hub.usage.db`) — backup/restore
+  auth-dir là backup luôn analytics; xóa file DB không ảnh hưởng routing
+  (chỉ mất lịch sử). SQLite pure-Go làm `.so` tăng ~10MB.
+- **CSV cap 50k dòng/export** và range export ≤ 90 ngày — vượt → 400
+  `export_too_large`/`bad_range`; dùng filter hẹp hơn hoặc chia khoảng.
+- **Request history chỉ lưu metadata** — không có prompt/completion/
+  tool args/results/credentials; không thể xem lại nội dung request từ
+  analytics.
+
 ## Misc
 
 - **`quota.reset` → 501**; `quota.fetch` chỉ trả flattened numeric metrics

@@ -62,10 +62,42 @@ Nhóm check (tên = `ok "Tx…"` trong script):
 | T12 | Provider Manager: GET /instances, 401 unauthed, SSRF rejects (×3), masking, add→publish→call, disable/enable (kể cả config-owned), delete (a0,f,e1,e2,e3,g,a,a2,a3,b,c,h,h2,d) |
 | T13 | stream model rewrite; mid-stream error frame (không `[DONE]` giả); SKIP: `/v1/responses`+`/v1/messages` path, host reload giữ UI-instances (a,b,b2,c,d) |
 | T14 | concurrency 24 req (0 cross-leak, cả 2 key), client-abort → upstream close, `plugin.reconfigure` thật qua PATCH config, invalid reconfigure → retract+restore, `count_tokens`, `quota.fetch` (a,a2,a3,b,c,c2,d,d2,e,f) |
+| T18 | usage analytics: status healthy, non-stream 3/3/6, stream count-once, fallback 1req/2att/1missing, CSV headers/BOM/no-secrets, validation 400/404-or-405 (a–f) |
+
+Kết quả gần nhất (v0.8.0, host 8.1.4 PoC): `integration.sh` **106 pass /
+2 fail / 1 skip** — 2 fail là flake fixture `cc-pause` stateful (T17m1,
+T17e — documented, mock :9903 giữ state giữa các run; T17e cũng có thể
+fail do mock plan giữ `pro` từ run trước), skip T13d có chủ đích.
+`staging.sh` **12/12** (S1–S7 + S-final no panic).
 
 Harness env: `HOST_PORT=18317`, `MOCK_A/B`, `CLIENT_KEY=poc-client-key`,
 `MGMT_KEY=poc-mgmt-key`, `AUTH_DIR`, `RUNTIME_DIR`, `RUNTIME_POLL=60`,
 `PLUGIN_WAIT=30`.
+
+### Usage analytics tests (v0.8.0)
+
+- Unit: `go test ./internal/core/usage` (normalize/store/query/collector/
+  csv/concurrency; `-race` cho 50-goroutine).
+- Router: `go test ./internal/core/router -run Usage` (scenarios A–H:
+  single, fallback, both-attempts, cached+reasoning, stream
+  usage-only/cumulative/fragmented/missing/cancel/error/duplicate,
+  snapshot identity, nil observer).
+- Management: `go test ./internal/management -run 'Usage'` (7 route,
+  filter/timezone/cursor validation, CSV headers/too-large, backend
+  unavailable).
+- UI helpers: `node poc/tests/ui_usage.mjs` (45 cases: token format,
+  range params, color hash, CSV filename, payload shapes).
+- Embedded layout: `node poc/tests/ui_layout_shell.mjs` (412 checks —
+  framed shell giả lập CPAMC, scroll owner/chrome band/full-width/no
+  overflow trên 6 viewport, framed+standalone, light+dark; cần Playwright
+  và PoC host :18317).
+- Canonical model IDs: `node poc/tests/ui_canonical_ids.mjs` (Routing
+  Card chỉ 1 canonical `smart/<alias>` + Copy, không legacy section/count;
+  usage tab không còn text `<inst>/smart/`; cần Playwright + PoC host).
+- Integration: `T18a–f` trong `poc/tests/integration.sh` chạy trên host
+  PoC + mocks (yêu cầu plugin v0.8.0+). Chạy **tuần tự** — không chạy 2
+  `go test` cùng lúc (`TestConnectCallbackErrorBody` bind `:5959` có
+  thể flake, retry xanh).
 
 ## `poc/run_poc.sh` modes
 

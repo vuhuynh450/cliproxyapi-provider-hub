@@ -18,9 +18,9 @@ MOCK_B="${MOCK_B:-http://127.0.0.1:9902}"
 CLIENT_KEY="${CLIENT_KEY:-poc-client-key}"
 MGMT_KEY="${MGMT_KEY:-poc-mgmt-key}"
 
-ALIAS="ollama-cloud/smart/coding-auto"
-ALIAS_STREAM="ollama-cloud/smart/stream-guard"
-ALIAS_PIN="ollama-cloud/smart/pinned"
+ALIAS="smart/coding-auto"
+ALIAS_STREAM="smart/stream-guard"
+ALIAS_PIN="smart/pinned"
 
 PASS=0; FAIL=0; SKIP=0
 declare -a RESULTS=()

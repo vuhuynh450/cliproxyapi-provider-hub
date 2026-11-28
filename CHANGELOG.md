@@ -4,6 +4,110 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-11-28
+
+### Added
+
+- **Smart Routing Usage Analytics — tab `Sử dụng token`.** Per-attempt
+  token accounting cho mọi virtual model: input/output/cached/reasoning
+  (OpenAI semantics, canonical total = input + output), request/attempt
+  counts, fallback ratio, missing-usage coverage, duration. Kể cả stream
+  (sniff `usage` cuối từ `host.model.stream_read` trong pump, không đổi
+  bytes gửi client). Observer thuần: lỗi analytics không làm inference
+  fail; `Options.Usage` nil = zero overhead; không double count
+  virtual/actual.
+- **Persistence**: SQLite pure-Go (`modernc.org/sqlite`) tại
+  `<auth-dir>/provider-hub.usage.db` (WAL, busy_timeout, 0600) — sống
+  sót restart, idempotent write (`attempt_id = request_id:index`),
+  crash → `interrupted`, retention mặc định 90 ngày (async bounded
+  writer + dropped-record counter + banner cảnh báo).
+- **Management API** (GET-only, auth management key):
+  `/usage/{status,summary,timeseries,virtual-models,models,requests,
+  export}` — filter `from/to/timezone/virtual_model/target_model/
+  provider/status`, cursor pagination, parameterized SQL, CSV export
+  UTF-8 BOM + formula-injection guard + cap 50k rows.
+- **UI**: tab `Sử dụng token` với stat cards (token/request/input/
+  output + cached/reasoning/success/fallback/missing/coverage),
+  stacked time-series per target model (inline SVG, no CDN), virtual ↔
+  actual breakdown, request history + attempt expansion, preset date
+  filters (browser timezone), auto-refresh 30s khi tab active, empty/
+  partial/error states, i18n en+vi, light/dark, responsive.
+- **Config** `analytics:` (optional): `enabled` (default true),
+  `retention-days` (1–3650, default 90), `queue-size` (1024–65536,
+  default 8192), `db-path` (default `<auth-dir>/provider-hub.usage.db`).
+
+### Removed — breaking change
+
+- **Legacy Virtual Model IDs.** `<instance>/smart/<alias>` không còn là
+  ID virtual model; chỉ canonical `smart/<alias>` được publish và
+  resolve. Request tới legacy ID coi như model thường (404 nếu upstream
+  không có). Migrate client trước khi deploy — xem
+  `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md`.
+  - Bỏ `config.VirtualModelID`, publish legacy trên `model.for_auth`,
+    nhánh resolve instance-prefixed + `model_instance_mismatch`,
+    `legacy_ids`/`public_ids` legacy trong `/routing`, và section
+    `ID tương thích cũ` trong Routing Card (chỉ còn canonical + Copy).
+  - OpenCode export giờ sinh `smart/<alias>` /
+    `cliproxy/smart/<alias>` ở mọi mode.
+  - Usage Analytics normalize `<inst>/smart/<alias>` → `smart/<alias>`
+    ở lớp truy vấn khi alias còn trong config (kể cả disabled): dữ liệu
+    gốc không đổi, không double count, filter match cả hai dạng.
+  - Actual upstream IDs `<inst>/<model>` (kể cả `<inst>/smart/x` là tên
+    upstream thật) giữ nguyên.
+  - 3 catalog canonical tests trước đây `t.Skip` đã bật và pass;
+    `dedupeVirtualModels` trên `catalog.All` đảm bảo canonical không
+    lặp per-instance trong `model.static`.
+  - Fix kèm: `pushSweep` không ghi đè `disabled:true` lên file vừa
+    được enable (race Sync→OnChange) và skip file của instance disabled.
+
+### Fixed
+
+- **Embedded layout inside CPAMC** — the plugin header no longer
+  overlays charts/content and content can no longer paint above it: the
+  document is locked (`html/body overflow:hidden`), `.top` is normal
+  flow, and `.page` is the single scroll owner; the host-chrome offset
+  is measured from the real covered band (`frameElement` geometry) with
+  ResizeObserver + parent scroll/resize, so a responsive CPAMC header
+  (55–80px) stays correct. The dashboard lost its `max-width:1280px`
+  wrapper and now fills the whole content area on every tab; `.tswitch`
+  no longer inflates the root scroll height. See
+  `docs/UI_EMBED_LAYOUT.md`.
+
+### Fixed (test harness)
+
+- `poc/mocks`: stream trả `finish_reason:stop` trước usage chunk (host
+  8.1.4 bắt finish_reason trước `[DONE]` — trước đó mọi stream mock kết
+  thúc bằng error-doc giả của host).
+
+### Notes
+
+- **Không đăng ký `usage_plugin`/không dùng `usage.handle`**: host 8.1.4
+  suppress record cho nested plugin-executor calls (smart routing) và
+  record ở host-level không đủ metadata per-attempt — nguồn authoritative
+  là usage trong response từng attempt (xem `docs/USAGE_ANALYTICS_RESEARCH.md`).
+- WIP test files cho 2 feature chưa hoàn thành (adaptive-context router
+  tests, cliproxy response-interceptor tests) được gate bằng build tag
+  `wip`; `TestVirtualMetaModalities` (capability suppression) vẫn
+  `t.Skip` vì capability lane chưa nối — bảo toàn code, không liên quan
+  release này (chi tiết `docs/USAGE_ANALYTICS_TEST_REPORT.md`).
+
+## [0.7.1] - 2026-11-27
+
+### Fixed
+
+- **OpenCode export drawer Base URL is now prefilled from the CPAMC
+  session.** CPAMC persists `apiBase` in the same obfuscated
+  `localStorage["cli-proxy-auth"]` blob the UI already decodes for the
+  management key (`apiBase` is stored even without "Remember password").
+  The drawer now uses `ph_oc_pref.base || cpamcApiBase() || ""`, so the
+  URL shown in CPAMC's "Trạng thái kết nối" card (e.g.
+  `https://cliproxyapi.vuhuynh.top`) is filled automatically; the field
+  remains editable, and the backend still normalizes `/v1` once.
+- Restored the OpenCode export drawer and the `GET /routing/opencode`
+  endpoint (`internal/core/opencode.go`) that were lost from the working
+  tree after the 0.7.0 build. Output is byte-for-byte parity with the
+  0.7.0 binary for the same alias/base URL (verified on the PoC host).
+
 ## [0.4.1] - 2026-11-27
 
 ### Fixed

@@ -85,10 +85,10 @@ plugins:
           # Empty models -> publishes the whole discovered /api/tags set.
           # Clamped to the 30s minimum (same as ollama-cloud).
           refresh-interval: 3s
-      # Smart routing (Phase-1 PoC): virtual aliases publish as
-      # "<instance>/smart/<alias>" on every instance credential; each
-      # request walks the ordered target list through host.model.execute*
-      # (fallback until the first emitted chunk; 429/5xx -> 30s cooldown).
+      # Smart routing (Phase-1 PoC): virtual aliases publish the canonical
+      # "smart/<alias>" id on every instance credential; each request walks
+      # the ordered target list through host.model.execute* (fallback until
+      # the first emitted chunk; 429/5xx -> 30s cooldown).
       routing:
         virtual-models:
           coding-auto:

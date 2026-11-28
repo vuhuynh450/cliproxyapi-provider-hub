@@ -28,7 +28,7 @@ routing:
 `
 
 // TestSmartModelsPublished verifies model.for_auth exposes the virtual
-// alias under its instance prefix.
+// alias under its canonical "smart/<alias>" id (no instance prefix).
 func TestSmartModelsPublished(t *testing.T) {
 	host := newFakeHost(t)
 	s := newService(t, host, &fakeUpstream{}, true)
@@ -41,7 +41,7 @@ func TestSmartModelsPublished(t *testing.T) {
 	for _, m := range res.Models {
 		ids = append(ids, m.ID)
 	}
-	if !contains(ids, "inst-a/smart/coding-auto") {
+	if !contains(ids, "smart/coding-auto") {
 		t.Fatalf("virtual alias missing from for_auth models: %v", ids)
 	}
 	if !contains(ids, "inst-a/m1") {
@@ -71,8 +71,8 @@ func TestSmartExecuteWiresModelCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := s.Execute(context.Background(), ExecRequest{
-		AuthID: "a", Model: "inst-a/smart/coding-auto",
-		Payload:        []byte(`{"model":"inst-a/smart/coding-auto","messages":[]}`),
+		AuthID: "a", Model: "smart/coding-auto",
+		Payload:        []byte(`{"model":"smart/coding-auto","messages":[]}`),
 		StorageJSON:    []byte(`{"type":"provider-hub","instance":"inst-a","upstream_key":"ka-1"}`),
 		AuthAttributes: map[string]string{"instance": "inst-a"},
 		HostCallbackID: "cb-9",
@@ -100,7 +100,7 @@ func TestSmartExecuteWiresModelCaller(t *testing.T) {
 		!strings.Contains(string(body), `"model":"inst-a/m1"`) {
 		t.Fatalf("forwarded body: %s", body)
 	}
-	if !strings.Contains(string(resp.Payload), `"model":"inst-a/smart/coding-auto"`) {
+	if !strings.Contains(string(resp.Payload), `"model":"smart/coding-auto"`) {
 		t.Fatalf("response model must be rewritten to the alias: %s", resp.Payload)
 	}
 }
@@ -114,7 +114,7 @@ func TestSmartNilCallerUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := s.Execute(context.Background(), ExecRequest{
-		AuthID: "a", Model: "inst-a/smart/coding-auto",
+		AuthID: "a", Model: "smart/coding-auto",
 		Payload:        []byte(`{"model":"x"}`),
 		StorageJSON:    []byte(`{"type":"provider-hub","instance":"inst-a","upstream_key":"ka-1"}`),
 		AuthAttributes: map[string]string{"instance": "inst-a"},

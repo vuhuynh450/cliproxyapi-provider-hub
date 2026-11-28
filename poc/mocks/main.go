@@ -917,6 +917,15 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request, req chatRequest,
 		if flusher != nil {
 			flusher.Flush()
 		}
+	} else {
+		// Host v8.1.4 enforces a finish_reason on openai streams before
+		// [DONE]; real upstreams send it on the last content chunk. Emit
+		// the canonical terminal chunk so the mock stops fabricating the
+		// "stream closed before any chunk carried finish_reason" error.
+		sendChoiceChunk(w, flusher, req.Model, map[string]any{
+			"delta":         map[string]any{},
+			"finish_reason": "stop",
+		})
 	}
 	if streamWantsUsage(req.StreamOptions) {
 		usageChunk := map[string]any{

@@ -1,17 +1,21 @@
 # Smart Model Routing — Virtual Model Aliases (v0.3.0)
 
-Một plugin duy nhất. Virtual model alias (`<instance>/smart/<alias>`) được
-publish trên `/v1/models` như model thật; mỗi request tới alias đi theo danh
+Một plugin duy nhất. Virtual model alias (`smart/<alias>` — ID canonical
+độc lập với instance, không còn prefix `<instance>`) được publish trên
+`/v1/models` như model thật; mỗi request tới alias đi theo danh
 sách target **theo thứ tự ưu tiên** qua `host.model.execute{,_stream}` — tức
 đi qua conductor native của CLIProxyAPI (credential selection, per-auth
 cooldown, quota) thay vì tự gọi upstream.
 
 ## Khái niệm
 
-- **Alias**: tên kebab-case (`coding-auto`). Public id: `<instance>/smart/<alias>`
-  publish trên **mọi** credential provider-hub → borrowed-auth SPOF giảm (outer
-  hop mượn một auth bất kỳ đang healthy).
-- **Targets**: danh sách có thứ tự của model id thật (vd `devin/swe-2-1`,
+- **Alias**: tên kebab-case (`coding-auto`). Public id: `smart/<alias>`
+  (canonical, một ID duy nhất). ID đó được **mọi** credential provider-hub
+  đăng ký → borrowed-auth SPOF giảm (outer hop mượn một auth bất kỳ đang
+  healthy). Legacy `<instance>/smart/<alias>` đã bị xóa ở v0.8.0 — xem
+  `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md`.
+- **Targets**: danh sách có thứ tự của model id thật, **giữ nguyên
+  instance prefix** (vd `devin/swe-2-1`,
   `commandcode/deepseek/deepseek-v4.1-flash`). Không round-robin, không giới
   hạn số lượng; thêm `provider` để pin `forced_provider` khi model id trùng
   trên nhiều provider.
@@ -86,16 +90,16 @@ Model id = id trên `/v1/models` của host (đã gồm prefix). Ví dụ `openc
     "cliproxy": {
       "options": { "baseURL": "http://<host>:8317/v1", "apiKey": "..." },
       "models": {
-        "coding-auto": { "id": "devin-user-1/smart/coding-auto" }
+        "smart/coding-auto": { "id": "smart/coding-auto" }
       }
     }
   }
 }
 ```
 
-→ dùng `cliproxy/coding-auto` trong OpenCode. Publish id dạng
-`<instance>/smart/<alias>`; xem `GET /v1/models` trên host để lấy id chính
-xác theo instance đang có.
+→ dùng `cliproxy/smart/coding-auto` trong OpenCode. Publish id luôn là
+canonical `smart/<alias>` (một ID duy nhất cho mỗi virtual model); xem
+`GET /v1/models` trên host để lấy id chính xác.
 
 ## Deploy production (host v8.1.4, docker eceasy/cli-proxy-api)
 

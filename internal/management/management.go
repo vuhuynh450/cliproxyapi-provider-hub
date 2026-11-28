@@ -112,6 +112,22 @@ const (
 	// — the target datalist of the routing UI. Virtual aliases are
 	// excluded server-side (nested routing is not allowed).
 	RoutingModelsPath = RoutingPath + "/models"
+	// RoutingOpenCodePath renders (GET) the OpenCode V2 provider config
+	// fragment for one alias (?alias=&provider=&baseURL=).
+	RoutingOpenCodePath = RoutingPath + "/opencode"
+
+	// Usage analytics read endpoints (all GET). Shared query params:
+	// from,to (RFC3339 or YYYY-MM-DD), timezone (IANA), virtual_model,
+	// target_model, provider, status. See usage.go for per-route params.
+	usagePathBase          = routePrefix + "/usage"
+	UsageStatusPath        = usagePathBase + "/status"
+	UsageSummaryPath       = usagePathBase + "/summary"
+	UsageTimeseriesPath    = usagePathBase + "/timeseries"
+	UsageVirtualModelsPath = usagePathBase + "/virtual-models"
+	UsageModelsPath        = usagePathBase + "/models"
+	UsageRequestsPath      = usagePathBase + "/requests"
+	UsageExportPath        = usagePathBase + "/export"
+
 	// UIResourcePath is the public embedded UI resource.
 	UIResourcePath = "/ui"
 
@@ -227,11 +243,14 @@ type InstanceKeysRequest struct {
 // RoutingTargetRequest declares one fallback target inside an alias
 // request. Enabled defaults to true when absent (matching config spec
 // semantics); the persisted overlay form carries `disabled` instead.
+// ContextWindow/MaxOutput are optional metadata overrides (0 = none).
 type RoutingTargetRequest struct {
-	Model     string `json:"model"`
-	Provider  string `json:"provider,omitempty"`
-	Reasoning string `json:"reasoning,omitempty"`
-	Enabled   *bool  `json:"enabled,omitempty"`
+	Model         string `json:"model"`
+	Provider      string `json:"provider,omitempty"`
+	Reasoning     string `json:"reasoning,omitempty"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	MaxOutput     int64  `json:"max_output,omitempty"`
+	Enabled       *bool  `json:"enabled,omitempty"`
 }
 
 // disabled folds the API's enabled field into the spec form's flag.
@@ -239,28 +258,44 @@ func (t RoutingTargetRequest) disabled() bool { return t.Enabled != nil && !*t.E
 
 // RoutingAliasRequest is the JSON body of POST /routing/aliases: a whole
 // virtual-model declaration. Enabled defaults to true when absent.
+// ContextPolicy is one of "", "safe", "adaptive", "custom" ("" = legacy,
+// no context gate); context_window is only valid on custom, which also
+// requires output_budget. CapabilityPolicy is one of "", "safe",
+// "adaptive" ("" = legacy; declared now, enforced by a later pass). The
+// semantic checks run in config.BuildRouting.
 type RoutingAliasRequest struct {
-	Alias       string                 `json:"alias"`
-	DisplayName string                 `json:"display_name,omitempty"`
-	Enabled     *bool                  `json:"enabled,omitempty"`
-	Targets     []RoutingTargetRequest `json:"targets"`
+	Alias            string                 `json:"alias"`
+	DisplayName      string                 `json:"display_name,omitempty"`
+	ContextPolicy    string                 `json:"context_policy,omitempty"`
+	ContextWindow    int64                  `json:"context_window,omitempty"`
+	OutputBudget     int64                  `json:"output_budget,omitempty"`
+	CapabilityPolicy string                 `json:"capability_policy,omitempty"`
+	Enabled          *bool                  `json:"enabled,omitempty"`
+	Targets          []RoutingTargetRequest `json:"targets"`
 }
 
 // RoutingAliasPatch is the JSON body of PUT /routing/aliases (alias via
 // ?alias= or "alias"). Nil fields keep their current value; a non-nil
-// Targets replaces the whole target list.
+// Targets replaces the whole target list. A ContextPolicy or
+// CapabilityPolicy pointer to "" clears the policy back to legacy.
 type RoutingAliasPatch struct {
-	Alias       string                  `json:"alias"`
-	DisplayName *string                 `json:"display_name,omitempty"`
-	Enabled     *bool                   `json:"enabled,omitempty"`
-	Targets     *[]RoutingTargetRequest `json:"targets,omitempty"`
+	Alias            string                  `json:"alias"`
+	DisplayName      *string                 `json:"display_name,omitempty"`
+	ContextPolicy    *string                 `json:"context_policy,omitempty"`
+	ContextWindow    *int64                  `json:"context_window,omitempty"`
+	OutputBudget     *int64                  `json:"output_budget,omitempty"`
+	CapabilityPolicy *string                 `json:"capability_policy,omitempty"`
+	Enabled          *bool                   `json:"enabled,omitempty"`
+	Targets          *[]RoutingTargetRequest `json:"targets,omitempty"`
 }
 
 // empty reports whether the patch carries no mutable field (alias-only or
 // entirely empty bodies are rejected so a fat-fingered PUT cannot be
 // mistaken for a no-op update).
 func (p *RoutingAliasPatch) empty() bool {
-	return p.DisplayName == nil && p.Enabled == nil && p.Targets == nil
+	return p.DisplayName == nil && p.ContextPolicy == nil &&
+		p.ContextWindow == nil && p.OutputBudget == nil &&
+		p.CapabilityPolicy == nil && p.Enabled == nil && p.Targets == nil
 }
 
 // RoutingToggleRequest is the JSON body of PUT /routing.
@@ -275,6 +310,48 @@ type RoutingToggleRequest struct {
 type RoutingModel struct {
 	ID        string   `json:"id"`
 	Providers []string `json:"providers"`
+}
+
+// OpenCodeWarning is one caveat attached to an OpenCode export. Code is
+// a stable machine key; Message is the human-readable detail.
+type OpenCodeWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// OpenCodeExportMeta mirrors the alias's advertised metadata (the same
+// record /v1/models publishes): each value carries its provenance.
+type OpenCodeExportMeta struct {
+	Context          int64    `json:"context,omitempty"`
+	ContextSource    string   `json:"context_source,omitempty"`
+	Output           int64    `json:"output,omitempty"`
+	OutputSource     string   `json:"output_source,omitempty"`
+	InputModalities  []string `json:"input_modalities,omitempty"`
+	OutputModalities []string `json:"output_modalities,omitempty"`
+	Tools            bool     `json:"tools"`
+	Confidence       string   `json:"confidence"`
+	Advertised       bool     `json:"advertised"`
+}
+
+// OpenCodeExport is the OpenCode V2 config fragment for one routing
+// alias: the model config to merge into opencode.json, the providers
+// fragment, and the fully rendered provider block when a base URL is
+// given.
+type OpenCodeExport struct {
+	Alias            string             `json:"alias"`
+	DisplayName      string             `json:"display_name"`
+	PublicModelID    string             `json:"public_model_id"`
+	QualifiedModelID string             `json:"qualified_model_id"`
+	ProviderID       string             `json:"provider_id"`
+	BaseURL          string             `json:"base_url"`
+	EnvVar           string             `json:"env_var"`
+	ModelsPath       string             `json:"models_path"`
+	Metadata         OpenCodeExportMeta `json:"metadata"`
+	ModelConfig      map[string]any     `json:"model_config"`
+	ModelsFragment   map[string]any     `json:"models_fragment"`
+	FullConfig       map[string]any     `json:"full_config"`
+	Published        bool               `json:"published"`
+	Warnings         []OpenCodeWarning  `json:"warnings"`
 }
 
 // Normalize folds kebab-case aliases.
@@ -359,6 +436,9 @@ type Backend interface {
 	// filtered out. 502 host_models_unavailable when the host callback
 	// fails; a nil host channel yields an empty list.
 	RoutingCandidateModels() ([]RoutingModel, error)
+	// OpenCodeExport renders the OpenCode V2 config fragment for one
+	// alias (?alias=&provider=&baseURL=).
+	OpenCodeExport(alias, provider, baseURL string) (*OpenCodeExport, error)
 }
 
 // Routes returns the management registration: authenticated JSON routes
@@ -390,6 +470,14 @@ func Routes() Registration {
 			{Method: http.MethodPut, Path: RoutingAliasesPath, Description: "update an alias (?alias=)"},
 			{Method: http.MethodDelete, Path: RoutingAliasesPath, Description: "delete an alias (?alias=)"},
 			{Method: http.MethodGet, Path: RoutingModelsPath, Description: "host-registered target models for routing targets"},
+			{Method: http.MethodGet, Path: RoutingOpenCodePath, Description: "OpenCode V2 config fragment for one alias (?alias=&provider=&baseURL=)"},
+			{Method: http.MethodGet, Path: UsageStatusPath, Description: "usage analytics collector health (enabled/healthy/retention/queue)"},
+			{Method: http.MethodGet, Path: UsageSummaryPath, Description: "usage totals + coverage over a filtered window (?from=&to=&timezone=&...)"},
+			{Method: http.MethodGet, Path: UsageTimeseriesPath, Description: "usage time series per target model (?granularity=auto|hour|day)"},
+			{Method: http.MethodGet, Path: UsageVirtualModelsPath, Description: "usage aggregated per virtual model with target breakdown"},
+			{Method: http.MethodGet, Path: UsageModelsPath, Description: "usage aggregated per target model+provider (?virtuals=1 adds virtual breakdown)"},
+			{Method: http.MethodGet, Path: UsageRequestsPath, Description: "paginated request history with attempts (?limit=1..200&cursor=)"},
+			{Method: http.MethodGet, Path: UsageExportPath, Description: "CSV export (?kind=requests|virtual-models|models&format=csv, max 90d)"},
 		},
 		Resources: []ResourceRoute{
 			{Path: UIResourcePath, Menu: "Provider Hub", Description: "Provider Hub manager UI"},
@@ -410,12 +498,16 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 	// route kinds are distinguished by suffix.
 	var suffix string
 	for _, cand := range []string{
+		// Usage analytics routes first: "/usage/status" would otherwise be
+		// swallowed by the generic "/status" suffix match below.
+		"/usage/virtual-models", "/usage/timeseries", "/usage/summary",
+		"/usage/requests", "/usage/export", "/usage/status", "/usage/models",
 		"/instances/disable", "/instances/enable", "/instances/plan-refresh",
 		"/instances/refresh", "/instances/quota", "/instances/models",
 		"/instances/keys", "/instances/connect-status",
 		"/instances/connect-cancel", "/instances/connect",
 		"/instances/disconnect", "/instances", "/status",
-		"/routing/aliases", "/routing/models", "/routing",
+		"/routing/aliases", "/routing/models", "/routing/opencode", "/routing",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -738,6 +830,23 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			models = []RoutingModel{}
 		}
 		return JSON(http.StatusOK, map[string]any{"models": models})
+
+	case suffix == "/routing/opencode":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
+		}
+		alias := strings.TrimSpace(query.Get("alias"))
+		if alias == "" {
+			return errResp(Err(http.StatusBadRequest, "missing_alias", "alias required (?alias=)"))
+		}
+		view, err := b.OpenCodeExport(alias, query.Get("provider"), query.Get("baseURL"))
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
+	case strings.HasPrefix(suffix, "/usage/"):
+		return handleUsage(method, suffix, query, b)
 	}
 	return errResp(Err(http.StatusNotFound, "unknown_route", "unknown provider-hub route: "+path))
 }
@@ -889,6 +998,9 @@ func validateAliasTargets(targets *[]RoutingTargetRequest) error {
 		}
 		if len(t.Model) > maxNameLen || len(t.Provider) > maxAliasLen || len(t.Reasoning) > 32 {
 			return Err(http.StatusBadRequest, "invalid_target", "target field too long")
+		}
+		if t.ContextWindow < 0 || t.MaxOutput < 0 {
+			return Err(http.StatusBadRequest, "invalid_target", "target context_window/max_output must not be negative")
 		}
 	}
 	return nil

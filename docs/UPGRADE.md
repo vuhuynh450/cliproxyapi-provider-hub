@@ -8,6 +8,47 @@ Các đường upgrade được hỗ trợ: **v0.1.0 → v0.1.1**, **v0.1.1 → 
 rollback ngược lại — đã verify `staging.sh` S3/S4 và hot-swap live trên
 production).
 
+## v0.7.1 → v0.8.0 — Usage Analytics + Canonical-only Model IDs
+
+- **BREAKING — Legacy Virtual Model IDs đã bị xóa.** Public model ID duy
+  nhất của một alias là `smart/<alias>`; `<instance>/smart/<alias>`
+  không còn resolve (coi như model thường → `400 model_not_found` khi
+  upstream không có model đó). Trước khi deploy **phải** migrate mọi
+  client: thay `<instance>/smart/<alias>` → `smart/<alias>` trong config
+  (OpenCode: `cliproxy/<alias>` → `cliproxy/smart/<alias>`). Migration
+  chi tiết: `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md`. Kiểm tra client nào
+  còn gọi legacy qua tab `Sử dụng token` (filter `virtual_model`) hoặc
+  `/v0/management/plugins/provider-hub/usage/requests` trước khi nâng.
+- Usage Analytics: thêm tab `Sử dụng token`, section config
+  `analytics:` (optional) và SQLite DB mới. Smart routing, adaptive
+  context, quota/cooldown, fallback/failback, reasoning override và
+  OpenCode export semantics **không đổi**. Usage query normalize legacy
+  `virtual_model_id` → canonical khi đọc — dữ liệu cũ không mất,
+  thống kê không double count.
+- **Config**: không cần thêm gì — `analytics` mặc định
+  `enabled: true`, retention 90 ngày, queue 8192, DB trong auth-dir.
+  Muốn tắt: `analytics: {enabled: false}` (không ghi DB mới).
+- **DB mới**: `<auth-dir>/provider-hub.usage.db` (+ `-wal`/`-shm`) tự
+  tạo, perm 0600. Không migration từ bản trước (chưa có dữ liệu); xóa
+  file DB bất cứ lúc nào không ảnh hưởng routing — chỉ mất lịch sử.
+  Backup auth-dir là backup luôn analytics.
+- **Dung lượng**: `.so` tăng ~10MB (SQLite pure-Go nhúng);
+  DB tăng theo lưu lượng, bounded bởi retention (default 90 ngày).
+- **WAL trên network FS**: đặt auth-dir trên NFS/SMB có thể làm SQLite
+  WAL kém tin cậy — khuyến nghị local disk hoặc set `analytics.db-path`
+  sang volume local.
+- **Hot-swap giống các bản trước**: copy `provider-hub-v0.8.0.so` →
+  touch config → verify `active_version=0.8.0` → xoá `.so` cũ.
+- **Rollback**: `.so` v0.7.1 đọc auth/overlay y hệt; file
+  `provider-hub.usage.db` bị bỏ qua hoàn toàn (không xóa, có thể dùng
+  lại khi upgrade lần sau). **Lưu ý**: rollback đưa legacy
+  `<instance>/smart/<alias>` trở lại; client đã migrate sang
+  `smart/<alias>` cần kiểm tra lại nếu rollback kéo dài — canonical
+  chỉ được publish từ 0.8.0 (các bản trước publish legacy).
+- **Lưu ý vận hành**: nếu auth-dir read-only với plugin, analytics giữ
+  `enabled:true` nhưng `healthy:false` + `error` trên `/usage/status`,
+  retry mở DB định kỳ; inference không bị ảnh hưởng.
+
 ## v0.2.2 → v0.2.3
 
 - **Không có breaking change**: fix `no_plan` + plan chain nội bộ;
