@@ -47,6 +47,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/modelmeta"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/usage"
 )
@@ -87,6 +88,11 @@ type Options struct {
 	AuthList func() ([]auth.FileEntry, error)
 	// Logf receives routing decisions (fallback, cooldown, exhaustion).
 	Logf func(level, format string, args ...any)
+	// MetaFor resolves per-target context metadata (window, max output)
+	// for the status view. Nil reports unknown/zero — values are never
+	// guessed. The routing gate does not read it yet: this feeds the
+	// management read path, not admission.
+	MetaFor func(config.RouteTarget) modelmeta.Meta
 	// Now is the clock (tests may freeze it).
 	Now func() time.Time
 	// Usage receives per-request/per-attempt analytics snapshots. Nil (or
@@ -1238,11 +1244,23 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 	out := make([]map[string]any, 0, len(aliases))
 	for _, alias := range aliases {
 		vm := cfg.VirtualModels[alias]
+		if vm == nil {
+			continue
+		}
 		targets := make([]map[string]any, 0, len(vm.Targets))
+		metas := make([]modelmeta.Meta, 0, len(vm.Targets))
 		for _, t := range vm.Targets {
+			meta := statusTargetMeta(r, t)
+			if t.Enabled {
+				metas = append(metas, meta)
+			}
 			entry := map[string]any{
-				"model":   t.Model,
-				"enabled": t.Enabled,
+				"model":             t.Model,
+				"enabled":           t.Enabled,
+				"context_window":    meta.ContextWindow,
+				"max_output":        meta.MaxOutput,
+				"context_source":    meta.ContextSource.String(),
+				"max_output_source": meta.MaxOutputSource.String(),
 			}
 			if t.Provider != "" {
 				entry["provider"] = t.Provider
@@ -1263,12 +1281,64 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 			}
 			targets = append(targets, entry)
 		}
-		out = append(out, map[string]any{
-			"alias":        alias,
-			"display_name": vm.DisplayName,
-			"enabled":      vm.Enabled,
-			"targets":      targets,
-		})
+		aliasMeta := statusAliasMeta(vm, metas)
+		entry := map[string]any{
+			"alias":             alias,
+			"display_name":      vm.DisplayName,
+			"enabled":           vm.Enabled,
+			"context_policy":    vm.ContextPolicy,
+			"context_window":    aliasMeta.ContextWindow,
+			"max_output":        aliasMeta.MaxOutput,
+			"context_source":    aliasMeta.ContextSource.String(),
+			"max_output_source": aliasMeta.MaxOutputSource.String(),
+			"targets":           targets,
+		}
+		// Policy aliases advertise their resolved input modalities (the
+		// same list /v1/models publishes); legacy advertises none.
+		if vm.ContextPolicy != config.ContextPolicyLegacy {
+			entry["input_modalities"] = aliasMeta.InputModalities()
+		}
+		out = append(out, entry)
 	}
 	return out
+}
+
+// statusTargetMeta resolves the displayed metadata for one target via
+// the wired resolver; with none it surfaces only explicit per-target
+// overrides — the status view never guesses values.
+func statusTargetMeta(r *Router, t config.RouteTarget) modelmeta.Meta {
+	if r != nil && r.opts.MetaFor != nil {
+		return r.opts.MetaFor(t)
+	}
+	var m modelmeta.Meta
+	if t.ContextWindow > 0 {
+		m.ContextWindow, m.ContextSource = t.ContextWindow, modelmeta.SourceOverride
+	}
+	if t.MaxOutput > 0 {
+		m.MaxOutput, m.MaxOutputSource = t.MaxOutput, modelmeta.SourceOverride
+	}
+	return m
+}
+
+// statusAliasMeta folds the alias's context policy into its advertised
+// metadata: custom uses the declared window/budget as overrides;
+// safe/adaptive aggregate the enabled targets' resolved metadata (the
+// same derivation VirtualMeta applies for /v1/models); legacy — and any
+// other policy — advertises zero/unknown.
+func statusAliasMeta(vm *config.VirtualModel, targets []modelmeta.Meta) modelmeta.Meta {
+	switch vm.ContextPolicy {
+	case config.ContextPolicyCustom:
+		var m modelmeta.Meta
+		if vm.ContextWindow > 0 {
+			m.ContextWindow, m.ContextSource = vm.ContextWindow, modelmeta.SourceOverride
+		}
+		if vm.OutputBudget > 0 {
+			m.MaxOutput, m.MaxOutputSource = vm.OutputBudget, modelmeta.SourceOverride
+		}
+		return m
+	case config.ContextPolicySafe, config.ContextPolicyAdaptive:
+		return modelmeta.ResolveAlias(vm.ContextPolicy, targets)
+	default:
+		return modelmeta.Meta{}
+	}
 }

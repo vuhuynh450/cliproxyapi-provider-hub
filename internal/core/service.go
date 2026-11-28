@@ -174,6 +174,7 @@ func New(host Host, version string, opts Options) *Service {
 		},
 		AuthList: s.host.AuthList,
 		Logf:     s.logf,
+		MetaFor:  s.MetaFor,
 		Usage:    s.usage,
 	})
 	s.catalogRev.Store(uint64(time.Now().UnixNano()))

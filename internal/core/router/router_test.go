@@ -14,6 +14,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/executor"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/modelmeta"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
@@ -1072,4 +1073,134 @@ func TestStreamCanonicalAliasSuccess(t *testing.T) {
 	if message != "" {
 		t.Fatalf("clean close expected, got %q", message)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// status view: context policy + resolved metadata
+// ---------------------------------------------------------------------------
+
+// TestStatusContextPolicy pins the management read-path contract behind
+// the routing UI: the stored context policy and the resolved per-target/
+// alias metadata must round-trip through Status — a Status that omits
+// context_policy renders every saved Adaptive alias as "Legacy" in the UI.
+func TestStatusContextPolicy(t *testing.T) {
+	cfg := config.Routing{
+		Enabled: true,
+		VirtualModels: map[string]*config.VirtualModel{
+			"ctx": {
+				Alias: "ctx", Enabled: true,
+				ContextPolicy: config.ContextPolicyAdaptive,
+				Targets: []config.RouteTarget{
+					{Model: "swe", Enabled: true},
+					{Model: "deep", Enabled: true},
+				},
+			},
+			"legacy": {
+				Alias: "legacy", Enabled: true,
+				Targets: []config.RouteTarget{
+					{Model: "swe", Enabled: true},
+				},
+			},
+		},
+	}
+	metas := map[string]modelmeta.Meta{
+		"swe":  {ContextWindow: 262144, ContextSource: modelmeta.SourceSpec, MaxOutput: 64000, MaxOutputSource: modelmeta.SourceSpec},
+		"deep": {ContextWindow: 1000000, ContextSource: modelmeta.SourceSpec, MaxOutput: 32000, MaxOutputSource: modelmeta.SourceSpec},
+	}
+	r := New(Options{
+		CallerFor: func() upstream.Caller { return nil },
+		Logf:      func(string, string, ...any) {},
+		MetaFor:   func(t config.RouteTarget) modelmeta.Meta { return metas[t.Model] },
+	})
+	entry := statusEntryFor(t, Status(cfg, r), "ctx")
+	if entry["context_policy"] != config.ContextPolicyAdaptive {
+		t.Fatalf("policy not surfaced: %v", entry["context_policy"])
+	}
+	// Adaptive advertises the widest chain window and the smallest
+	// output (the same derivation VirtualMeta publishes to /v1/models).
+	if entry["context_window"] != int64(1000000) || entry["max_output"] != int64(32000) ||
+		entry["context_source"] != "spec" || entry["max_output_source"] != "spec" {
+		t.Fatalf("alias aggregate: %v", entry)
+	}
+	deep := statusTargetFor(t, entry, "deep")
+	if deep["context_window"] != int64(1000000) || deep["context_source"] != "spec" {
+		t.Fatalf("deep target metadata: %v", deep)
+	}
+	mods, _ := entry["input_modalities"].([]string)
+	if len(mods) != 1 || mods[0] != "text" {
+		t.Fatalf("advertised modalities: %v", entry["input_modalities"])
+	}
+	legacy := statusEntryFor(t, Status(cfg, r), "legacy")
+	if legacy["context_policy"] != "" || legacy["context_window"] != int64(0) ||
+		legacy["context_source"] != "unknown" {
+		t.Fatalf("legacy alias must advertise no policy: %v", legacy)
+	}
+	if _, ok := legacy["input_modalities"]; ok {
+		t.Fatalf("legacy alias must not advertise modalities: %v", legacy["input_modalities"])
+	}
+}
+
+// TestStatusContextOverrideAndCustom: per-target overrides surface with
+// the override source; custom aliases advertise their declared
+// window/budget; nil MetaFor falls back to overrides-only and reports
+// unknown elsewhere.
+func TestStatusContextOverrideAndCustom(t *testing.T) {
+	cfg := config.Routing{
+		Enabled: true,
+		VirtualModels: map[string]*config.VirtualModel{
+			"ctx": {
+				Alias: "ctx", Enabled: true,
+				ContextPolicy: config.ContextPolicyAdaptive,
+				Targets: []config.RouteTarget{
+					{Model: "deep", ContextWindow: 123456, MaxOutput: 23456, Enabled: true},
+				},
+			},
+			"manual": {
+				Alias: "manual", Enabled: true,
+				ContextPolicy: config.ContextPolicyCustom, ContextWindow: 90000, OutputBudget: 8000,
+				Targets: []config.RouteTarget{{Model: "swe", Enabled: true}},
+			},
+		},
+	}
+	r := newRouter(t, &scriptedCaller{byMeth: map[string][]scriptedResult{}})
+	ctx := statusEntryFor(t, Status(cfg, r), "ctx")
+	deep := statusTargetFor(t, ctx, "deep")
+	if deep["context_window"] != int64(123456) || deep["max_output"] != int64(23456) ||
+		deep["context_source"] != "override" || deep["max_output_source"] != "override" {
+		t.Fatalf("target override not surfaced: %v", deep)
+	}
+	manual := statusEntryFor(t, Status(cfg, r), "manual")
+	if manual["context_window"] != int64(90000) || manual["max_output"] != int64(8000) ||
+		manual["context_source"] != "override" || manual["max_output_source"] != "override" {
+		t.Fatalf("custom alias metadata: %v", manual)
+	}
+	swe := statusTargetFor(t, manual, "swe")
+	if swe["context_window"] != int64(0) || swe["context_source"] != "unknown" {
+		t.Fatalf("nil MetaFor must report unknown: %v", swe)
+	}
+}
+
+// statusEntryFor finds one alias entry by name.
+func statusEntryFor(t *testing.T, status []map[string]any, alias string) map[string]any {
+	t.Helper()
+	for _, entry := range status {
+		if entry["alias"] == alias {
+			return entry
+		}
+	}
+	t.Fatalf("alias %q missing from status: %v", alias, status)
+	return nil
+}
+
+// statusTargetFor finds one target entry inside an alias entry.
+func statusTargetFor(t *testing.T, alias map[string]any, model string) map[string]any {
+	t.Helper()
+	targets, _ := alias["targets"].([]map[string]any)
+	for _, entry := range targets {
+		if entry["model"] == model {
+			return entry
+		}
+	}
+	t.Fatalf("target %q missing from alias: %v", model, alias)
+	return nil
 }
