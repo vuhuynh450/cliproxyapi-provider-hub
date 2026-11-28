@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "provider-hub",
+      "name": "Provider Hub",
+      "description": "Manage upstream AI providers, quotas and smart model routing.",
+      "author": "vuhuynh450",
+      "repository": "https://github.com/vuhuynh450/cliproxyapi-provider-hub",
+      "homepage": "https://github.com/vuhuynh450/cliproxyapi-provider-hub",
+      "license": "Apache-2.0",
+      "tags": ["provider", "routing", "management", "quota"]
+    }
+  ]
+}

@@ -19,7 +19,7 @@
 export PATH := $(HOME)/.local/go/bin:$(PATH)
 
 GO          ?= go
-VERSION     ?= 0.4.1
+VERSION     ?= 0.8.0
 
 PKG         := github.com/vuhuynh450/cliproxyapi-provider-hub
 LDFLAGS     := -X $(PKG)/internal/cliproxy.PluginVersion=$(VERSION) \
@@ -28,7 +28,7 @@ LDFLAGS     := -X $(PKG)/internal/cliproxy.PluginVersion=$(VERSION) \
 PLUGIN_BASENAME := provider-hub
 SO              := $(PLUGIN_BASENAME)-v$(VERSION).so
 
-.PHONY: build release build-all test vet tidy integration smoke poc clean
+.PHONY: build release build-all test vet tidy integration smoke poc clean plugin-package
 
 # Local development artifact at repo root: provider-hub-v$(VERSION).so
 build:
@@ -37,6 +37,16 @@ build:
 # Release artifacts + checksums + SBOM in dist/ (see scripts/release.sh).
 release:
 	MANYLINUX=$(or $(MANYLINUX),auto) bash scripts/release.sh -v $(VERSION)
+
+# Plugin-store ZIP for the host platform: dist/provider-hub_<VER>_<goos>_<goarch>.zip
+# + checksums.txt (CLIProxyAPI release naming). For other platforms run
+# scripts/package_plugin_store.sh on that platform's build output.
+plugin-package:
+	MANYLINUX=$(or $(MANYLINUX),auto) bash scripts/release.sh -v $(VERSION) --no-sbom
+	@goos=$$(go env GOOS); goarch=$$(go env GOARCH); \
+	ext=so; if [ "$$goos" = darwin ]; then ext=dylib; elif [ "$$goos" = windows ]; then ext=dll; fi; \
+	bash scripts/package_plugin_store.sh $(VERSION) "$$goos" "$$goarch" \
+		"dist/provider-hub-v$(VERSION)-$$goos-$$goarch.$$ext" dist
 
 # Cross-build matrix; skips targets whose C toolchain is missing (c-shared
 # needs a real cross CC) and verifies every artifact with file + nm.

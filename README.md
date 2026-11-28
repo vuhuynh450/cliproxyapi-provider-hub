@@ -27,6 +27,70 @@ https://ollama.com  (hoặc upstream openai-compat khác)
   **darwin/amd64 không được hỗ trợ** (golang/go#38692 — c-shared + TLS).
   Chi tiết: `docs/LIMITATIONS.md`.
 
+## Cài đặt
+
+### Qua CLIProxyAPI Plugin Store (khuyến nghị)
+
+CLIProxyAPI ≥ **8.0.35** hỗ trợ Plugin Store cho nguồn bên thứ ba (đã verify
+store API + cài trực tiếp trên v8.0.35; registry `github-release` khớp
+implementation v8.1.4).
+
+1. Mở Management Center của host.
+2. Mở mục **Third-party Plugin Sources**.
+3. Thêm URL registry:
+
+   ```
+   https://raw.githubusercontent.com/vuhuynh450/cliproxyapi-provider-hub/main/registry.json
+   ```
+
+4. Vào tab **Store**, tìm **Provider Hub** → **Install**. Host tự chọn đúng
+   artifact cho `GOOS/GOARCH`, kiểm SHA256 rồi giải nén vào
+   `plugins/<goos>/<goarch>/`.
+
+Tương đương bằng `config.yaml`:
+
+```yaml
+plugins:
+  enabled: true
+  store-sources:
+    - "https://raw.githubusercontent.com/vuhuynh450/cliproxyapi-provider-hub/main/registry.json"
+```
+
+Cài qua Store tự bật `plugins.configs.provider-hub.enabled`. Nguồn HTTPS
+không cần `store-auth`; nguồn HTTP nội bộ phải thêm rule
+`allow-insecure: true` (xem `docs/PLUGIN_STORE_RELEASE.md`).
+
+### Cài thủ công
+
+Copy `.so` vào `plugins.dir` của host (xem **Quickstart** bên dưới).
+
+### Update
+
+Cài version mới từ Store; file `plugins/<goos>/<goarch>/provider-hub-v<ver>.<ext>`
+mới được ghi cạnh bản cũ, host hot-reload sang bản mới (desired version lưu
+trong `plugins.configs.provider-hub.store.version`). `plugins.configs` (kể cả
+`instances`) và auth files giữ nguyên.
+
+### Rollback
+
+- Qua Store: gọi install kèm `?version=<bản cũ>` (UI: chọn version cũ nếu
+  host hiển thị), hoặc
+- Thủ công: tải release ZIP cũ từ GitHub Releases, giải nén lên
+  `plugins/<goos>/<goarch>/`, sửa `plugins.configs.provider-hub.store.version`
+  về bản cũ, restart host nếu không có hot reload.
+
+Config không bị thay đổi trong quá trình rollback. Đã verify update
+0.8.0→0.9.0 và rollback 0.9.0→0.8.0 trên staging v8.0.35.
+
+### Troubleshooting
+
+- **Không thấy plugin trong Store:** kiểm tra `GET /v0/management/plugin-store`
+  (`sources`, `source_errors`); nguồn HTTP nội bộ thiếu `allow-insecure`.
+- **`plugin_install_failed`**: sai checksum hoặc artifact không khớp nền
+  tảng (`<id>_<version>_<goos>_<goarch>.zip` bắt buộc).
+- **Host không load plugin:** kiểm tra cả `plugins.enabled` và
+  `plugins.configs.provider-hub.enabled`.
+
 ## Quickstart
 
 ### 1. Build
@@ -106,6 +170,14 @@ Stream: thêm `"stream": true` — plugin tự inject
   exact-path, không có path params).
 - Instance tạo qua UI persist trong `<auth-dir>/provider-hub.overlay` —
   sống sót restart và host config reload.
+- **Tab `Sử dụng token` (v0.8.0+)**: token thực tế per virtual model và
+  per target cho smart routing (input/output/cached/reasoning, request/
+  attempt/fallback, coverage), chart theo thời gian, breakdown virtual ↔
+  actual, lịch sử request + attempts, filter dùng chung và export CSV.
+  API read-only: `GET /v0/management/plugins/provider-hub/usage/{status,
+  summary,timeseries,virtual-models,models,requests,export}`. Dữ liệu lưu
+  SQLite trong auth-dir (`provider-hub.usage.db`), retention mặc định 90
+  ngày; xem `docs/USAGE_ANALYTICS.md`.
 
 Chi tiết: `docs/PROVIDER_GUIDE.md`.
 
@@ -130,7 +202,15 @@ Kết quả integration đầy đủ: 62 PASS / 0 FAIL / 2 SKIP —
 | File | Nội dung |
 |---|---|
 | `docs/OLLAMA_CLOUD.md` | Setup Ollama Cloud: API key, config, discovery, tools, quota, errors |
+| `docs/USAGE_ANALYTICS.md` | Tab `Sử dụng token`: token accounting, DB, API, CSV, config, retention |
+| `docs/USAGE_ANALYTICS_PLAN.md` | Plan kiến trúc/schema/API/UI/test của release 0.8.0 |
+| `docs/USAGE_ANALYTICS_RESEARCH.md` | Evidence PoC (usage trong response vs native `usage.handle`, SQLite path) |
+| `docs/USAGE_ANALYTICS_TEST_REPORT.md` | Kết quả unit/integration/staging/E2E + scenarios A–K |
+| `docs/USAGE_ANALYTICS_FINAL_REPORT.md` | Báo cáo tổng v0.8.0 RC: kiến trúc, verify, overhead, trạng thái |
+| `docs/UI_EMBED_LAYOUT.md` | Sửa layout nhúng CPAMC: scroll owner, host-chrome offset, full-width; verify thật trên 8317 |
+| `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md` | Bỏ legacy `<inst>/smart/<alias>`: canonical-only model IDs, migration client, normalize usage history |
 | `docs/PROVIDER_GUIDE.md` | Thêm instance qua UI/API; viết adapter mới |
+| `docs/PLUGIN_STORE_RELEASE.md` | Phân phối public qua GitHub Plugin Store, release pipeline, rollback, security audit |
 | `docs/TESTING.md` | Unit test, integration harness, mock debug endpoints |
 | `docs/LIMITATIONS.md` | Giới hạn đã biết (platform, secrets, SSRF, …) |
 | `docs/ARCHITECTURE.md` | Kiến trúc & luồng dữ liệu |

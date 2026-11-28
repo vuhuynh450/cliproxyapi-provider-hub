@@ -1,18 +1,44 @@
 name: Release
 
-# Tag pushes only: v1.2.3 -> VERSION=1.2.3. Produces dist/ artifacts
-# (.so + checksums.txt + sbom) and uploads them as a workflow artifact.
-# Publishing to a plugin store is intentionally out of scope.
+# Tag pushes only (v1.2.3 -> VERSION=1.2.3): run tests, build the plugin
+# for every supported platform, package CLIProxyAPI Plugin Store ZIPs, and
+# publish a GitHub Release. workflow_dispatch runs the same build/test gate
+# but never publishes a release.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*.*.*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  release:
+  tag-check:
     runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - name: validate tag shape
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          if ! echo "$tag" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "FAIL: tag $GITHUB_REF_NAME must look like v<semver>" >&2
+            exit 1
+          fi
+      - name: version consistency (Makefile VERSION == tag)
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(grep -oP '^VERSION\s*\?=\s*\K[0-9]+\.[0-9]+\.[0-9]+' Makefile)"
+          if [ "$got" != "$want" ]; then
+            echo "FAIL: Makefile VERSION=$got but tag is $want" >&2
+            exit 1
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    needs: tag-check
+    # workflow_dispatch has no tag-check job; run the gate when it is skipped.
+    if: always() && (needs.tag-check.result == 'success' || needs.tag-check.result == 'skipped')
     steps:
       - uses: actions/checkout@v4
 
@@ -20,21 +46,160 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: make release
-        run: make release VERSION=${GITHUB_REF_NAME#v}
-        # scripts/release.sh builds linux/amd64 inside manylinux2014 when
-        # docker is available (it is, on ubuntu-latest) -> glibc 2.17
-        # baseline matching the CLIProxyAPI release binary.
-
-      - name: verify artifacts
+      - name: gofmt
         run: |
-          ls -la dist/
-          file dist/*.so
-          nm -D dist/*.so | grep cliproxy_plugin_init
-          (cd dist && sha256sum -c checksums.txt)
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "gofmt violations:"; echo "$files"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test -race
+        run: go test -race ./...
+
+      - name: make build
+        run: make build
+
+      - name: verify plugin exports
+        run: |
+          file provider-hub-v*.so
+          nm -D provider-hub-v*.so | grep cliproxy_plugin_init
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            os: ubuntu-latest
+            apt: ""
+            cc: gcc
+          - goos: linux
+            goarch: arm64
+            os: ubuntu-latest
+            apt: gcc-aarch64-linux-gnu
+            cc: aarch64-linux-gnu-gcc
+          - goos: windows
+            goarch: amd64
+            os: ubuntu-latest
+            apt: gcc-mingw-w64-x86-64
+            cc: x86_64-w64-mingw32-gcc
+          - goos: darwin
+            goarch: arm64
+            os: macos-14
+            apt: ""
+            cc: clang
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: resolve version (tag, else Makefile)
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*) echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV" ;;
+            *) echo "VERSION=$(sed -n 's/^VERSION[[:space:]]*?=[[:space:]]*\([0-9][0-9.]*\).*/\1/p' Makefile)" >>"$GITHUB_ENV" ;;
+          esac
+
+      - name: install cross C toolchain (ubuntu)
+        if: matrix.apt != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
+
+      - name: build shared library
+        run: |
+          # release.sh builds manylinux2014 for linux/amd64 when docker is
+          # available (glibc 2.17 baseline) and honors CC for cross targets.
+          CC='${{ matrix.cc }}' \
+            bash scripts/release.sh -v "${VERSION#v}" \
+            -goos '${{ matrix.goos }}' -goarch '${{ matrix.goarch }}' --no-sbom
+
+      - name: package plugin-store ZIP
+        run: |
+          case '${{ matrix.goos }}' in
+            darwin) ext=dylib ;;
+            windows) ext=dll ;;
+            *) ext=so ;;
+          esac
+          bash scripts/package_plugin_store.sh "${VERSION#v}" \
+            '${{ matrix.goos }}' '${{ matrix.goarch }}' \
+            "dist/provider-hub-v${VERSION#v}-${{ matrix.goos }}-${{ matrix.goarch }}.$ext" \
+            dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: provider-hub-${{ github.ref_name }}
-          path: dist/
+          name: provider-hub-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/provider-hub_*.zip
           if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [tag-check, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: verify archives and build checksums.txt
+        run: |
+          cd release
+          for z in provider-hub_*.zip; do
+            name=$(unzip -Z1 "$z")
+            case "$z" in
+              *_windows_*)  want="provider-hub.dll" ;;
+              *_darwin_*)   want="provider-hub.dylib" ;;
+              *_linux_*)    want="provider-hub.so" ;;
+            esac
+            if [ "$name" != "$want" ]; then
+              echo "FAIL: $z must contain only $want; got: $name" >&2
+              exit 1
+            fi
+          done
+          sha256sum provider-hub_*.zip > checksums.txt
+          sha256sum -c checksums.txt
+          ls -la
+
+      - name: write release notes
+        run: |
+          {
+            echo "Provider Hub ${VERSION}"
+            echo ""
+            echo "Plugin registry (add to \`plugins.store-sources\`):"
+            echo ""
+            echo '```yaml'
+            echo 'plugins:'
+            echo '  enabled: true'
+            echo '  store-sources:'
+            echo '    - "https://raw.githubusercontent.com/vuhuynh450/cliproxyapi-provider-hub/main/registry.json"'
+            echo '```'
+            echo ""
+            echo "| Artifact | SHA256 |"
+            echo "|----------|--------|"
+            while read -r sha file; do
+              echo "| \`$file\` | \`$sha\` |"
+            done < checksums.txt
+          } > release/NOTES.md
+
+      - name: create GitHub release
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Provider Hub ${VERSION}" \
+            --notes-file release/NOTES.md \
+            release/provider-hub_*.zip release/checksums.txt
