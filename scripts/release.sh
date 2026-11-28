@@ -133,11 +133,11 @@ if [ "$SBOM" = 1 ]; then
 fi
 
 # --- checksums --------------------------------------------------------------
-# sha256sum is GNU coreutils; macOS only ships shasum.
+# sha256sum is GNU coreutils; macOS only ships shasum (no `--` separator).
 if command -v sha256sum >/dev/null 2>&1; then
 	(cd "$DIST" && sha256sum -- * >checksums.txt)
 else
-	(cd "$DIST" && shasum -a 256 -- * >checksums.txt)
+	(cd "$DIST" && shasum -a 256 * >checksums.txt)
 fi
 echo "[release] checksums:"
 cat "$DIST/checksums.txt"

@@ -81,16 +81,15 @@ jobs:
           - goos: linux
             goarch: arm64
             os: ubuntu-latest
-            apt: gcc-aarch64-linux-gnu
+            apt: "gcc-aarch64-linux-gnu libc6-dev-arm64-cross"
             cc: aarch64-linux-gnu-gcc
           - goos: windows
             goarch: amd64
-            os: ubuntu-latest
-            apt: gcc-mingw-w64-x86-64
-            cc: x86_64-w64-mingw32-gcc
+            os: windows-latest
+            msys2: MINGW64
           - goos: darwin
             goarch: arm64
-            os: macos-14
+            os: macos-15
             apt: ""
             cc: clang
     runs-on: ${{ matrix.os }}
@@ -102,6 +101,7 @@ jobs:
           go-version-file: go.mod
 
       - name: resolve version (tag, else Makefile)
+        shell: bash
         run: |
           case "$GITHUB_REF_NAME" in
             v[0-9]*) echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV" ;;
@@ -109,12 +109,22 @@ jobs:
           esac
 
       - name: install cross C toolchain (ubuntu)
-        if: matrix.apt != ''
+        if: matrix.apt != '' && matrix.apt != null
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ matrix.apt }}
 
+      - name: setup MSYS2 + MinGW (windows)
+        if: matrix.msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys2 }}
+          update: false
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+
       - name: build shared library
+        if: matrix.msys2 == null
         run: |
           # release.sh builds manylinux2014 for linux/amd64 when docker is
           # available (glibc 2.17 baseline) and honors CC for cross targets.
@@ -122,22 +132,26 @@ jobs:
             bash scripts/release.sh -v "${VERSION#v}" \
             -goos '${{ matrix.goos }}' -goarch '${{ matrix.goarch }}' --no-sbom
 
-      - name: package plugin-store ZIP
+      - name: build shared library (windows, native MinGW)
+        if: matrix.msys2 != null
+        shell: msys2 {0}
         run: |
-          case '${{ matrix.goos }}' in
-            darwin) ext=dylib ;;
-            windows) ext=dll ;;
-            *) ext=so ;;
-          esac
-          bash scripts/package_plugin_store.sh "${VERSION#v}" \
-            '${{ matrix.goos }}' '${{ matrix.goarch }}' \
-            "dist/provider-hub-v${VERSION#v}-${{ matrix.goos }}-${{ matrix.goarch }}.$ext" \
-            dist
+          set -euo pipefail
+          mkdir -p dist
+          OUT="dist/provider-hub-v${VERSION}-windows-amd64.dll"
+          CC=gcc CGO_ENABLED=1 GOOS=windows GOARCH=amd64 \
+            go build -buildmode=c-shared \
+            -ldflags "-X github.com/vuhuynh450/cliproxyapi-provider-hub/internal/cliproxy.PluginVersion=${VERSION} -X main.pluginVersion=${VERSION}" \
+            -o "$OUT" ./cmd/provider-hub
+          objdump -p "$OUT" | grep cliproxy_plugin_init
+          echo "[release] OK: cliproxy_plugin_init exported from $(basename "$OUT")"
 
       - uses: actions/upload-artifact@v4
         with:
           name: provider-hub-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/provider-hub_*.zip
+          path: |
+            dist/provider-hub-v*.*
+            !dist/*.h
           if-no-files-found: error
 
   publish:
@@ -147,18 +161,37 @@ jobs:
     permissions:
       contents: write
     env:
-      VERSION: ${{ github.ref_name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: download artifacts
         uses: actions/download-artifact@v4
         with:
           path: release
           merge-multiple: true
 
-      - name: verify archives and build checksums.txt
+      - name: package plugin-store ZIPs and checksums
         run: |
-          cd release
+          set -euo pipefail
+          mkdir -p out
+          shopt -s nullglob
+          for lib in release/provider-hub-v*-*.*; do
+            name=$(basename "$lib")
+            ver=$(printf '%s' "$name" | sed -E 's/^provider-hub-v([^-]+)-.*/\1/')
+            osarch=$(printf '%s' "$name" | sed -E 's/^provider-hub-v[^-]+-([a-z0-9]+-[a-z0-9]+)\.[a-z]+$/\1/')
+            goos=${osarch%%-*}
+            goarch=${osarch##*-}
+            bash scripts/package_plugin_store.sh "$ver" "$goos" "$goarch" "$lib" out
+          done
+          cd out
+          sha256sum provider-hub_*.zip > checksums.txt
+          sha256sum -c checksums.txt
+          ls -la
+
+      - name: verify archives
+        run: |
+          cd out
           for z in provider-hub_*.zip; do
             name=$(unzip -Z1 "$z")
             case "$z" in
@@ -171,14 +204,11 @@ jobs:
               exit 1
             fi
           done
-          sha256sum provider-hub_*.zip > checksums.txt
-          sha256sum -c checksums.txt
-          ls -la
 
       - name: write release notes
         run: |
           {
-            echo "Provider Hub ${VERSION}"
+            echo "Provider Hub ${GITHUB_REF_NAME}"
             echo ""
             echo "Plugin registry (add to \`plugins.store-sources\`):"
             echo ""
@@ -193,13 +223,13 @@ jobs:
             echo "|----------|--------|"
             while read -r sha file; do
               echo "| \`$file\` | \`$sha\` |"
-            done < checksums.txt
-          } > release/NOTES.md
+            done < out/checksums.txt
+          } > out/NOTES.md
 
       - name: create GitHub release
         run: |
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Provider Hub ${VERSION}" \
-            --notes-file release/NOTES.md \
-            release/provider-hub_*.zip release/checksums.txt
+            --title "Provider Hub ${GITHUB_REF_NAME}" \
+            --notes-file out/NOTES.md \
+            out/provider-hub_*.zip out/checksums.txt
