@@ -732,6 +732,9 @@ var I18N = {
     "rt.oc.baseHint": "CLIProxyAPI inference URL — NOT the management path. /v1 appended once.",
     "rt.oc.env": "Credential env var",
     "rt.oc.envHint": "Set {v} on the OpenCode host; no key is exported.",
+    "rt.oc.envHintInline": "Unused — the API key below is written into the config as settings.apiKey.",
+    "rt.oc.apiKey": "API key (optional, inline)",
+    "rt.oc.apiKeyHint": "Paste the CLIProxyAPI inference key to export it inline as settings.apiKey. Leave empty to keep the env var. The key lives in the config file — anything can read it.",
     "rt.oc.mergeHint": "Merge into {path}",
     "rt.oc.note": "This explicit model config overrides opencode-dynamic-custom-providers-v2 discovery; it does not auto-sync later.",
     "rt.oc.tabId": "Model ID",
@@ -1389,6 +1392,9 @@ var I18N = {
     "rt.oc.baseHint": "URL inference của CLIProxyAPI — KHÔNG phải management. /v1 được chuẩn hóa một lần.",
     "rt.oc.env": "Credential env var",
     "rt.oc.envHint": "Đặt {v} trên máy chạy OpenCode; không có key nào được export.",
+    "rt.oc.envHintInline": "Không dùng — API key bên dưới được ghi trực tiếp vào config dưới dạng settings.apiKey.",
+    "rt.oc.apiKey": "API key (tùy chọn, ghi trực tiếp)",
+    "rt.oc.apiKeyHint": "Dán API key inference của CLIProxyAPI để export trực tiếp thành settings.apiKey. Bỏ trống để giữ biến môi trường. Key nằm trong file config — bất kỳ ai đọc được file đều thấy.",
     "rt.oc.mergeHint": "Merge vào {path}",
     "rt.oc.note": "Config explicit này ghi đè discovery của opencode-dynamic-custom-providers-v2; không tự đồng bộ về sau.",
     "rt.oc.tabId": "Model ID",
@@ -6573,6 +6579,7 @@ function openOCExport(vm) {
   $("ocProvider").value = hub.oc.provider;
   $("ocBase").value = hub.oc.base;
   $("ocEnv").value = "";
+  $("ocApiKey").value = "";
   ocHideAlert();
   ocRefreshTexts();
   ocLoad();
@@ -6611,7 +6618,9 @@ function ocRenderFields() {
   if (inp.value !== env) inp.value = env;
   inp.placeholder = "—";
   inp.title = env;
-  $("ocEnvHint").textContent = t("rt.oc.envHint", { v: env || "—" });
+  $("ocEnvHint").textContent = ocApiKeyValue()
+    ? t("rt.oc.envHintInline")
+    : t("rt.oc.envHint", { v: env || "—" });
   var qc = $("ocQualCopy");
   if (qc) {
     qc.setAttribute("aria-label", t("rt.copyId"));
@@ -6721,12 +6730,41 @@ function ocRenderTabs() {
   if (active) $("ocPreview").setAttribute("aria-labelledby", active.id);
 }
 
+// The pasted API key stays client-side: it never rides the management
+// request or touches storage. When present it rewrites the exported full
+// config — env var removed, settings.apiKey set — so the copied JSON is
+// drop-in for a host without env wiring.
+function ocApiKeyValue() {
+  var inp = $("ocApiKey");
+  return inp ? String(inp.value || "").trim() : "";
+}
+
+function ocFullConfigObj() {
+  var d = hub.oc.data;
+  if (!d || !d.full_config || typeof d.full_config !== "object") return null;
+  var obj = JSON.parse(JSON.stringify(d.full_config));
+  var key = ocApiKeyValue();
+  if (!key) return obj;
+  var prov = hub.oc.provider || d.provider_id || "cliproxy";
+  var provs = obj.providers;
+  var p = provs && provs[prov];
+  if (!p || typeof p !== "object") return obj;
+  var settings = (p.settings && typeof p.settings === "object") ? p.settings : {};
+  settings.apiKey = key;
+  p.settings = settings;
+  delete p.env;
+  return obj;
+}
+
 function ocTabText() {
   var d = hub.oc.data;
   if (!d) return "";
   if (hub.oc.tab === "id") return ocQualifiedId();
   if (hub.oc.tab === "model") return d.models_fragment ? JSON.stringify(d.models_fragment, null, 2) : "";
-  if (hub.oc.tab === "full") return d.full_config ? JSON.stringify(d.full_config, null, 2) : "";
+  if (hub.oc.tab === "full") {
+    var fc = ocFullConfigObj();
+    return fc ? JSON.stringify(fc, null, 2) : "";
+  }
   return "";
 }
 
@@ -6755,8 +6793,8 @@ function ocRenderPreview() {
     if (d.models_fragment) obj = d.models_fragment;
     else text = t("rt.oc.noMeta");
   } else if (tab === "full") {
-    if (d.full_config) obj = d.full_config;
-    else {
+    obj = ocFullConfigObj();
+    if (!obj) {
       text = t("rt.oc.fullMissing");
       var bm = ocWarnMessage("base_url_missing");
       if (bm) text += "\n" + bm;
@@ -8528,6 +8566,10 @@ function initEvents() {
   $("ocBase").addEventListener("input", function() {
     hub.oc.base = $("ocBase").value.trim();
     ocScheduleLoad();
+  });
+  $("ocApiKey").addEventListener("input", function() {
+    ocRenderFields();
+    ocRenderPreview();
   });
   $("ocProvider").addEventListener("blur", function() {
     hub.oc.provider = $("ocProvider").value.trim();
