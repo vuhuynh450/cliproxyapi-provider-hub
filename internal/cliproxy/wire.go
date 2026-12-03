@@ -36,6 +36,8 @@ const (
 	MethodExecutorCountTokens   = "executor.count_tokens"
 	MethodExecutorHTTPRequest   = "executor.http_request"
 
+	MethodResponseInterceptAfter = "response.intercept_after"
+
 	MethodManagementRegister = "management.register"
 	MethodManagementHandle   = "management.handle"
 
@@ -161,6 +163,7 @@ type WireCapabilities struct {
 	ExecutorModelScope    string   `json:"executor_model_scope"`
 	ExecutorInputFormats  []string `json:"executor_input_formats,omitempty"`
 	ExecutorOutputFormats []string `json:"executor_output_formats,omitempty"`
+	ResponseInterceptor   bool     `json:"response_interceptor,omitempty"`
 	ManagementAPI         bool     `json:"management_api"`
 	QuotaProvider         bool     `json:"quota_provider,omitempty"`
 }
@@ -328,4 +331,36 @@ type quotaBucket struct {
 	RemainingFraction float64 `json:"remainingFraction"`
 	ResetTime         string  `json:"resetTime,omitempty"`
 	Description       string  `json:"description,omitempty"`
+}
+
+// responseInterceptRequest mirrors rpcResponseInterceptRequest
+// (internal/pluginhost/rpc_schema.go: pluginapi.ResponseInterceptRequest
+// + host_callback_id). The upstream struct fields carry no JSON tags,
+// so they marshal under their Go names (Kind stays first — the comment
+// in pluginapi/types.go notes plugins may read it from the leading
+// bytes without decoding the large body).
+type responseInterceptRequest struct {
+	Kind            string
+	RequestID       string
+	SourceFormat    string
+	Model           string
+	RequestedModel  string
+	Stream          bool
+	RequestHeaders  http.Header
+	ResponseHeaders http.Header
+	OriginalRequest []byte
+	RequestBody     []byte
+	Body            []byte
+	StatusCode      int
+	Metadata        map[string]any
+	HostCallbackID  string `json:"host_callback_id,omitempty"`
+}
+
+// responseInterceptResponse mirrors pluginapi.ResponseInterceptResponse:
+// Headers merges over current response headers, Body replaces only when
+// non-empty, ClearHeaders drops before the merge.
+type responseInterceptResponse struct {
+	Headers      http.Header `json:"Headers,omitempty"`
+	Body         []byte      `json:"Body,omitempty"`
+	ClearHeaders []string    `json:"ClearHeaders,omitempty"`
 }

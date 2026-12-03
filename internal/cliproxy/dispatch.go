@@ -141,6 +141,17 @@ func dispatch(method string, request []byte) (any, error) {
 	case MethodExecutorHTTPRequest:
 		return nil, &executor.StatusError{Code: "not_supported", Message: "provider-hub does not implement raw HTTP passthrough", HTTPStatus: http.StatusNotImplemented}
 
+	case MethodResponseInterceptAfter:
+		var req responseInterceptRequest
+		if len(request) > 0 {
+			if err := json.Unmarshal(request, &req); err != nil {
+				return nil, err
+			}
+		}
+		// The core rewrite is nil-safe: malformed bodies and panics resolve
+		// to an empty Body, which the host treats as "keep the response".
+		return responseInterceptResponse{Body: svc.InterceptResponse(req.Kind, req.SourceFormat, req.Body)}, nil
+
 	case MethodManagementRegister:
 		reg := svc.ManagementRegistration()
 		out := managementRegistration{
@@ -241,6 +252,12 @@ func pluginRegistration() Registration {
 			ExecutorInputFormats:  []string{"chat-completions"},
 			ExecutorOutputFormats: []string{"chat-completions"},
 			ManagementAPI:         true,
+			// response_interceptor: host calls response.intercept_after on
+			// successful non-streaming responses (execution, count_tokens,
+			// model-directory). The kind="model_list" branch enriches the
+			// canonical smart/<alias> entries with the advertised context
+			// metadata so clients sized by /v1/models see the real window.
+			ResponseInterceptor: true,
 			// quota_provider: host management /quota/fetch calls quota.fetch
 			// per credential; adapters implementing Balancer answer it.
 			QuotaProvider: true,

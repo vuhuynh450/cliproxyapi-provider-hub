@@ -1,13 +1,8 @@
-//go:build wip
-
 package cliproxy
 
-// WIP test suite for the unfinished response-interceptor plumbing — gated
-// behind the "wip" build tag because it references cliproxy glue
-// (responseInterceptRequest, MethodResponseInterceptAfter,
-// WireCapabilities.ResponseInterceptor) that is not implemented yet. The
-// core half (internal/core/intercept.go) is covered by
-// internal/core/intercept_test.go. Kept intact for the feature lane.
+// Response-interceptor dispatch tests. The core half
+// (internal/core/intercept.go) is covered by
+// internal/core/intercept_test.go.
 
 import (
 	"encoding/json"
