@@ -4,6 +4,142 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - Unreleased
+
+> Trạng thái: ứng viên phát hành, chưa công bố. Ngày phát hành sẽ được
+> điền khi tag/release chính thức.
+
+### Added
+
+- **Smart Routing Reasoning — giao mức reasoning của chain.** Mỗi alias
+  `smart/<alias>` quảng bá `capabilities.reasoning_levels` là **giao
+  (intersection) các mức reasoning thật** do provider công bố qua
+  discovery của mọi target đang bật — tính lại mỗi khi thêm/xóa/sửa/
+  bật/tắt target hoặc refresh metadata. Ba mode:
+  - **`auto`** (mặc định alias mới): client gửi `reasoning_effort`
+    (hoặc `reasoning.effort`) thuộc giao → forward cùng mức sau chuẩn hóa
+    (trim/lowercase theo canonical form) qua mọi lần thử/fallback, kể cả
+    khi chain fallback sang target khác. Mức ngoài giao → 400
+    `invalid_reasoning_effort` kèm danh sách hợp lệ, trước upstream
+    (0 upstream call). `reasoning_effort` vs `reasoning.effort` mâu
+    thuẫn → 400 `reasoning_effort_conflict`. Auto công bố **giao đã xác
+    minh** — nguồn mức là metadata runtime đã verify hoặc spec catalog
+    phù hợp, không phải mọi model đều quảng bá mức (thiếu nguồn →
+    `missing_data`, xem Changed).
+  - **`fixed`**: alias áp một mức cố định — client bỏ trống → stamp
+    mức đó; client gửi mức khác → 400. Catalog chỉ công bố đúng mức hợp
+    lệ duy nhất đó. Save/create/enable alias đang bật khi state khác
+    `ok` hoặc mức ngoài giao → 400 `invalid_fixed_effort` (runtime/config
+    không đổi); bản nháp `enabled: false` được phép lưu để soạn trước —
+    khi enable lại mà chưa hợp lệ vẫn bị chặn như trên. Runtime: state
+    khác `ok` HOẶC mức đã rơi khỏi giao dù state vẫn `ok` (cấu hình lỗi
+    thời sau khi metadata refresh) → 409 `fixed_effort_invalid` trước
+    upstream kể cả khi client bỏ trống; tự phục hồi khi intersection
+    verify lại mức đó (config đã lưu không bị xóa — admin tự sửa). Lưu
+    ý vận hành: mã lỗi nội bộ có thể không xuất hiện nguyên dạng qua
+    error translation của host — client thấy message/type.
+  - **legacy** (suy ra, không nhập được): mode để trống + có target
+    `reasoning` override → hành vi cũ nguyên vẹn (override stamp
+    per-target, client effort không validate, không có giao mức cho
+    client chọn — alias không quảng bá `reasoning_levels`). Edit-save
+    alias legacy trong UI giữ nguyên override, không chuyển sang auto.
+  - Target disabled bị **loại khỏi** giao (bật lại → giao tính lại);
+    target đang cooldown vẫn **giữ trong** giao (nó sẽ hết cooldown) —
+    capability không nhấp nháy theo tình trạng tạm thời. Target chưa
+    đủ metadata (`missing_data`) làm giao thành chưa xác minh được:
+    auto + client gửi effort → 400 (hướng dẫn bỏ trường effort); client
+    bỏ trống vẫn chạy theo mặc định upstream. Target xác nhận không hỗ
+    trợ reasoning không nhận shim 7 mức; target unknown nhận shim tương
+    thích host. Bối cảnh: mã nguồn host (`ae3ee3be`) chứa logic strip
+    `reasoning_effort` khi model không khai Thinking — shim tồn tại để
+    tránh điều đó; bằng chứng runtime (H8a) chứng minh upstream nhận
+    đúng effort khi shim đang bật, không có thí nghiệm đối chứng tắt shim.
+  - Ví dụ (fixture đã kiểm): chain A=`deepseek-v4.1-flash` [low high
+    max] + B=`minimax-m3.1-flash` [low medium high xhigh max] → giao
+    **[low high max]**; thêm C=`MiniMax-M3` [low medium high] → giao
+    **[low high]**; tắt C → khôi phục [low high max].
+  - Chi tiết đầy đủ (compat changes, migration, rollback, giới hạn):
+    `docs/SMART_ROUTING.md`; evidence nghiệm thu dev:
+    `docs/SMART_ROUTING_REASONING_CLOSEOUT_RESULTS.md`. Ứng viên release
+    0.9.0 được kiểm lại riêng trên artifact build từ `git archive`:
+    go test 12/12 packages PASS, race 12/12 PASS 0 data race, host
+    integration 20/20 assertion trên harness cách ly
+    `poc/tests/reasoning_closeout_host.sh` với `.so` lấy từ đúng ZIP
+    ứng viên (plugin registered `version=0.9.0` trong host log), browser
+    UI 33/33 trên mock Node mirror logic — không phải backend Go thật.
+    Kết quả CI 4 nền tảng không suy ra từ các chạy local này.
+- **Context metadata trên `/v1/models`** (`response.intercept_after`):
+  client discovery qua `/v1/models` (omp models.yml, OpenCode dynamic
+  providers) giờ thấy `context_length`/`context_window` và
+  `max_completion_tokens`/`max_output_tokens` thật của virtual models
+  (vd 1M/64K) thay vì fallback window mặc định. Foreign entries giữ
+  byte-identical. Verified trên production v8.1.4.
+- **Export OpenCode: tùy chọn inline API key.** Drawer export có field
+  API key optional: khi điền, config export ghi `settings.apiKey` thay
+  `env` reference — không cần wire thêm env var trên host OpenCode.
+  Key chỉ xử lý client-side, không gửi management API, không lưu
+  (field clear khi mở lại). ⚠️ **File export chứa key phải được bảo
+  vệ như secret** — không commit, không share, xóa sau khi nạp vào
+  nơi an toàn. Field trống giữ hành vi env-var cũ nguyên vẹn.
+
+### Fixed
+
+- **`/routing` status hiển thị context policy + metadata đã resolve**:
+  trước đây save alias Adaptive persist đúng nhưng management read path
+  đánh rơi `context_policy` → UI render "Legacy" sai. Status giờ emit
+  `context_policy`, `context_window`, `max_output` và nguồn của chúng
+  per alias/target. Aggregate phụ thuộc policy: `adaptive` lấy context
+  window lớn nhất và max output nhỏ nhất của chain; `safe` lấy cả hai
+  theo mức nhỏ nhất (không vượt target yếu nhất); `custom` công bố đúng
+  window/budget người dùng khai; alias legacy không quảng bá. Giá trị
+  không xác định được report unknown/zero, không đoán. (Admission gate
+  cho context policies vẫn WIP — chỉ là read path được sửa.)
+
+### Changed — compatibility notes (so với 0.8.0)
+
+- **Alias hiện có được suy ra là auto hoặc legacy khi nâng cấp.** Trong
+  0.8.0 không có reasoning modes: client gửi `reasoning_effort` đi
+  nguyên vẹn không validate. Từ 0.9.0:
+  - Alias không có `reasoning` override nào → auto: effort client giờ
+    bị validate theo giao; effort ngoài giao → 400 (hành vi mới so với
+    passthrough của 0.8.0). Khi metadata chưa xác minh (`missing_data`)
+    effort cũng bị 400 — client bỏ trống vẫn chạy mặc định upstream như
+    cũ. Client nào đang gửi effort tùy ý sẽ thấy lỗi mới: retry sau khi
+    discovery hoàn tất, gửi mức trong giao, hoặc bỏ trường effort.
+  - Alias có `reasoning` override → legacy: hành vi 0.8.0 nguyên vẹn.
+- Fixed là mode mới của 0.9.0 — chưa tồn tại trong 0.8.0: không có hành
+  vi cũ để tương thích ngược ngoài việc alias fixed do người dùng tự
+  tạo sau nâng cấp.
+
+### Migration / rollback
+
+- **Nâng cấp**: cài bản mới từ Store hoặc copy `.so` — config và auth
+  files giữ nguyên, host hot-reload. Alias cũ không khai
+  `reasoning-mode` và không có override nào được suy ra là **auto** —
+  client của alias đó giờ bị validate effort theo giao (xem Changed).
+  Alias có sẵn `reasoning` override ở target → legacy, hành vi không
+  đổi.
+- **Rollback về 0.8.0**: khôi phục bản cấu hình tương thích **đã sao
+  lưu trước khi nâng cấp** (config.yaml + `<auth-dir>/provider-hub.overlay`
+  nếu có) rồi cài lại artifact 0.8.0 qua Store `?version=0.8.0` hoặc thủ
+  công. Nếu không có backup: xóa `reasoning-mode`/`fixed-effort` khỏi
+  config/overlay trước khi downgrade — parser của 0.8.0 có thể bỏ qua
+  field lạ nhưng hành vi đó chưa được chứng minh trên mọi đường nạp
+  cấu hình, nên không dựa vào nó. Chi tiết: `docs/SMART_ROUTING.md` mục
+  Migration/Rollback.
+
+### Notes
+
+- Verification release candidate: unit Go 536 PASS / 0 FAIL / 1 SKIP
+  pre-existing (`TestVirtualMetaModalities` — capability lane chưa nối,
+  không liên quan release này), race 12 packages 0 data race, host
+  integration 20/20 assertion trên harness cách ly với mock upstreams
+  (artifact `.so` lấy từ đúng ZIP ứng viên), browser UI 33/33 trên mock
+  Node mirror logic (không phải backend Go thật). Kết quả CI 4 nền tảng
+  không suy ra từ chạy local.
+- Toolchain note (từ 0.8.0): CI build pin Go 1.27.x do bug quoting
+  `export_file.def` của Go ≤1.26 trên Windows; go.mod floor vẫn 1.26.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

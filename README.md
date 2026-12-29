@@ -82,6 +82,13 @@ trong `plugins.configs.provider-hub.store.version`). `plugins.configs` (kể c�
 Config không bị thay đổi trong quá trình rollback. Đã verify update
 0.8.0→0.9.0 và rollback 0.9.0→0.8.0 trên staging v8.0.35.
 
+Khi rollback từ 0.9.0 về trước: **ưu tiên khôi phục bản cấu hình tương thích
+đã sao lưu trước khi nâng cấp** (config.yaml + overlay) rồi downgrade `.so`.
+Nếu không có backup: xóa `reasoning-mode`/`fixed-effort` khỏi config/overlay
+trước khi downgrade — parser 0.8.0 có thể bỏ qua field lạ nhưng hành vi đó
+chưa chứng minh trên mọi đường nạp cấu hình. Chi tiết: `docs/SMART_ROUTING.md`
+mục Migration/Rollback.
+
 ### Troubleshooting
 
 - **Không thấy plugin trong Store:** kiểm tra `GET /v0/management/plugin-store`
@@ -181,6 +188,50 @@ Stream: thêm `"stream": true` — plugin tự inject
 
 Chi tiết: `docs/PROVIDER_GUIDE.md`.
 
+## Smart Routing — virtual model aliases
+
+Virtual model alias `smart/<alias>` publish trên `/v1/models` như model thật;
+request đi theo chuỗi target theo thứ tự ưu tiên qua conductor native của host
+(fallback trước khi output đầu tiên commit; cooldown/quota per `(provider|model)`
+shared giữa mọi alias). Chi tiết đầy đủ: `docs/SMART_ROUTING.md`.
+
+- **Reasoning modes (v0.9.0+)**: mỗi alias có `reasoning-mode` —
+  - `auto` (mặc định): với alias có giao đã xác minh,
+    `capabilities.reasoning_levels` công bố **giao các mức reasoning thật của
+    mọi target đang bật** (nguồn: metadata runtime đã verify hoặc spec catalog
+    phù hợp — không phải mọi model đều có trường này; thiếu nguồn →
+    `missing_data`). Client gửi effort trong giao → forward cùng mức sau chuẩn
+    hóa (trim/lowercase) qua mọi lần thử/fallback, ngoài giao → 400
+    `invalid_reasoning_effort` trước upstream.
+  - `fixed`: alias áp một mức cố định — catalog chỉ công bố đúng mức hợp lệ
+    duy nhất đó. Alias đang bật mà mức không verify được → save bị chặn 400
+    `invalid_fixed_effort` (bản nháp `enabled: false` vẫn lưu được), runtime
+    trả 409 `fixed_effort_invalid` (tự phục hồi khi metadata hợp lệ trở lại,
+    config không bị xóa). Mã lỗi nội bộ có thể không xuất hiện nguyên dạng
+    qua error translation của host — client thấy message/type.
+  - legacy (suy ra): alias cũ có `reasoning` override per-target giữ hành vi
+    nguyên vẹn, không validate client effort và không cho client chọn mức
+    theo giao (không quảng bá `reasoning_levels`).
+  - Target disabled không tính vào giao; target cooldown vẫn tính (không làm
+    capability nhấp nháy). Thiếu metadata (`missing_data`): auto + client gửi
+    effort → 400; client bỏ trống vẫn chạy mặc định upstream.
+- **Context metadata trên `/v1/models` (v0.9.0+)**: client discovery thấy
+  `context_length`/`context_window` và `max_completion_tokens`/`max_output_tokens`
+  thật của virtual models thay vì window mặc định.
+- **Export OpenCode (v0.9.0+)**: drawer export có field API key optional — khi
+  điền, config export ghi `settings.apiKey` thay env-var reference.
+  ⚠️ **File export chứa key là secret thật**: không commit, không share, xóa
+  hoặc bảo vệ quyền truy cập sau khi dùng; key không bao giờ gửi lên management
+  API hay lưu trong plugin.
+- API (dưới `/v0/management/plugins/provider-hub`, cần management key):
+  - `GET /routing` — đọc trạng thái routing (alias, target, reasoning state,
+    context policy); `PUT /routing` — bật/tắt routing.
+  - `POST /routing/aliases` — tạo alias; `PUT /routing/aliases` — sửa;
+    `DELETE /routing/aliases` — xóa.
+  - `POST /routing/aliases/preview` — xem trước validation/intersection không lưu.
+  - `GET /routing/models` — model khả dụng làm target; `GET /routing/opencode`
+    — xuất cấu hình OpenCode.
+
 ## Capabilities đã verify (host v8.0.35)
 
 | Capability | Trạng thái |
@@ -209,6 +260,8 @@ Kết quả integration đầy đủ: 62 PASS / 0 FAIL / 2 SKIP —
 | `docs/USAGE_ANALYTICS_FINAL_REPORT.md` | Báo cáo tổng v0.8.0 RC: kiến trúc, verify, overhead, trạng thái |
 | `docs/UI_EMBED_LAYOUT.md` | Sửa layout nhúng CPAMC: scroll owner, host-chrome offset, full-width; verify thật trên 8317 |
 | `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md` | Bỏ legacy `<inst>/smart/<alias>`: canonical-only model IDs, migration client, normalize usage history |
+| `docs/SMART_ROUTING.md` | Virtual model aliases: reasoning modes auto/fixed/legacy, intersection, cooldown/quota, migration & rollback 0.9.0 |
+| `docs/SMART_ROUTING_REASONING_CLOSEOUT_RESULTS.md` | Evidence nghiệm thu reasoning: unit/race/host-level/browser + giới hạn |
 | `docs/PROVIDER_GUIDE.md` | Thêm instance qua UI/API; viết adapter mới |
 | `docs/PLUGIN_STORE_RELEASE.md` | Phân phối public qua GitHub Plugin Store, release pipeline, rollback, security audit |
 | `docs/TESTING.md` | Unit test, integration harness, mock debug endpoints |
