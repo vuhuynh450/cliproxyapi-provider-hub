@@ -103,8 +103,8 @@ func TestVirtualModelAdvertisedMeta(t *testing.T) {
 	if adaptive.ContextLength != 1000000 || adaptive.InputTokenLimit != 1000000 {
 		t.Fatalf("adaptive context = %d/%d, want 1000000", adaptive.ContextLength, adaptive.InputTokenLimit)
 	}
-	if adaptive.MaxCompletionTokens != 64000 || adaptive.OutputTokenLimit != 64000 {
-		t.Fatalf("adaptive output = %d/%d, want 64000 (min known)", adaptive.MaxCompletionTokens, adaptive.OutputTokenLimit)
+	if adaptive.MaxCompletionTokens != 65536 || adaptive.OutputTokenLimit != 65536 {
+		t.Fatalf("adaptive output = %d/%d, want 65536 (min known)", adaptive.MaxCompletionTokens, adaptive.OutputTokenLimit)
 	}
 	if len(adaptive.SupportedParameters) != 2 ||
 		adaptive.SupportedParameters[0] != "tools" || adaptive.SupportedParameters[1] != "tool_choice" {
@@ -121,8 +121,8 @@ func TestVirtualModelAdvertisedMeta(t *testing.T) {
 	if !ok {
 		t.Fatal("smart/cautious missing")
 	}
-	if safe.ContextLength != 262144 || safe.MaxCompletionTokens != 64000 {
-		t.Fatalf("safe meta = %d/%d, want min chain 262144/64000", safe.ContextLength, safe.MaxCompletionTokens)
+	if safe.ContextLength != 262144 || safe.MaxCompletionTokens != 65536 {
+		t.Fatalf("safe meta = %d/%d, want min chain 262144/65536", safe.ContextLength, safe.MaxCompletionTokens)
 	}
 
 	pinned, ok := findModel(infos, "smart/pinned")
@@ -173,7 +173,7 @@ func TestAllPublishesVirtualMeta(t *testing.T) {
 	if !ok {
 		t.Fatal("smart/adaptive missing from All()")
 	}
-	if adaptive.ContextLength != 1000000 || adaptive.MaxCompletionTokens != 64000 {
+	if adaptive.ContextLength != 1000000 || adaptive.MaxCompletionTokens != 65536 {
 		t.Fatalf("All() adaptive meta = %d/%d", adaptive.ContextLength, adaptive.MaxCompletionTokens)
 	}
 }
@@ -750,7 +750,7 @@ func TestCanonicalVirtualModelsPublished(t *testing.T) {
 	if c.Name != "smart/adaptive" {
 		t.Fatalf("name = %q", c.Name)
 	}
-	if c.ContextLength != 1000000 || c.MaxCompletionTokens != 64000 {
+	if c.ContextLength != 1000000 || c.MaxCompletionTokens != 65536 {
 		t.Fatalf("canonical metadata = %d/%d", c.ContextLength, c.MaxCompletionTokens)
 	}
 	if c.Thinking == nil {
@@ -874,6 +874,62 @@ func TestReasoningIntersectionSameNameAcrossProviders(t *testing.T) {
 	}
 }
 
+// TestTargetMetaPinnedSelfInstance: pinning the native provider that is
+// ALSO the leading segment of the model id ("devin" pin on
+// "devin/swe-2-1") must resolve the same metadata as the unpinned
+// target. The pin is a no-op on the serving surface, so the upstream
+// lookup must strip the redundant leading segment before hitting the
+// embedded spec and the discovery catalog. Regression: v0.9.0 resolved
+// provider="devin" with the WHOLE id as upstream — spec miss — and
+// dropped verified reasoning levels (missing_data on smart aliases).
+func TestTargetMetaPinnedSelfInstance(t *testing.T) {
+	src := metaSource{
+		models: map[string][]string{},
+		meta: map[string]ModelInfo{
+			"devin\x00swe-2-1": {ID: "devin/swe-2-1", ContextLength: 262144},
+		},
+	}
+	cases := []struct {
+		name       string
+		model      string
+		provider   string
+		wantLevels []string
+	}{
+		{"unpinned baseline", "devin/swe-2-1", "", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"self pin = same as unpinned", "devin/swe-2-1", "devin", []string{"low", "medium", "high", "xhigh", "max"}},
+		{"commandcode self pin", "commandcode/deepseek/deepseek-v4.1-flash", "commandcode", []string{"low", "high", "max"}},
+		{"foreign pin keeps whole-id upstream (no spec match)", "deepseek/deepseek-v4.1-flash", "other", nil},
+	}
+	for _, tc := range cases {
+		m := TargetMeta(config.RouteTarget{Model: tc.model, Provider: tc.provider, Enabled: true}, src)
+		if !equalStrs(m.Levels, tc.wantLevels) {
+			t.Errorf("%s: levels = %v (src %v), want %v", tc.name, m.Levels, m.LevelsSource, tc.wantLevels)
+		}
+	}
+	// Discovery key invariance: the catalog leg must key on the stripped
+	// upstream under a self pin, exactly as it does unpinned.
+	pinned := TargetMeta(config.RouteTarget{Model: "devin/swe-2-1", Provider: "devin", Enabled: true}, src)
+	if pinned.ContextSource != modelmeta.SourceRuntime {
+		t.Errorf("pinned ctx source = %v, want runtime — the discovery record keyed (devin, swe-2-1) must match under a self pin exactly as unpinned", pinned.ContextSource)
+	}
+	// End-to-end: an alias of self-pinned targets must reach
+	// LevelStateOK, not missing_data.
+	vm := &config.VirtualModel{
+		Alias: "vhcoding", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "devin/swe-2-1", Provider: "devin", Enabled: true},
+			{Model: "devin/deepseek-v4-1-flash-1017", Provider: "devin", Enabled: true},
+		},
+	}
+	res := ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateOK {
+		t.Fatalf("intersection state = %s (%s), want ok — levels %v", res.State, res.Reason, res.Levels)
+	}
+	if !equalStrs(res.Levels, []string{"low", "high", "max"}) {
+		t.Fatalf("intersection levels = %v, want [low high max]", res.Levels)
+	}
+}
+
 // TestReasoningIntersectionLevelsKnownGate: an ollama-like discovery
 // record — CapabilitiesKnown (tools/vision verified from /api/tags) but
 // LevelsKnown=false because the /api/show enrich was budget-capped —
@@ -927,7 +983,7 @@ func TestSpecFallbackDoesNotLeakLevels(t *testing.T) {
 	if other.ContextWindow != 262144 || other.ContextSource != modelmeta.SourceSpec {
 		t.Fatalf("fallback context = %d/%v, want 262144/spec", other.ContextWindow, other.ContextSource)
 	}
-	if other.MaxOutput != 64000 || !other.Tools || !other.Vision {
+	if other.MaxOutput != 65536 || !other.Tools || !other.Vision {
 		t.Fatalf("fallback fields = %+v", other)
 	}
 

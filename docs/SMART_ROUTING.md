@@ -18,7 +18,12 @@ cooldown, quota) thay vì tự gọi upstream.
   instance prefix** (vd `devin/swe-2-1`,
   `commandcode/deepseek/deepseek-v4.1-flash`). Không round-robin, không giới
   hạn số lượng; thêm `provider` để pin `forced_provider` khi model id trùng
-  trên nhiều provider.
+  trên nhiều provider. Pin trùng đúng phân đoạn đầu của model id (vd
+  provider `devin` trên `devin/swe-2-1` — UI tự điền khi model chỉ có một
+  provider) là **no-op**: metadata reasoning/context resolve y hệt target
+  không pin, vì prefix đó là instance tự nêu tên chứ không phải một phần
+  của upstream name. Pin khác provider (foreign) giữ nguyên toàn bộ model
+  id làm upstream name khi tra metadata.
 - **Fallback**: chỉ xảy ra *trước khi output đầu tiên commit ra client*
   (non-stream: luôn; stream: trước chunk đầu — kể cả khi upstream trả 200 rồi
   chunk đầu là error document hoặc stream rỗng). Sau commit: stream đóng sạch

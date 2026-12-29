@@ -36,13 +36,13 @@ func TestMetaForSources(t *testing.T) {
 	}
 	s := New(newFakeHost(t), "test", Options{Catalog: src, SkipMint: true})
 
-	// Spec-only target: 262144/64000 tagged spec.
+	// Spec-only target: 262144/65536 tagged spec.
 	got := s.MetaFor(config.RouteTarget{Model: "devin/swe-2-1", Enabled: true})
 	if got.ContextWindow != 262144 || got.ContextSource != modelmeta.SourceSpec {
 		t.Fatalf("swe context = %d/%v, want 262144/spec", got.ContextWindow, got.ContextSource)
 	}
-	if got.MaxOutput != 64000 || got.MaxOutputSource != modelmeta.SourceSpec {
-		t.Fatalf("swe output = %d/%v, want 64000/spec", got.MaxOutput, got.MaxOutputSource)
+	if got.MaxOutput != 65536 || got.MaxOutputSource != modelmeta.SourceSpec {
+		t.Fatalf("swe output = %d/%v, want 65536/spec", got.MaxOutput, got.MaxOutputSource)
 	}
 
 	// Runtime context + spec output: catalog wins for context (higher

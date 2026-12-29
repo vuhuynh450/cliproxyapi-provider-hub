@@ -32,7 +32,8 @@ func interceptService(t *testing.T, routing config.Routing) *Service {
 
 // interceptRouting: an adaptive alias with SWE (262144/64000) + DeepSeek
 // (1000000/393216) override targets, a custom alias, a legacy alias and a
-// disabled alias. Adaptive advertises max context = 1M, min output = 64K.
+// disabled alias. Adaptive advertises max context = 1M, min output = 65536
+// (spec wins over target overrides by design — overrides only fill gaps).
 func interceptRouting() config.Routing {
 	return config.Routing{
 		Enabled: true,
@@ -579,11 +580,11 @@ func TestInterceptModelList(t *testing.T) {
 	if got := mustNumber(t, virtual, "context_length"); got != 1000000 {
 		t.Fatalf("context_length = %v, want 1e6", got)
 	}
-	if got := mustNumber(t, virtual, "max_completion_tokens"); got != 64000 {
-		t.Fatalf("max_completion_tokens = %v, want 64000", got)
+	if got := mustNumber(t, virtual, "max_completion_tokens"); got != 65536 {
+		t.Fatalf("max_completion_tokens = %v, want 65536", got)
 	}
-	if got := mustNumber(t, virtual, "max_output_tokens"); got != 64000 {
-		t.Fatalf("max_output_tokens = %v, want 64000", got)
+	if got := mustNumber(t, virtual, "max_output_tokens"); got != 65536 {
+		t.Fatalf("max_output_tokens = %v, want 65536", got)
 	}
 	params, _ := virtual["supported_parameters"].([]any)
 	if len(params) != 2 || params[0] != "tools" || params[1] != "tool_choice" {

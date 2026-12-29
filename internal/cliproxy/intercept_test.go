@@ -113,8 +113,8 @@ func TestResponseInterceptAfterDispatch(t *testing.T) {
 	if got := entries[0]["context_length"]; got != float64(1000000) {
 		t.Fatalf("context_length = %v, want 1e6", got)
 	}
-	if got := entries[0]["max_completion_tokens"]; got != float64(64000) {
-		t.Fatalf("max_completion_tokens = %v, want 64000", got)
+	if got := entries[0]["max_completion_tokens"]; got != float64(65536) {
+		t.Fatalf("max_completion_tokens = %v, want 65536", got)
 	}
 	if _, ok := entries[1]["context_length"]; ok {
 		t.Fatalf("foreign entry enriched: %v", entries[1])

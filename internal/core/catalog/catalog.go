@@ -368,9 +368,18 @@ func fillVirtualMeta(info *ModelInfo, vm *config.VirtualModel, src Source) {
 // targets still point at hub instances) the model id splits on the
 // first "/" into instance + upstream name; a native-provider pin uses
 // the provider as the lookup key and the whole model id as upstream.
+// When the pin repeats the model id's own leading segment
+// ("devin" on "devin/swe-2-1") that segment is the serving instance
+// naming itself, not part of the upstream name: it is stripped so the
+// pin stays a no-op and the spec/discovery lookups match the unpinned
+// form. A pin whose provider does NOT lead the model id keeps the
+// whole id as upstream (foreign-provider serving a same-named model).
 func TargetMeta(t config.RouteTarget, src Source) modelmeta.Meta {
 	provider := strings.TrimSpace(t.Provider)
 	instID, upstreamName := provider, t.Model
+	if provider != "" && strings.HasPrefix(t.Model, provider+"/") {
+		upstreamName = t.Model[len(provider)+1:]
+	}
 	if provider == "" || provider == auth.ProviderID {
 		if i := strings.IndexByte(t.Model, '/'); i > 0 {
 			instID, upstreamName = t.Model[:i], t.Model[i+1:]

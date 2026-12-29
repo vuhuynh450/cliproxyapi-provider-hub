@@ -102,7 +102,7 @@ func TestOpenCodeExportAdaptive(t *testing.T) {
 	if view.Metadata.Context != 1000000 || view.Metadata.ContextSource != "spec" {
 		t.Fatalf("context = %d/%q", view.Metadata.Context, view.Metadata.ContextSource)
 	}
-	if view.Metadata.Output != 64000 || view.Metadata.OutputSource != "spec" {
+	if view.Metadata.Output != 65536 || view.Metadata.OutputSource != "spec" {
 		t.Fatalf("output = %d/%q", view.Metadata.Output, view.Metadata.OutputSource)
 	}
 	if !view.Metadata.Tools || view.Metadata.Confidence != "spec" || !view.Metadata.Advertised {
@@ -119,7 +119,7 @@ func TestOpenCodeExportAdaptive(t *testing.T) {
 		t.Fatalf("capabilities = %v", view.ModelConfig["capabilities"])
 	}
 	limit, _ := view.ModelConfig["limit"].(map[string]any)
-	if limit["context"] != int64(1000000) || limit["output"] != int64(64000) {
+	if limit["context"] != int64(1000000) || limit["output"] != int64(65536) {
 		t.Fatalf("limit = %v", limit)
 	}
 	if view.FullConfig != nil || view.BaseURL != "" {
