@@ -46,6 +46,14 @@ type ModelInfo struct {
 	// CapabilitiesKnown marks a verified capability record: absent
 	// tools/vision/audio then mean "known unsupported", not unknown.
 	CapabilitiesKnown bool `json:"-"`
+	// LevelsKnown marks a record authoritative about the reasoning-level
+	// SET specifically (an empty set is then a confirmed negative, not
+	// "unknown"). It is narrower than CapabilitiesKnown: an adapter may
+	// verify tools/vision from a discovery document while its reasoning
+	// levels stayed un-enriched (e.g. ollamacloud /api/show is
+	// budget-capped, so models past the cap have CapabilitiesKnown but
+	// LevelsKnown=false → missing_data, never a fabricated "unsupported").
+	LevelsKnown bool `json:"-"`
 }
 
 // ThinkingSupport mirrors pluginapi.ThinkingSupport (subset).
@@ -126,16 +134,20 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 	if extra := auth.ExtraModels(storageJSON); len(extra) > 0 {
 		models = mergeStrings(models, extra)
 	}
-	reasoningTargets := reasoningTargetIDs(cfg)
+	reasoningShims := reasoningShim(cfg, src)
 	out := make([]ModelInfo, 0, len(models))
 	for _, m := range models {
 		info := infoFor(src, inst, m)
-		if info.Thinking == nil && reasoningTargets[info.ID] {
-			// Declare thinking levels so the host's thinking pipeline
-			// forwards the router's reasoning_effort instead of
-			// stripping it (applyThinking: modelInfo.Thinking == nil
-			// && config present -> strip).
-			info.Thinking = &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
+		if info.Thinking == nil {
+			if shim := reasoningShims[info.ID]; shim != nil {
+				// Declare thinking levels so the host's thinking pipeline
+				// forwards the router's reasoning_effort instead of
+				// stripping it (applyThinking: modelInfo.Thinking == nil
+				// && config present -> strip). Discovery records that
+				// already declare Thinking always win — the shim only
+				// fills the gap.
+				info.Thinking = shim
+			}
 		}
 		out = append(out, info)
 	}
@@ -143,24 +155,95 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 	return out
 }
 
-// reasoningTargetIDs returns the set of public model ids ("<inst>/<m>")
-// configured as routing targets carrying a reasoning override.
-func reasoningTargetIDs(cfg config.Config) map[string]bool {
+// ReasoningIntersection computes the shared reasoning-effort set for one
+// virtual alias: the intersection over every enabled target's verified
+// metadata (docs/SMART_ROUTING_REASONING_PROMPT.md §3). It is the single
+// computation shared by catalog publication, the /v1/models interceptor
+// and the management status/preview surfaces — pure function of config +
+// resolved metadata, never of health, quota or cooldown.
+func ReasoningIntersection(vm *config.VirtualModel, src Source) modelmeta.LevelResult {
+	if vm == nil {
+		return modelmeta.IntersectLevels(nil)
+	}
+	inputs := make([]modelmeta.LevelTargetInput, 0, len(vm.Targets))
+	for _, t := range vm.Targets {
+		if !t.Enabled {
+			continue
+		}
+		inputs = append(inputs, modelmeta.LevelTargetInput{
+			Label: t.Model,
+			Meta:  TargetMeta(t, src),
+		})
+	}
+	return modelmeta.IntersectLevels(inputs)
+}
+
+// reasoningShim returns the Thinking declaration to apply to each public
+// model id ("<inst>/<m>") that serves as a routing target of ANY enabled
+// alias — every effective reasoning mode included. auto/fixed stamp the
+// client/fixed effort into the target body through host-mediated execute,
+// and the host strips reasoning_effort for models whose published
+// ModelInfo carries no Thinking support, so the shim is required for all
+// modes, not just legacy per-target overrides.
+//
+// Per target the resolved metadata (TargetMeta: override → spec →
+// discovery) decides the level set: verified levels are published
+// verbatim; when nothing verifiable exists the shim falls back to the
+// 7-level host-compatibility declaration (ThinkingLevelsPublished);
+// a target that CONFIRMS no effort-level support gets no declaration
+// at all (shimForTarget returns nil).
+// DynamicAllowed stays true in every shimmed case: it is a
+// host-compatibility declaration so applyThinking keeps forwarding the
+// effort, not a claim that every level is supported — host-side
+// DynamicAllowed semantics are not verifiable in this environment.
+// Disabled targets and targets of disabled aliases are excluded; a
+// discovery record that already declares Thinking is never overridden
+// (the caller applies the shim only when info.Thinking == nil).
+func reasoningShim(cfg config.Config, src Source) map[string]*ThinkingSupport {
 	if !cfg.Routing.Enabled {
 		return nil
 	}
-	out := map[string]bool{}
+	out := map[string]*ThinkingSupport{}
 	for _, vm := range cfg.Routing.VirtualModels {
 		if vm == nil || !vm.Enabled {
 			continue
 		}
 		for _, t := range vm.Targets {
-			if t.Enabled && strings.TrimSpace(t.Reasoning) != "" {
-				out[t.Model] = true
+			if !t.Enabled {
+				continue
 			}
+			if _, dup := out[t.Model]; dup {
+				continue
+			}
+			out[t.Model] = shimForTarget(t, src)
 		}
 	}
 	return out
+}
+
+// shimForTarget renders the Thinking declaration for one target: the
+// verified level set when the metadata chain proves one; the 7-level
+// host-compat fallback when support is UNKNOWN (unverifiable either
+// way — the routed path still needs the declaration so the host does
+// not strip a validated effort); and NO declaration when the target
+// CONFIRMS it has no effort levels (a non-Unknown source asserting an
+// empty set) — advertising the fallback there would fabricate
+// capabilities the provider denied (closeout §3).
+func shimForTarget(t config.RouteTarget, src Source) *ThinkingSupport {
+	meta := TargetMeta(t, src)
+	switch {
+	case meta.LevelsSource != modelmeta.SourceUnknown && len(meta.Levels) > 0:
+		return &ThinkingSupport{
+			Levels:         append([]string(nil), meta.Levels...),
+			DynamicAllowed: true,
+		}
+	case meta.LevelsSource != modelmeta.SourceUnknown:
+		// Confirmed unsupported: LevelsSource is authoritative and the
+		// set is empty. nil -> the caller publishes no Thinking at all.
+		return nil
+	default:
+		return &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
+	}
 }
 
 // appendVirtualModels appends the configured smart aliases (enabled
@@ -188,10 +271,38 @@ func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instan
 			Object:  "model",
 			OwnedBy: ProviderID,
 			Name:    name,
-			// Aliases are reasoning-aware by definition; declaring levels
-			// also keeps a client-supplied reasoning_effort from being
-			// stripped on the virtual model's own apply pass.
-			Thinking: &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true},
+		}
+		// Reasoning advertisement follows the alias's effective mode
+		// (SMART_ROUTING_REASONING_PROMPT.md §4):
+		//   legacy — the pre-feature 7-level declaration stays verbatim so
+		//     host applyThinking keeps forwarding per-target overrides.
+		//   fixed — only the configured fixed effort is published, and
+		//     only while the intersection is ok AND contains it; a
+		//     non-ok state or a non-member effort publishes no levels
+		//     (same contract as auto — the stored config may be stale
+		//     after a metadata refresh and must not be advertised).
+		//   auto  — the verified intersection across enabled targets; a
+		//     non-ok state publishes no levels but still declares
+		//     Thinking (DynamicAllowed) so a client-chosen
+		//     reasoning_effort survives the host's thinking pass — this is
+		//     a host-compatibility declaration, NOT evidence every target
+		//     supports the level.
+		switch config.EffectiveReasoningMode(vm) {
+		case config.ReasoningModeLegacy:
+			info.Thinking = &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
+		case config.ReasoningModeFixed:
+			if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK &&
+				modelmeta.HasLevel(res.Levels, vm.FixedEffort) {
+				info.Thinking = &ThinkingSupport{Levels: []string{vm.FixedEffort}, DynamicAllowed: false}
+			} else {
+				info.Thinking = &ThinkingSupport{DynamicAllowed: true}
+			}
+		default: // auto
+			if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK {
+				info.Thinking = &ThinkingSupport{Levels: res.Levels, DynamicAllowed: false}
+			} else {
+				info.Thinking = &ThinkingSupport{DynamicAllowed: true}
+			}
 		}
 		info.DisplayName = info.ID
 		if vm.DisplayName != "" {
@@ -301,11 +412,22 @@ func infoMeta(info ModelInfo) modelmeta.Meta {
 		out.MaxOutput, out.MaxOutputSource = info.MaxCompletionTokens, modelmeta.SourceRuntime
 	}
 	if info.CapabilitiesKnown {
-		// Verified capability record: an absent flag is a confirmed
-		// negative, not an unknown.
+		// Verified capability record: an absent tools/vision/audio flag is
+		// a confirmed negative, not an unknown.
 		out.ToolsSource = modelmeta.SourceRuntime
 		out.VisionSource = modelmeta.SourceRuntime
 		out.AudioSource = modelmeta.SourceRuntime
+	}
+	if info.LevelsKnown && (info.Thinking == nil || len(info.Thinking.Levels) == 0) {
+		// The record is authoritative about the level SET specifically:
+		// no Thinking / no levels asserts an authoritative EMPTY set
+		// (LevelsSource=runtime, Levels=[]) so the level intersection
+		// reports "unsupported" instead of "missing_data". This is gated
+		// on LevelsKnown — NOT CapabilitiesKnown — because a record can
+		// verify tools/vision while its reasoning levels stayed
+		// un-enriched (ollamacloud /api/show is budget-capped).
+		out.Levels = []string{}
+		out.LevelsSource = modelmeta.SourceRuntime
 	}
 	for _, p := range info.SupportedParameters {
 		if p == "tools" || p == "tool_choice" {

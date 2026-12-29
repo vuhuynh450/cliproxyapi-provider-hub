@@ -22,3 +22,6 @@ poc/.run_poc.lock
 !.env.example
 .openchamber/
 .slim/deepwork/
+
+# Closeout host-harness runtime artifacts (isolated test stack)
+/poc/runtime-closeout/

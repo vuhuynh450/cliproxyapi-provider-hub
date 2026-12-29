@@ -149,3 +149,74 @@ func TestUsageTabForbiddenPrimitives(t *testing.T) {
 		t.Fatal("uiHTML contains a <table> element — spec requires CSS grid")
 	}
 }
+
+// TestReasoningModeUIComposed guards the smart-routing reasoning-mode UI
+// (docs/SMART_ROUTING_REASONING_PROMPT.md §5): the drawer's mode select +
+// fixed-effort field + live preview panel exist in the composed document,
+// app.js carries the preview call and the contract fields, both locales
+// carry the new strings, and app.css styles the level chips.
+func TestReasoningModeUIComposed(t *testing.T) {
+	for _, want := range []string{
+		`id="rReasonMode"`,
+		`id="rFixedWrap"`,
+		`id="rFixedEffort"`,
+		`id="rFixedEffortErr"`,
+		`id="rtReasonWarn"`,
+		`id="rtReasonPreview"`,
+		`data-i18n="rt.reason.section"`,
+		`data-i18n="rt.reason.previewTitle"`,
+	} {
+		if !strings.Contains(uiHTML, want) {
+			t.Fatalf("uiHTML missing reasoning UI markup %q", want)
+		}
+	}
+	for _, want := range []string{
+		`"/routing/aliases/preview"`,
+		`reasoning_mode_configured`,
+		`reasoning_levels`,
+		`reasoning_state`,
+		`fixed_effort_valid`,
+		`rtReasonPreviewPayload`,
+		`rtSyncFixedEffort`,
+		`rtRenderReasonWarn`,
+		`rtReasonSeq`,
+		// Preview payload must carry output_budget under custom policy —
+		// omitting it makes update-shaped previews fall back to the stored
+		// budget and diverge from what a save would validate.
+		`body.output_budget = ctx.budget`,
+		// Opening the drawer resets the preview session: the sequence bump
+		// drops stale in-flight replies and the state goes neutral so alias
+		// B never shows alias A's levels while its first preview runs.
+		`rtReasonSeq++`,
+		`rtReasonState = { status: "loading", data: null }`,
+	} {
+		if !strings.Contains(jsAsset, want) {
+			t.Fatalf("app.js missing reasoning marker %q", want)
+		}
+	}
+	for _, key := range []string{
+		`"rt.reason.mode": "`,
+		`"rt.reason.previewTitle": "`,
+		`"rt.reason.state.missing_data": "`,
+		`"rt.reason.legacyWarn": "`,
+	} {
+		if !strings.Contains(jsAsset, key) {
+			t.Fatalf("app.js missing i18n key %q", key)
+		}
+	}
+	vi := jsAsset[strings.Index(jsAsset, "vi: {"):]
+	for _, key := range []string{
+		`"rt.reason.mode": "`,
+		`"rt.reason.previewTitle": "`,
+		`"rt.reason.state.missing_data": "`,
+	} {
+		if !strings.Contains(vi, key) {
+			t.Fatalf("vi locale missing %q", key)
+		}
+	}
+	for _, want := range []string{".rt-lvl", ".rt-lvl-out", ".rt-lvl-fixed", ".rt-rprev"} {
+		if !strings.Contains(cssAsset, want) {
+			t.Fatalf("app.css missing reasoning style %q", want)
+		}
+	}
+}

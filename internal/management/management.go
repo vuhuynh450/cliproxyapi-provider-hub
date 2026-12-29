@@ -108,6 +108,10 @@ const (
 	// routes exactly, so the alias travels in the JSON body's "alias"
 	// field (or ?alias= on DELETE).
 	RoutingAliasesPath = RoutingPath + "/aliases"
+	// RoutingAliasesPreviewPath dry-runs an alias declaration (POST, body
+	// shaped like the aliases create/update payloads) and reports
+	// validation + the reasoning-level intersection WITHOUT persisting.
+	RoutingAliasesPreviewPath = RoutingAliasesPath + "/preview"
 	// RoutingModelsPath lists (GET) the REAL models registered on the host
 	// — the target datalist of the routing UI. Virtual aliases are
 	// excluded server-side (nested routing is not allowed).
@@ -264,12 +268,23 @@ func (t RoutingTargetRequest) disabled() bool { return t.Enabled != nil && !*t.E
 // "adaptive" ("" = legacy; declared now, enforced by a later pass). The
 // semantic checks run in config.BuildRouting.
 type RoutingAliasRequest struct {
-	Alias            string                 `json:"alias"`
-	DisplayName      string                 `json:"display_name,omitempty"`
-	ContextPolicy    string                 `json:"context_policy,omitempty"`
-	ContextWindow    int64                  `json:"context_window,omitempty"`
-	OutputBudget     int64                  `json:"output_budget,omitempty"`
-	CapabilityPolicy string                 `json:"capability_policy,omitempty"`
+	Alias            string `json:"alias"`
+	DisplayName      string `json:"display_name,omitempty"`
+	ContextPolicy    string `json:"context_policy,omitempty"`
+	ContextWindow    int64  `json:"context_window,omitempty"`
+	OutputBudget     int64  `json:"output_budget,omitempty"`
+	CapabilityPolicy string `json:"capability_policy,omitempty"`
+	// ReasoningMode is "" (derive legacy/auto), "auto" or "fixed";
+	// FixedEffort is the single enforced level under "fixed".
+	ReasoningMode string `json:"reasoning_mode,omitempty"`
+	FixedEffort   string `json:"fixed_effort,omitempty"`
+	// ReasoningModeSet/FixedEffortSet are transport metadata set ONLY by
+	// the preview endpoint from the raw key set (the JSON shape cannot
+	// distinguish absent from empty, and save treats a present "" as
+	// clear while an absent key keeps the stored value). Never
+	// serialized; zero-value keeps the legacy "empty means keep" fold.
+	ReasoningModeSet bool                   `json:"-"`
+	FixedEffortSet   bool                   `json:"-"`
 	Enabled          *bool                  `json:"enabled,omitempty"`
 	Targets          []RoutingTargetRequest `json:"targets"`
 }
@@ -279,14 +294,20 @@ type RoutingAliasRequest struct {
 // Targets replaces the whole target list. A ContextPolicy or
 // CapabilityPolicy pointer to "" clears the policy back to legacy.
 type RoutingAliasPatch struct {
-	Alias            string                  `json:"alias"`
-	DisplayName      *string                 `json:"display_name,omitempty"`
-	ContextPolicy    *string                 `json:"context_policy,omitempty"`
-	ContextWindow    *int64                  `json:"context_window,omitempty"`
-	OutputBudget     *int64                  `json:"output_budget,omitempty"`
-	CapabilityPolicy *string                 `json:"capability_policy,omitempty"`
-	Enabled          *bool                   `json:"enabled,omitempty"`
-	Targets          *[]RoutingTargetRequest `json:"targets,omitempty"`
+	Alias            string  `json:"alias"`
+	DisplayName      *string `json:"display_name,omitempty"`
+	ContextPolicy    *string `json:"context_policy,omitempty"`
+	ContextWindow    *int64  `json:"context_window,omitempty"`
+	OutputBudget     *int64  `json:"output_budget,omitempty"`
+	CapabilityPolicy *string `json:"capability_policy,omitempty"`
+	// ReasoningMode/FixedEffort patch the reasoning contract; a pointer
+	// to "" clears the field (mode back to derived, effort dropped —
+	// required when leaving "fixed" since fixed_effort is only valid
+	// under reasoning_mode=fixed).
+	ReasoningMode *string                 `json:"reasoning_mode,omitempty"`
+	FixedEffort   *string                 `json:"fixed_effort,omitempty"`
+	Enabled       *bool                   `json:"enabled,omitempty"`
+	Targets       *[]RoutingTargetRequest `json:"targets,omitempty"`
 }
 
 // empty reports whether the patch carries no mutable field (alias-only or
@@ -295,7 +316,8 @@ type RoutingAliasPatch struct {
 func (p *RoutingAliasPatch) empty() bool {
 	return p.DisplayName == nil && p.ContextPolicy == nil &&
 		p.ContextWindow == nil && p.OutputBudget == nil &&
-		p.CapabilityPolicy == nil && p.Enabled == nil && p.Targets == nil
+		p.CapabilityPolicy == nil && p.ReasoningMode == nil &&
+		p.FixedEffort == nil && p.Enabled == nil && p.Targets == nil
 }
 
 // RoutingToggleRequest is the JSON body of PUT /routing.
@@ -431,6 +453,12 @@ type Backend interface {
 	// overlay spec replaces the base routing section, so config-owned
 	// aliases can be deleted through the API as well.
 	DeleteVirtualModel(alias string) error
+	// PreviewVirtualModel validates an alias declaration against the
+	// effective config + metadata without persisting anything. aliasSet
+	// distinguishes a create-shaped body (alias in the body: the alias
+	// must NOT exist) from an update-shaped one (alias via ?alias= or a
+	// body that names an existing alias: it must exist).
+	PreviewVirtualModel(alias string, aliasSet bool, req RoutingAliasRequest) (map[string]any, error)
 	// RoutingCandidateModels lists the real models registered on the host
 	// (via host.auth.models), unioned by model id; virtual aliases are
 	// filtered out. 502 host_models_unavailable when the host callback
@@ -469,6 +497,7 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: RoutingAliasesPath, Description: "create a virtual-model alias"},
 			{Method: http.MethodPut, Path: RoutingAliasesPath, Description: "update an alias (?alias=)"},
 			{Method: http.MethodDelete, Path: RoutingAliasesPath, Description: "delete an alias (?alias=)"},
+			{Method: http.MethodPost, Path: RoutingAliasesPreviewPath, Description: "dry-run an alias declaration (validation + reasoning intersection, no persist)"},
 			{Method: http.MethodGet, Path: RoutingModelsPath, Description: "host-registered target models for routing targets"},
 			{Method: http.MethodGet, Path: RoutingOpenCodePath, Description: "OpenCode V2 config fragment for one alias (?alias=&provider=&baseURL=)"},
 			{Method: http.MethodGet, Path: UsageStatusPath, Description: "usage analytics collector health (enabled/healthy/retention/queue)"},
@@ -507,7 +536,12 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 		"/instances/keys", "/instances/connect-status",
 		"/instances/connect-cancel", "/instances/connect",
 		"/instances/disconnect", "/instances", "/status",
-		"/routing/aliases", "/routing/models", "/routing/opencode", "/routing",
+		// "/routing/aliases/preview" and "/routing/aliases" are distinct
+		// suffixes — a preview path does NOT end with "/routing/aliases"
+		// — but the longer candidate is kept first so the dispatch table
+		// below stays unambiguous about which route owns the path.
+		"/routing/aliases/preview", "/routing/aliases",
+		"/routing/models", "/routing/opencode", "/routing",
 	} {
 		if strings.HasSuffix(path, cand) {
 			suffix = cand
@@ -767,6 +801,41 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 		}
 		return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET/PUT only"))
 
+	case suffix == "/routing/aliases/preview":
+		if !isMethod(method, http.MethodPost) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "POST only"))
+		}
+		var req RoutingAliasRequest
+		if err := decodeBody(body, &req); err != nil {
+			return errResp(err)
+		}
+		// RoutingAliasRequest cannot express absent-vs-empty, but the
+		// preview of an update must mirror save semantics: a PRESENT
+		// empty reasoning_mode/fixed_effort clears the stored value on
+		// save (pointer-to-""), while an ABSENT key keeps it. Decode the
+		// raw key set so PreviewVirtualModel can tell the two apart.
+		var rawKeys map[string]json.RawMessage
+		if json.Unmarshal(body, &rawKeys) == nil {
+			_, req.ReasoningModeSet = rawKeys["reasoning_mode"]
+			_, req.FixedEffortSet = rawKeys["fixed_effort"]
+		}
+		// Update-shaped bodies name the alias via ?alias= (or carry it in
+		// the body); everything else previews a create. The backend
+		// enforces the matching existence rule.
+		alias := strings.TrimSpace(firstNonEmpty(query.Get("alias"), req.Alias))
+		if alias == "" {
+			return errResp(Err(http.StatusBadRequest, "missing_alias", "alias required (?alias= or \"alias\" in body)"))
+		}
+		if err := validateAliasRef(alias); err != nil {
+			return errResp(err)
+		}
+		aliasSet := strings.TrimSpace(query.Get("alias")) != ""
+		view, err := b.PreviewVirtualModel(alias, aliasSet, req)
+		if err != nil {
+			return errResp(err)
+		}
+		return JSON(http.StatusOK, view)
+
 	case suffix == "/routing/aliases":
 		switch {
 		case isMethod(method, http.MethodPost):
@@ -977,7 +1046,13 @@ func validateAliasRequest(req RoutingAliasRequest) error {
 		return Err(http.StatusBadRequest, "invalid_target", "targets must not be empty")
 	}
 	targets := req.Targets
-	return validateAliasTargets(&targets)
+	if err := validateAliasTargets(&targets); err != nil {
+		return err
+	}
+	if len(req.ReasoningMode) > 32 || len(req.FixedEffort) > 32 {
+		return Err(http.StatusBadRequest, "invalid_routing", "reasoning_mode/fixed_effort too long")
+	}
+	return nil
 }
 
 // validateAliasTargets applies per-target API bounds (nil keeps the

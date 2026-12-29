@@ -685,6 +685,66 @@ func TestDynamicModelMetaCapabilitiesKnown(t *testing.T) {
 	}
 }
 
+// TestDynamicModelMetaLevelsKnown: LevelsKnown asserts the reasoning-
+// level SET itself — commandcode's embedded catalog is on-record for
+// every model (absent efforts = confirmed no selectable levels, incl.
+// on/off-only rows flagged by ccReasoningCapability), while ollamacloud
+// levels exist only when the /api/show enrich actually returned them —
+// a tags-verified model past the enrich budget keeps CapabilitiesKnown
+// but must report LevelsKnown=false (missing_data, never a fabricated
+// "unsupported").
+func TestDynamicModelMetaLevelsKnown(t *testing.T) {
+	cases := []struct {
+		name  string
+		inst  *config.Instance
+		model providers.Model
+		want  bool
+	}{
+		{
+			name:  "commandcode with efforts",
+			inst:  &config.Instance{ID: "a", Adapter: config.AdapterCommandCode},
+			model: providers.Model{ID: "m1", ThinkingLevels: []string{"low", "high"}},
+			want:  true,
+		},
+		{
+			// On/off-only: ccReasoningCapability-style capability with
+			// no effort list is still an authoritative empty set.
+			name:  "commandcode on/off-only",
+			inst:  &config.Instance{ID: "a", Adapter: config.AdapterCommandCode},
+			model: providers.Model{ID: "m1", Capabilities: providers.Capabilities{Thinking: true}},
+			want:  true,
+		},
+		{
+			name:  "ollamacloud enriched levels",
+			inst:  &config.Instance{ID: "a", Adapter: config.AdapterOllamaCloud},
+			model: providers.Model{ID: "m1", ThinkingLevels: []string{"low"}, Raw: json.RawMessage(`{}`)},
+			want:  true,
+		},
+		{
+			// Tags-verified but enrich never ran (budget cap): levels
+			// unknown even though capabilities are known.
+			name:  "ollamacloud tags-only",
+			inst:  &config.Instance{ID: "a", Adapter: config.AdapterOllamaCloud},
+			model: providers.Model{ID: "m1", Raw: json.RawMessage(`{}`)},
+			want:  false,
+		},
+		{
+			name:  "openai-compat never authoritative",
+			inst:  &config.Instance{ID: "a", Adapter: config.AdapterOpenAICompat},
+			model: providers.Model{ID: "m1", ThinkingLevels: []string{"low"}},
+			want:  false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := dynamicWithSnapshot(tc.inst, []providers.Model{tc.model}, true)
+			if got := d.ModelMeta("a", "m1").LevelsKnown; got != tc.want {
+				t.Fatalf("LevelsKnown = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestForAuthExtraModelsMerge(t *testing.T) {
 	d := NewDynamic(&scriptUpstream{body: []byte(modelsV1)}, nil, nil)
 	defer d.Stop()

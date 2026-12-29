@@ -1697,6 +1697,59 @@ body:not(.authed) #connPill { display: none; }
 .rt-rowmove .btn.icon { width: 34px; min-height: 34px; }
 .rt-up svg { transform: rotate(180deg); }
 .rt-mhint { font-size: var(--fs-meta); color: var(--text-muted); margin-top: 4px; }
+/* --- reasoning mode chips / preview (alias card + route drawer) --- */
+/* Level chips wrap inside .rt-cmeta/.rt-lvls; a single chip never breaks
+   mid-token — long level names ellipsize instead of stretching the row. */
+.rt-lvls { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.rt-lvl {
+  max-width: none; white-space: normal; overflow-wrap: anywhere;
+  font-size: var(--fs-label); padding: 0 6px;
+}
+.rt-lvl-out {
+  color: var(--text-muted); text-decoration: line-through;
+  border-style: dashed; opacity: .75;
+}
+.rt-lvl-fixed {
+  border-color: var(--primary-active); color: var(--primary-active);
+  font-weight: 650;
+}
+.rt-lvl-q {
+  color: var(--warning-text); border-color: var(--warning-border);
+  font-weight: 700;
+}
+.rt-rbadge-warn {
+  color: var(--warning-text); border-color: var(--warning-border);
+  background: var(--warning-bg);
+}
+.rt-warn-clear {
+  flex: none; margin-left: auto; min-height: 30px; align-self: center;
+}
+/* Drawer preview panel — mirrors the card's meta row so the admin sees the
+   same intersection the save would publish. */
+.rt-rprev {
+  border: 1px solid var(--border-color); border-radius: var(--radius-md);
+  background: var(--bg-tertiary); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.rt-rprev-note { margin: 0; font-size: var(--fs-meta); }
+.rt-rprev-mode, .rt-rprev-lvls, .rt-rprev-targets {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+}
+.rt-rprev-lbl {
+  font-size: var(--fs-label); font-weight: 700; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--text-muted);
+}
+.rt-rprev-targets { flex-direction: column; align-items: flex-start; gap: 4px; }
+.rt-rprev-t {
+  display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  width: 100%; min-width: 0;
+}
+.rt-rprev-tname {
+  font-family: var(--font-mono); font-size: var(--fs-meta);
+  color: var(--text-secondary); max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rt-rprev .oc-warn-item { margin-top: 0; }
 .rt-sub {
   font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--text-muted);
   margin-top: 1px; overflow-wrap: anywhere;

@@ -214,6 +214,23 @@ func (d *Dynamic) ModelMeta(instID, upstream string) ModelInfo {
 	if capabilitiesAuthoritative(inst, m) {
 		info.CapabilitiesKnown = true
 	}
+	// LevelsKnown is narrower than CapabilitiesKnown: it asserts the
+	// reasoning-level SET itself. commandcode's embedded catalog is
+	// on-record for every model — an absent efforts list is a confirmed
+	// "no selectable effort levels" (on/off-only models included, spec
+	// §3.2). ollamacloud levels come only from the /api/show enrich
+	// pass, which is budget-capped: models past the cap keep
+	// CapabilitiesKnown (tools/vision come from /api/tags, not the
+	// enrich) but must report missing_data, never a fabricated empty
+	// set.
+	if inst != nil {
+		switch adapter, _ := config.NormalizeAdapter(inst.Adapter); adapter {
+		case config.AdapterCommandCode:
+			info.LevelsKnown = capabilitiesAuthoritative(inst, m)
+		case config.AdapterOllamaCloud:
+			info.LevelsKnown = len(m.ThinkingLevels) > 0
+		}
+	}
 	return info
 }
 

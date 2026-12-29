@@ -22,6 +22,39 @@ const (
 	ContextPolicyCustom   = "custom"
 )
 
+// Reasoning modes accepted on a virtual-model alias
+// (SMART_ROUTING_REASONING_PROMPT.md §4). "" means unset: the effective
+// mode is then derived — "legacy" when any enabled target carries a
+// per-target reasoning override (pre-feature configs keep their exact
+// behavior), "auto" otherwise.
+const (
+	ReasoningModeUnset = ""
+	ReasoningModeAuto  = "auto"
+	ReasoningModeFixed = "fixed"
+	// ReasoningModeLegacy is never accepted as input: it is the derived
+	// compatibility mode for configs that predate reasoning_mode.
+	ReasoningModeLegacy = "legacy"
+)
+
+// EffectiveReasoningMode resolves the alias's reasoning mode: explicit
+// auto/fixed win; an unset mode with at least one reasoning override on
+// any target (enabled or not — the override exists in the document and
+// would silently change meaning) degrades to legacy; otherwise auto.
+func EffectiveReasoningMode(vm *VirtualModel) string {
+	if vm == nil {
+		return ReasoningModeAuto
+	}
+	if vm.ReasoningMode == ReasoningModeAuto || vm.ReasoningMode == ReasoningModeFixed {
+		return vm.ReasoningMode
+	}
+	for _, t := range vm.Targets {
+		if strings.TrimSpace(t.Reasoning) != "" {
+			return ReasoningModeLegacy
+		}
+	}
+	return ReasoningModeAuto
+}
+
 // Routing is the smart-routing section of the config document:
 //
 //	routing:
@@ -30,10 +63,16 @@ const (
 //	    coding-auto:
 //	      display-name: "Coding Auto"
 //	      enabled: true
+//	      reasoning-mode: "auto"      # "auto" | "fixed"; unset derives
+//	      # fixed-effort: "high"      # required when reasoning-mode=fixed
 //	      targets:
 //	        - {model: "provider-b/m1", reasoning: "low"}
 //	        - {model: "ollama-cloud/m2", reasoning: "max"}
 //	        - {model: "m3", provider: "provider-hub"}
+//
+// Per-target reasoning overrides only take effect in the derived legacy
+// mode (unset reasoning-mode + at least one override present); under
+// auto/fixed they are inert and surface as warnings.
 type Routing struct {
 	// Enabled gates the whole feature. When the routing: section is
 	// present it defaults to true (writing virtual-models is intent);
@@ -53,13 +92,21 @@ type Routing struct {
 // used when the client body does not declare one (allowed on every
 // policy; > 0 when set, required on custom).
 type VirtualModel struct {
-	Alias         string        `json:"alias"`
-	DisplayName   string        `json:"display_name,omitempty"`
-	ContextPolicy string        `json:"context_policy,omitempty"`
-	ContextWindow int64         `json:"context_window,omitempty"`
-	OutputBudget  int64         `json:"output_budget,omitempty"`
-	Enabled       bool          `json:"enabled"`
-	Targets       []RouteTarget `json:"targets,omitempty"`
+	Alias         string `json:"alias"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ContextPolicy string `json:"context_policy,omitempty"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	OutputBudget  int64  `json:"output_budget,omitempty"`
+	// ReasoningMode selects how client reasoning effort is handled:
+	// "auto" passes a validated client level through to every target,
+	// "fixed" forces FixedEffort, "" derives legacy/auto (see
+	// EffectiveReasoningMode).
+	ReasoningMode string `json:"reasoning_mode,omitempty"`
+	// FixedEffort is the single published+enforced effort level under
+	// ReasoningModeFixed; invalid on every other mode.
+	FixedEffort string        `json:"fixed_effort,omitempty"`
+	Enabled     bool          `json:"enabled"`
+	Targets     []RouteTarget `json:"targets,omitempty"`
 }
 
 // RouteTarget is one fallback step: the real published model id
@@ -97,6 +144,8 @@ type VirtualModelSpec struct {
 	ContextPolicy string `json:"context_policy,omitempty"`
 	ContextWindow int64  `json:"context_window,omitempty"`
 	OutputBudget  int64  `json:"output_budget,omitempty"`
+	ReasoningMode string `json:"reasoning_mode,omitempty"`
+	FixedEffort   string `json:"fixed_effort,omitempty"`
 	Disabled      bool   `json:"disabled,omitempty"`
 
 	Targets []RouteTargetSpec `json:"targets"`
@@ -131,6 +180,8 @@ func SpecOf(r Routing) *RoutingSpec {
 			ContextPolicy: vm.ContextPolicy,
 			ContextWindow: vm.ContextWindow,
 			OutputBudget:  vm.OutputBudget,
+			ReasoningMode: vm.ReasoningMode,
+			FixedEffort:   vm.FixedEffort,
 			Disabled:      !vm.Enabled,
 		}
 		for _, t := range vm.Targets {
@@ -165,6 +216,10 @@ type rawVirtualModel struct {
 	ContextWindowSnake *int64           `yaml:"context_window"`
 	OutputBudget       *int64           `yaml:"output-budget"`
 	OutputBudgetSnake  *int64           `yaml:"output_budget"`
+	ReasoningMode      string           `yaml:"reasoning-mode"`
+	ReasoningModeSnake string           `yaml:"reasoning_mode"`
+	FixedEffort        string           `yaml:"fixed-effort"`
+	FixedEffortSnake   string           `yaml:"fixed_effort"`
 	Enabled            *bool            `yaml:"enabled"`
 	Disabled           *bool            `yaml:"disabled"`
 	Targets            []rawRouteTarget `yaml:"targets"`
@@ -214,6 +269,14 @@ func routingSpecFromRaw(r rawRouting) *RoutingSpec {
 		}
 		if vs.ContextPolicy == "" {
 			vs.ContextPolicy = vm.ContextPolicySnake
+		}
+		vs.ReasoningMode = vm.ReasoningMode
+		if vs.ReasoningMode == "" {
+			vs.ReasoningMode = vm.ReasoningModeSnake
+		}
+		vs.FixedEffort = vm.FixedEffort
+		if vs.FixedEffort == "" {
+			vs.FixedEffort = vm.FixedEffortSnake
 		}
 		if vm.Enabled != nil {
 			vs.Disabled = !*vm.Enabled
@@ -333,12 +396,39 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 				return Routing{}, nil, fmt.Errorf("%s: context_window must be >= output_budget", field)
 			}
 		}
+		// Reasoning-mode contract (intersection-aware effort routing):
+		//   ""      derived — legacy when any target carries a reasoning
+		//           override, auto otherwise.
+		//   auto    validated client level passes through to every target;
+		//           per-target overrides are inert (warned, not erased).
+		//   fixed   fixed_effort is the only published/applied level.
+		mode := strings.TrimSpace(vm.ReasoningMode)
+		switch mode {
+		case ReasoningModeUnset, ReasoningModeAuto, ReasoningModeFixed:
+		default:
+			return Routing{}, nil, fmt.Errorf("%s: invalid reasoning_mode %q (want %q or %q)",
+				field, vm.ReasoningMode, ReasoningModeAuto, ReasoningModeFixed)
+		}
+		fixedEffort := strings.TrimSpace(vm.FixedEffort)
+		if fixedEffort != "" {
+			if len(fixedEffort) > 32 || strings.ContainsAny(fixedEffort, " \t\r\n") {
+				return Routing{}, nil, fmt.Errorf("%s: invalid fixed_effort %q", field, fixedEffort)
+			}
+			if mode != ReasoningModeFixed {
+				return Routing{}, nil, fmt.Errorf("%s: fixed_effort requires reasoning_mode %q", field, ReasoningModeFixed)
+			}
+		}
+		if mode == ReasoningModeFixed && fixedEffort == "" {
+			return Routing{}, nil, fmt.Errorf("%s: reasoning_mode %q requires fixed_effort", field, ReasoningModeFixed)
+		}
 		v := &VirtualModel{
 			Alias:         alias,
 			DisplayName:   displayName,
 			ContextPolicy: policy,
 			ContextWindow: vm.ContextWindow,
 			OutputBudget:  vm.OutputBudget,
+			ReasoningMode: mode,
+			FixedEffort:   strings.ToLower(fixedEffort),
 			Enabled:       !vm.Disabled,
 		}
 		if len(vm.Targets) == 0 {
@@ -397,6 +487,19 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 			}
 			seenTargets[dedupKey] = struct{}{}
 			v.Targets = append(v.Targets, target)
+		}
+		// In auto/fixed mode the per-target overrides are inert: kept in
+		// the document (never rewritten silently) but surfaced as a
+		// warning so the conflict must be resolved deliberately.
+		if mode != ReasoningModeUnset {
+			for i, t := range v.Targets {
+				if strings.TrimSpace(t.Reasoning) != "" {
+					issues = append(issues, Issue{
+						Field:   fmt.Sprintf("%s.targets[%d]", field, i),
+						Message: fmt.Sprintf("reasoning override %q is inert under reasoning_mode %q — remove it or unset the mode", t.Reasoning, mode),
+					})
+				}
+			}
 		}
 		if _, exists := out.VirtualModels[alias]; exists {
 			return Routing{}, nil, fmt.Errorf("%s: duplicate alias", field)

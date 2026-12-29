@@ -16,6 +16,7 @@ import (
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/modelmeta"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/router"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/management"
@@ -608,7 +609,8 @@ func (s *Service) RoutingPayload() map[string]any {
 // create/update responses: router.Status (config + live cooldown state)
 // augmented with the published ids — the canonical "smart/<alias>"
 // identity (canonical_id); public_ids is the callable id set clients may
-// use (the canonical id only) — plus the alias's recent route events.
+// use (the canonical id only) — plus the alias's recent route events and
+// the reasoning-intersection report.
 func (s *Service) routingModelViews(snap *snapshot) []map[string]any {
 	rt := snap.Config.Routing
 	recent := s.router.Recent(64)
@@ -619,6 +621,7 @@ func (s *Service) routingModelViews(snap *snapshot) []map[string]any {
 		}
 	}
 	views := router.Status(rt, s.router)
+	enrichRoutingViews(views, rt, s.catalog)
 	for _, v := range views {
 		alias, _ := v["alias"].(string)
 		vmEnabled, _ := v["enabled"].(bool)
@@ -647,6 +650,160 @@ func (s *Service) routingAliasView(alias string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// reasoning intersection reporting (SMART_ROUTING_REASONING_PROMPT.md §3/§5)
+//
+// router.Status renders config + cooldown state but lives outside this
+// lane's write scope, so the reasoning fields are merged onto its views
+// here. Labels are the target's public model id (t.Model) plus the
+// provider pin — never instance internals, paths or credentials.
+// ---------------------------------------------------------------------------
+
+// enrichRoutingViews merges the reasoning report into each alias view:
+// per-target reasoning_levels/reasoning_levels_source/reasoning_state and
+// per-alias reasoning_mode(+configured)/fixed_effort/reasoning{state,
+// levels,reason,targets}. Cooldown and health never reach this data —
+// the intersection is a pure function of config + metadata.
+func enrichRoutingViews(views []map[string]any, rt config.Routing, src catalog.Source) {
+	for _, v := range views {
+		alias, _ := v["alias"].(string)
+		vm := rt.VirtualModels[alias]
+		if vm == nil {
+			continue
+		}
+		v["reasoning_mode"] = config.EffectiveReasoningMode(vm)
+		v["reasoning_mode_configured"] = vm.ReasoningMode
+		if config.EffectiveReasoningMode(vm) == config.ReasoningModeFixed {
+			v["fixed_effort"] = vm.FixedEffort
+		}
+		report := reasoningReport(vm, src)
+		v["reasoning"] = report
+		// Per-target rows mirror the alias's enabled-target inputs.
+		if targets, ok := v["targets"].([]map[string]any); ok {
+			enrichTargetReasoning(targets, vm, src)
+		}
+		if warns := aliasReasoningWarnings(vm, report); len(warns) > 0 {
+			v["reasoning_warnings"] = warns
+		}
+	}
+}
+
+// enrichTargetReasoning adds the resolved reasoning-level fields to each
+// target row of an alias view. Disabled targets report the same metadata
+// (they are simply excluded from the intersection).
+func enrichTargetReasoning(rows []map[string]any, vm *config.VirtualModel, src catalog.Source) {
+	metas := make(map[string]modelmeta.Meta, len(vm.Targets))
+	for _, t := range vm.Targets {
+		metas[t.Model+"\x00"+t.Provider] = catalog.TargetMeta(t, src)
+	}
+	for _, row := range rows {
+		model, _ := row["model"].(string)
+		provider, _ := row["provider"].(string)
+		meta, ok := metas[model+"\x00"+provider]
+		if !ok {
+			continue
+		}
+		row["reasoning_levels_source"] = meta.LevelsSource.String()
+		if meta.LevelsSource != modelmeta.SourceUnknown {
+			row["reasoning_levels"] = modelmeta.NormalizeLevels(meta.Levels)
+		}
+		row["reasoning_state"] = targetLevelState(meta)
+	}
+}
+
+// targetLevelState classifies one target's resolved level metadata into
+// the per-target state vocabulary (ok/missing_data/unsupported) — the
+// same classes IntersectLevels applies per input.
+func targetLevelState(m modelmeta.Meta) string {
+	switch {
+	case m.LevelsSource == modelmeta.SourceUnknown:
+		return modelmeta.LevelTargetMissing
+	case len(m.Levels) == 0:
+		return modelmeta.LevelTargetUnsupported
+	case len(modelmeta.NormalizeLevels(m.Levels)) == 0:
+		return modelmeta.LevelTargetMissing
+	default:
+		return modelmeta.LevelTargetOK
+	}
+}
+
+// reasoningReport renders the alias's intersection verdict for the admin
+// API: state, publishable levels, the human reason and per-target detail
+// labelled by public model id (+ provider pin). Internal instance ids,
+// paths and credentials never appear.
+func reasoningReport(vm *config.VirtualModel, src catalog.Source) map[string]any {
+	res := catalog.ReasoningIntersection(vm, src)
+	// CONTRACT: IntersectLevels preserves input order in res.Targets —
+	// index i corresponds to the i-th ENABLED entry of vm.Targets (the
+	// same order ReasoningIntersection feeds LevelTargetInput). The
+	// provider pin is recovered positionally from that parallel list;
+	// a length mismatch means the contract broke upstream, so provider
+	// is simply omitted rather than mis-attributed.
+	enabled := make([]config.RouteTarget, 0, len(vm.Targets))
+	for _, t := range vm.Targets {
+		if t.Enabled {
+			enabled = append(enabled, t)
+		}
+	}
+	zipped := len(res.Targets) == len(enabled)
+	targets := make([]map[string]any, 0, len(res.Targets))
+	for i, t := range res.Targets {
+		entry := map[string]any{"model": t.Label, "state": t.State}
+		if zipped && enabled[i].Provider != "" {
+			entry["provider"] = enabled[i].Provider
+		}
+		if len(t.Levels) > 0 {
+			entry["levels"] = t.Levels
+		}
+		targets = append(targets, entry)
+	}
+	out := map[string]any{
+		"state":   string(res.State),
+		"targets": targets,
+	}
+	if len(res.Levels) > 0 {
+		out["levels"] = res.Levels
+	}
+	if res.Reason != "" {
+		out["reason"] = res.Reason
+	}
+	return out
+}
+
+// aliasReasoningWarnings surfaces the conflicts the spec requires
+// admins to resolve deliberately (SMART_ROUTING_REASONING_PROMPT.md
+// §4): legacy aliases with per-target overrides cannot honor
+// client-selected levels; auto/fixed aliases keep inert overrides that
+// silently do nothing at runtime; and a fixed alias whose effort cannot
+// currently be proven is blocked — saves reject it and requests get a
+// 409 — but the stored value is kept so the admin can repair it once
+// metadata verifies again; the view warning explains why.
+func aliasReasoningWarnings(vm *config.VirtualModel, report map[string]any) []string {
+	var warns []string
+	mode := config.EffectiveReasoningMode(vm)
+	for _, t := range vm.Targets {
+		r := strings.TrimSpace(t.Reasoning)
+		if r == "" {
+			continue
+		}
+		switch mode {
+		case config.ReasoningModeLegacy:
+			warns = append(warns, fmt.Sprintf("per-target reasoning override %q on target %q is active; client-selected levels are not controllable", r, t.Model))
+		default:
+			warns = append(warns, fmt.Sprintf("per-target reasoning override %q on target %q is inert under reasoning_mode %q", r, t.Model, mode))
+		}
+	}
+	if mode == config.ReasoningModeFixed {
+		state, _ := report["state"].(string)
+		if state != string(modelmeta.LevelStateOK) {
+			warns = append(warns, fmt.Sprintf(
+				"fixed_effort %q cannot be verified: reasoning state %s (%s)",
+				vm.FixedEffort, state, report["reason"]))
+		}
+	}
+	return warns
 }
 
 // SetRoutingEnabled implements management.Backend: toggles the whole
@@ -689,7 +846,7 @@ func (s *Service) CreateVirtualModel(req management.RoutingAliasRequest) (map[st
 		spec.VirtualModels = map[string]config.VirtualModelSpec{}
 	}
 	spec.VirtualModels[alias] = virtualModelSpecOf(req)
-	if err := s.persistRoutingSpecChecked(spec, cur); err != nil {
+	if err := s.persistRoutingSpecChecked(spec, cur, alias); err != nil {
 		return nil, err
 	}
 	view := s.routingAliasView(alias)
@@ -714,26 +871,9 @@ func (s *Service) UpdateVirtualModel(alias string, patch management.RoutingAlias
 	if !exists {
 		return nil, management.Err(404, "alias_not_found", "alias "+alias+" not found")
 	}
-	if patch.DisplayName != nil {
-		vm.DisplayName = strings.TrimSpace(*patch.DisplayName)
-	}
-	if patch.ContextPolicy != nil {
-		vm.ContextPolicy = strings.TrimSpace(*patch.ContextPolicy)
-	}
-	if patch.ContextWindow != nil {
-		vm.ContextWindow = *patch.ContextWindow
-	}
-	if patch.OutputBudget != nil {
-		vm.OutputBudget = *patch.OutputBudget
-	}
-	if patch.Enabled != nil {
-		vm.Disabled = !*patch.Enabled
-	}
-	if patch.Targets != nil {
-		vm.Targets = routeTargetSpecs(*patch.Targets)
-	}
+	vm = applyAliasPatch(vm, patch)
 	spec.VirtualModels[alias] = vm
-	if err := s.persistRoutingSpecChecked(spec, cur); err != nil {
+	if err := s.persistRoutingSpecChecked(spec, cur, alias); err != nil {
 		return nil, err
 	}
 	view := s.routingAliasView(alias)
@@ -760,6 +900,153 @@ func (s *Service) DeleteVirtualModel(alias string) error {
 	return s.persistRoutingSpec(spec)
 }
 
+// PreviewVirtualModel implements management.Backend: a dry-run of an
+// alias declaration against the CURRENT effective routing + metadata.
+// Nothing is persisted; cooldown/health/runtime state never participates
+// (the reasoning report is config+metadata only). aliasSet=true means
+// the caller addressed an existing alias via ?alias= (update-shaped);
+// false means a create-shaped body whose alias must not exist yet.
+func (s *Service) PreviewVirtualModel(alias string, aliasSet bool, req management.RoutingAliasRequest) (map[string]any, error) {
+	alias = strings.TrimSpace(alias)
+	s.mgmtMu.Lock()
+	defer s.mgmtMu.Unlock()
+	cur := s.current().Config
+
+	out := map[string]any{
+		"alias":  alias,
+		"valid":  false,
+		"errors": []map[string]string{},
+	}
+	errs := out["errors"].([]map[string]string)
+	addErr := func(field, msg string) {
+		errs = append(errs, map[string]string{"field": field, "message": msg})
+		out["errors"] = errs
+	}
+
+	// Existence rules mirror create/update: a ?alias= reference must
+	// resolve to a configured alias. A create-shaped body previews a
+	// declaration whose alias may still be a placeholder while the user
+	// types — name collisions are a SAVE-time concern (POST returns
+	// alias_exists), not a preview verdict, so they are not checked here.
+	_, exists := cur.Routing.VirtualModels[alias]
+	if aliasSet && !exists {
+		addErr("alias", "alias "+alias+" not found")
+	}
+
+	// Build the candidate spec: the current effective routing with the
+	// previewed alias merged in. Update-shaped bodies (?alias=) fold onto
+	// the stored entry — a key ABSENT from the body keeps the stored
+	// value while a PRESENT empty key clears it, exactly what the save
+	// PATCH would do (key presence rides on the request from the preview
+	// endpoint; without it the legacy empty-means-keep fold applies). A
+	// create-shaped body is a whole declaration via virtualModelSpecOf.
+	spec := config.SpecOf(cur.Routing)
+	if spec == nil {
+		spec = &config.RoutingSpec{}
+	}
+	if spec.VirtualModels == nil {
+		spec.VirtualModels = map[string]config.VirtualModelSpec{}
+	}
+	var candidate config.VirtualModelSpec
+	if aliasSet && exists {
+		stored := spec.VirtualModels[alias]
+		patch := management.RoutingAliasPatch{
+			DisplayName:   nonEmptyPtr(req.DisplayName),
+			ContextPolicy: nonEmptyPtr(req.ContextPolicy),
+			Enabled:       req.Enabled,
+			ReasoningMode: previewStringPtr(req.ReasoningMode, req.ReasoningModeSet),
+			FixedEffort:   previewStringPtr(req.FixedEffort, req.FixedEffortSet),
+		}
+		// context_window/output_budget are int64 on the request — 0 means
+		// "not provided" here (the stored value wins), since the preview
+		// body mirrors a form, not a surgical patch.
+		if req.ContextWindow > 0 {
+			patch.ContextWindow = &req.ContextWindow
+		}
+		if req.OutputBudget > 0 {
+			patch.OutputBudget = &req.OutputBudget
+		}
+		if len(req.Targets) > 0 {
+			patch.Targets = &req.Targets
+		}
+		candidate = applyAliasPatch(stored, patch)
+	} else {
+		candidate = virtualModelSpecOf(req)
+	}
+	spec.VirtualModels[alias] = candidate
+
+	// Validate through the same authority as save: BuildRouting over the
+	// merged spec (the previewed alias included) against the effective
+	// instances.
+	rt, issues, err := config.BuildRouting(spec, &cur)
+	if err != nil {
+		addErr("routing", err.Error())
+	}
+	warnings := make([]map[string]string, 0, len(issues))
+	for _, iss := range issues {
+		warnings = append(warnings, map[string]string{
+			"field": iss.Field, "message": iss.Message})
+	}
+	out["warnings"] = warnings
+
+	if err == nil {
+		vm := rt.VirtualModels[alias]
+		report := reasoningReport(vm, s.catalog)
+		report["mode"] = config.EffectiveReasoningMode(vm)
+		report["mode_configured"] = vm.ReasoningMode
+		out["reasoning"] = report
+		// fixed_effort verdict mirrors the save gate: provable only when
+		// the intersection is ok AND contains the effort. An ENABLED
+		// alias in any other state (or with a non-member effort) would be
+		// rejected 400 on save, so the preview reports valid=false +
+		// fixed_effort_valid=false + the reason. A DISABLED draft is the
+		// documented exemption — save allows it, so preview stays valid
+		// while still reporting the effort as unproven.
+		if config.EffectiveReasoningMode(vm) == config.ReasoningModeFixed {
+			res := catalog.ReasoningIntersection(vm, s.catalog)
+			member := res.State == modelmeta.LevelStateOK &&
+				modelmeta.HasLevel(res.Levels, vm.FixedEffort)
+			out["fixed_effort_valid"] = member
+			if !member {
+				out["fixed_effort_error"] = fmt.Sprintf(
+					"fixed_effort %q cannot be verified against the shared reasoning levels (state %s: %s)",
+					vm.FixedEffort, res.State, res.Reason)
+				if vm.Enabled {
+					addErr("fixed_effort", out["fixed_effort_error"].(string))
+					out["valid"] = false
+				}
+			}
+		}
+	}
+	// valid reflects hard errors only: warnings (inert overrides,
+	// duplicate targets) do not invalidate a declaration.
+	out["valid"] = len(errs) == 0
+	return out, nil
+}
+
+// nonEmptyPtr returns nil for an empty string so patch fields can keep
+// their stored value; the preview treats omitted request fields as
+// "keep" on update-shaped bodies.
+func nonEmptyPtr(v string) *string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	return &v
+}
+
+// previewStringPtr mirrors save PATCH semantics for the preview: when the
+// raw body carried the key (keySet) the value applies verbatim — a
+// present empty string CLEARS, matching pointer-to-"" on the real PATCH.
+// Without key presence information (older callers) the empty-means-keep
+// fold stays.
+func previewStringPtr(v string, keySet bool) *string {
+	if keySet {
+		out := strings.TrimSpace(v)
+		return &out
+	}
+	return nonEmptyPtr(v)
+}
+
 // specAlias looks up an alias inside a (possibly nil) routing spec.
 func specAlias(spec *config.RoutingSpec, alias string) (config.VirtualModelSpec, bool) {
 	if spec == nil {
@@ -769,12 +1056,82 @@ func specAlias(spec *config.RoutingSpec, alias string) (config.VirtualModelSpec,
 	return vm, ok
 }
 
+// applyAliasPatch folds a partial update into an existing alias spec.
+// Absent fields keep their value; the reasoning contract follows the
+// BuildRouting invariants: fixed_effort is only valid under
+// reasoning_mode=fixed, so clearing the mode (or switching away from
+// fixed) drops the stored effort — leaving it would make the next
+// BuildRouting reject the whole routing section.
+func applyAliasPatch(vm config.VirtualModelSpec, patch management.RoutingAliasPatch) config.VirtualModelSpec {
+	if patch.DisplayName != nil {
+		vm.DisplayName = strings.TrimSpace(*patch.DisplayName)
+	}
+	if patch.ContextPolicy != nil {
+		vm.ContextPolicy = strings.TrimSpace(*patch.ContextPolicy)
+	}
+	if patch.ContextWindow != nil {
+		vm.ContextWindow = *patch.ContextWindow
+	}
+	if patch.OutputBudget != nil {
+		vm.OutputBudget = *patch.OutputBudget
+	}
+	if patch.Enabled != nil {
+		vm.Disabled = !*patch.Enabled
+	}
+	if patch.Targets != nil {
+		vm.Targets = routeTargetSpecs(*patch.Targets)
+	}
+	modeTouched := false
+	if patch.ReasoningMode != nil {
+		vm.ReasoningMode = strings.TrimSpace(*patch.ReasoningMode)
+		modeTouched = true
+	}
+	if patch.FixedEffort != nil {
+		vm.FixedEffort = strings.TrimSpace(*patch.FixedEffort)
+	}
+	if modeTouched && vm.ReasoningMode != config.ReasoningModeFixed {
+		vm.FixedEffort = ""
+	}
+	return vm
+}
+
 // persistRoutingSpec validates spec against the effective instances,
 // writes it into the overlay, re-applies and pushes the catalog.
 // Caller holds s.mgmtMu.
-func (s *Service) persistRoutingSpecChecked(spec *config.RoutingSpec, cfg config.Config) error {
-	if _, _, err := config.BuildRouting(spec, &cfg); err != nil {
+func (s *Service) persistRoutingSpecChecked(spec *config.RoutingSpec, cfg config.Config, mutated ...string) error {
+	rt, _, err := config.BuildRouting(spec, &cfg)
+	if err != nil {
 		return routingValidationErr(err)
+	}
+	// Fixed-effort membership is enforced only on the aliases this
+	// mutation touched (mutated): a fixed effort outside the provable
+	// intersection — or ANY reasoning state other than ok — can never be
+	// honored, so THAT save is rejected with invalid_fixed_effort. The
+	// stored config is left untouched; the alias recovers on its own
+	// once metadata verifies the level again. Scoping matters — an
+	// unrelated alias's pre-existing drift (e.g. metadata refreshed
+	// since it was saved) must not block an edit to a different alias;
+	// the drifted alias surfaces through the runtime 409 + view
+	// warnings instead. The single exemption is a DISABLED draft: it
+	// cannot serve requests, so it may be saved in any state —
+	// re-enabling it runs this same check and rejects invalid configs.
+	for _, alias := range mutated {
+		vm := rt.VirtualModels[alias]
+		if vm == nil || !vm.Enabled ||
+			config.EffectiveReasoningMode(vm) != config.ReasoningModeFixed {
+			continue
+		}
+		res := catalog.ReasoningIntersection(vm, s.catalog)
+		if res.State != modelmeta.LevelStateOK {
+			return management.Err(400, "invalid_fixed_effort", fmt.Sprintf(
+				"alias %q: fixed_effort %q cannot be verified (reasoning state %s: %s)",
+				alias, vm.FixedEffort, res.State, res.Reason))
+		}
+		if !modelmeta.HasLevel(res.Levels, vm.FixedEffort) {
+			return management.Err(400, "invalid_fixed_effort", fmt.Sprintf(
+				"alias %q: fixed_effort %q is not in the shared reasoning levels %v",
+				alias, vm.FixedEffort, res.Levels))
+		}
 	}
 	return s.persistRoutingSpec(spec)
 }
@@ -820,6 +1177,8 @@ func virtualModelSpecOf(req management.RoutingAliasRequest) config.VirtualModelS
 		ContextPolicy: strings.TrimSpace(req.ContextPolicy),
 		ContextWindow: req.ContextWindow,
 		OutputBudget:  req.OutputBudget,
+		ReasoningMode: strings.TrimSpace(req.ReasoningMode),
+		FixedEffort:   strings.TrimSpace(req.FixedEffort),
 		Disabled:      req.Enabled != nil && !*req.Enabled,
 		Targets:       routeTargetSpecs(req.Targets),
 	}
@@ -1184,9 +1543,11 @@ func (s *Service) statusPayload() map[string]any {
 		"adapters":      providers.Adapters(),
 	}
 	if rt := snap.Config.Routing; rt.Enabled || len(rt.VirtualModels) > 0 {
+		models := router.Status(rt, s.router)
+		enrichRoutingViews(models, rt, s.catalog)
 		out["routing"] = map[string]any{
 			"enabled":      rt.Enabled,
-			"models":       router.Status(rt, s.router),
+			"models":       models,
 			"stream_reads": s.router.StreamReads(),
 			"recent":       s.router.Recent(32),
 		}

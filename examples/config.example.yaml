@@ -81,6 +81,45 @@ plugins:
         #   keys: ["local-key"]
         #   refresh-interval: "30s"
 
+      # --- Smart Routing (virtual model aliases smart/<alias>) ---------
+      # Chi tiết: docs/SMART_ROUTING.md. Alias thường được quản lý qua
+      # UI/API (persist vào overlay) thay vì khai ở đây.
+      # routing:
+      #   enabled: true
+      #   virtual-models:
+      #     coding-auto:
+      #       display-name: "Coding Auto"
+      #       reasoning-mode: "auto"       # auto | fixed; bỏ trống = suy ra
+      #                                    # (legacy khi có target override)
+      #       # fixed-effort: "high"       # bắt buộc khi reasoning-mode: fixed
+      #       targets:
+      #         - model: "commandcode/deepseek/deepseek-v4.1-flash"
+      #           enabled: true
+      #         - model: "devin/swe-2-1"
+      #           provider: "devin"        # optional pin forced_provider
+      #           # reasoning: "high"      # per-target override — chỉ còn
+      #                                    # tác dụng ở legacy mode
+      #       # auto: client chọn mức trong GIAO các mức thật của mọi
+      #       # target enabled (vd 2 target trên: low/high/max ∩
+      #       # low/medium/high/xhigh/max = low/high/max). Mức sai →
+      #       # HTTP 400 trước upstream; metadata chưa xác minh
+      #       # (missing_data) + client gửi effort → cũng 400
+      #       # invalid_reasoning_effort, client bỏ trống vẫn chạy
+      #       # mặc định upstream.
+      #       # fixed: chỉ đúng một mức; chỉ lưu/chạy khi reasoning
+      #       # state = ok và mức thuộc giao — state khác → save 400
+      #       # invalid_fixed_effort, runtime 409 fixed_effort_invalid.
+      #
+      # Ví dụ alias fixed dạng BẢN NHÁP: khai enabled: false để soạn
+      # trước khi metadata target sẵn sàng (state chưa ok vẫn lưu được),
+      # enable sau khi discovery hoàn tất:
+      #     coding-fixed:
+      #       enabled: false                # bật lại sau khi metadata ok
+      #       reasoning-mode: "fixed"
+      #       fixed-effort: "high"
+      #       targets:
+      #         - model: "commandcode/deepseek/deepseek-v4.1-flash"
+
 # Ghi chú:
 # - Instance thêm qua Provider Manager UI
 #   (/v0/resource/plugins/provider-hub/ui) persist vào

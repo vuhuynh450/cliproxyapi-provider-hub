@@ -5,6 +5,7 @@ import (
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/catalog"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/modelmeta"
 )
 
 // interceptMeta is the advertised metadata for one allowlisted virtual
@@ -15,6 +16,14 @@ type interceptMeta struct {
 	tools         bool
 	modalities    []string // advertised input modalities ("text" always)
 	levels        []string
+	// reasoningManaged marks aliases whose effective mode owns the
+	// capabilities.reasoning / reasoning_levels keys (auto + fixed).
+	// When such an alias stops advertising levels, injectInterceptMeta
+	// EVICTS those keys from the entry — including keys a previous
+	// intercept wrote — instead of merely not adding new ones. Legacy
+	// aliases never manage the keys, so foreign-looking values on their
+	// entries are left alone.
+	reasoningManaged bool
 }
 
 // empty reports whether no metadata is known for the entry; such details
@@ -25,10 +34,14 @@ func (m interceptMeta) empty() bool {
 }
 
 // InterceptResponse rewrites model-catalog responses on their way to the
-// client (response.intercept_after). Enabled virtual aliases that carry a
-// context policy are enriched on their canonical "smart/<alias>" id;
-// every other model entry is left byte-identical, and an unrecognized
-// body yields nil so the host keeps its current response.
+// client (response.intercept_after). Enabled virtual aliases are
+// enriched on their canonical "smart/<alias>" id: policy aliases get the
+// resolved context/capability metadata, and auto/fixed aliases get the
+// verified reasoning-level intersection (capabilities.reasoning +
+// capabilities.reasoning_levels). Legacy aliases never get levels — the
+// client cannot control per-target overrides. Every other model entry is
+// left byte-identical, and an unrecognized body yields nil so the host
+// keeps its current response.
 //
 // kind "model_list" covers both the OpenAI model directory and model
 // detail responses. Older hosts send an empty Kind: the shape is then
@@ -63,27 +76,54 @@ func (s *Service) InterceptResponse(kind, sourceFormat string, body []byte) (out
 	return interceptCatalog(body, allow)
 }
 
-// interceptAllowlist maps the canonical virtual-model ids of policy
-// aliases to their advertised metadata. Policy-less aliases publish no
-// metadata and are not part of the allowlist.
+// interceptAllowlist maps the canonical virtual-model ids of enabled
+// aliases to their advertised metadata. Policy aliases contribute the
+// resolved context/capability metadata; auto/fixed aliases contribute
+// the verified reasoning-level intersection. Legacy aliases and aliases
+// with nothing verified to advertise are left out entirely.
 func interceptAllowlist(cfg config.Config, src catalog.Source) map[string]interceptMeta {
 	if !cfg.Routing.Enabled {
 		return nil
 	}
 	out := make(map[string]interceptMeta)
 	for alias, vm := range cfg.Routing.VirtualModels {
-		if vm == nil || !vm.Enabled ||
-			vm.ContextPolicy == config.ContextPolicyLegacy {
+		if vm == nil || !vm.Enabled {
 			continue
 		}
-		meta := catalog.VirtualMeta(vm, src)
-		out[config.VirtualModelCanonicalID(alias)] = interceptMeta{
-			contextWindow: meta.ContextWindow,
-			maxOutput:     meta.MaxOutput,
-			tools:         meta.Tools,
-			modalities:    meta.InputModalities(),
-			levels:        meta.Levels,
+		meta := interceptMeta{}
+		if vm.ContextPolicy != config.ContextPolicyLegacy {
+			chain := catalog.VirtualMeta(vm, src)
+			meta.contextWindow = chain.ContextWindow
+			meta.maxOutput = chain.MaxOutput
+			meta.tools = chain.Tools
+			meta.modalities = chain.InputModalities()
 		}
+		// Levels are advertised only for modes the client can actually
+		// steer: auto (the verified intersection) and fixed (the single
+		// configured effort — only while the intersection proves it).
+		// Legacy never publishes levels — the client cannot control
+		// per-target overrides (spec §4). reasoningManaged is set for
+		// BOTH managed modes even when levels end up empty: that is what
+		// lets injectInterceptMeta evict stale reasoning keys a previous
+		// intercept wrote (metadata refresh, target edit, fixed effort
+		// lost its membership).
+		switch config.EffectiveReasoningMode(vm) {
+		case config.ReasoningModeFixed:
+			meta.reasoningManaged = true
+			if res := catalog.ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK &&
+				modelmeta.HasLevel(res.Levels, vm.FixedEffort) {
+				meta.levels = []string{vm.FixedEffort}
+			}
+		case config.ReasoningModeAuto:
+			meta.reasoningManaged = true
+			if res := catalog.ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK {
+				meta.levels = res.Levels
+			}
+		}
+		if meta.empty() && !meta.reasoningManaged {
+			continue
+		}
+		out[config.VirtualModelCanonicalID(alias)] = meta
 	}
 	if len(out) == 0 {
 		return nil
@@ -144,7 +184,12 @@ func interceptModelList(envelope map[string]json.RawMessage, rawData json.RawMes
 			kept = append(kept, raw)
 			continue
 		}
-		injectInterceptMeta(entry, meta)
+		if !injectInterceptMeta(entry, meta) {
+			// Allowlisted but nothing to inject or evict — keep the
+			// original bytes instead of needlessly re-marshaling.
+			kept = append(kept, raw)
+			continue
+		}
 		next, err := json.Marshal(entry)
 		if err != nil {
 			return nil
@@ -183,14 +228,17 @@ func interceptModelDetail(envelope map[string]json.RawMessage, body []byte, allo
 		return nil
 	}
 	meta, ok := allow[probe.ID]
-	if !ok || meta.empty() {
+	if !ok || (meta.empty() && !meta.reasoningManaged) {
 		return nil
 	}
 	var detail map[string]any
 	if err := json.Unmarshal(body, &detail); err != nil {
 		return nil
 	}
-	injectInterceptMeta(detail, meta)
+	if !injectInterceptMeta(detail, meta) {
+		// Nothing to inject or evict — the host keeps the original bytes.
+		return nil
+	}
 	out, err := json.Marshal(detail)
 	if err != nil {
 		return nil
@@ -201,15 +249,21 @@ func interceptModelDetail(envelope map[string]json.RawMessage, body []byte, allo
 // injectInterceptMeta writes the advertised keys, each only when the
 // value is known (> 0 / capability true). Zero values are never set:
 // unknown is not the same as zero, and clients read a missing key as
-// unknown while a 0 would advertise "cannot accept anything".
-func injectInterceptMeta(entry map[string]any, meta interceptMeta) {
+// unknown while a 0 would advertise "cannot accept anything". It
+// reports whether the entry was actually modified — callers keep the
+// original bytes (nil / raw entry) when nothing changed, so a managed
+// alias with nothing to advertise or evict stays byte-identical.
+func injectInterceptMeta(entry map[string]any, meta interceptMeta) bool {
+	changed := false
 	if meta.contextWindow > 0 {
 		entry["context_window"] = meta.contextWindow
 		entry["context_length"] = meta.contextWindow
+		changed = true
 	}
 	if meta.maxOutput > 0 {
 		entry["max_completion_tokens"] = meta.maxOutput
 		entry["max_output_tokens"] = meta.maxOutput
+		changed = true
 	}
 	if len(meta.modalities) > 0 {
 		// Capability-aware clients (OpenCode plugin patches) read
@@ -218,6 +272,7 @@ func injectInterceptMeta(entry map[string]any, meta interceptMeta) {
 			"input":  meta.modalities,
 			"output": []string{"text"},
 		}
+		changed = true
 	}
 	var caps map[string]any
 	if existing, ok := entry["capabilities"].(map[string]any); ok {
@@ -230,14 +285,42 @@ func injectInterceptMeta(entry map[string]any, meta interceptMeta) {
 		}
 		caps["function_calling"] = true
 		caps["tool_choice"] = true
+		changed = true
 	}
 	if len(meta.levels) > 0 {
 		if caps == nil {
 			caps = map[string]any{}
 		}
 		caps["reasoning"] = true
+		// The concrete level list travels with the boolean: hosts that
+		// understand reasoning_levels can offer exactly the verified
+		// intersection instead of guessing. When levels are empty the
+		// key is never written — an absent list means "unknown", not
+		// "none supported".
+		caps["reasoning_levels"] = append([]string(nil), meta.levels...)
+		changed = true
+	} else if meta.reasoningManaged && caps != nil {
+		// Eviction: a managed-mode alias that no longer advertises
+		// levels must not leave stale reasoning keys behind — the entry
+		// may carry them from a previous intercept (metadata refresh,
+		// target edit, fixed effort lost membership). Only the keys this
+		// plugin owns are removed; every other capability survives, and
+		// an emptied capabilities object is dropped entirely. Entries
+		// that never carried the keys are left untouched.
+		_, hadReasoning := caps["reasoning"]
+		_, hadLevels := caps["reasoning_levels"]
+		if hadReasoning || hadLevels {
+			delete(caps, "reasoning")
+			delete(caps, "reasoning_levels")
+			if len(caps) == 0 {
+				delete(entry, "capabilities")
+				caps = nil
+			}
+			changed = true
+		}
 	}
 	if caps != nil {
 		entry["capabilities"] = caps
 	}
+	return changed
 }

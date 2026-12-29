@@ -804,6 +804,14 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 			Message: "provider-hub: smart: host model transport is unavailable",
 		}
 	}
+	// Reasoning-effort decision: one parse + one level-intersection
+	// snapshot shared by every attempt of this request (spec §4-§5).
+	// Rejections return BEFORE the first host.model.* call.
+	doc := parsePayload(payload(req))
+	decision, rerr := r.resolveReasoning(vm, doc)
+	if rerr != nil {
+		return executor.ExecResponse{}, true, rerr
+	}
 	tracker := newUsageTracker(r.opts.Usage, req.Model, vm.DisplayName, false, r.opts.Now)
 	tracker.start()
 	requestStatus := usage.RequestExhausted
@@ -819,7 +827,7 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 			continue
 		}
 		attempt := tracker.beginAttempt(target, i)
-		resp, terr := r.execOne(ctx, req, target)
+		resp, terr := r.execOne(ctx, req, doc, target, decision)
 		attempt.finish(resp, terr, false)
 		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
@@ -847,13 +855,23 @@ func (r *Router) Execute(ctx context.Context, req executor.ExecRequest, routing 
 }
 
 // execOne runs one host.model.execute call and classifies the outcome.
-func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, target config.RouteTarget) (*hostModelExecResponse, *targetError) {
+// The effort stamped into the body comes from the request-scoped
+// reasoningDecision: legacy mode re-derives it per target (the
+// pre-feature per-target override), every other mode uses the single
+// validated level for the whole retry chain.
+func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, doc *payloadDoc, target config.RouteTarget, decision *reasoningDecision) (*hostModelExecResponse, *targetError) {
+	effort, clean := "", false
+	if decision.mode == config.ReasoningModeLegacy {
+		effort, clean = target.Reasoning, false
+	} else {
+		effort, clean = decision.effort, true
+	}
 	wireReq := hostModelExecRequest{
 		EntryProtocol:  entryProtocol(req),
 		ExitProtocol:   OpenAIProto,
 		Model:          target.Model,
 		Stream:         false,
-		Body:           targetBody(payload(req), target, false),
+		Body:           doc.TargetBody(target, false, effort, clean),
 		ForcedProvider: target.Provider,
 		HostCallbackID: req.HostCallbackID,
 		Path:           requestPath(req),
@@ -903,6 +921,13 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 			Message: "provider-hub: smart: host model transport is unavailable",
 		}
 	}
+	// Same reasoning-effort gate as Execute: validated once, before the
+	// first host.model.execute_stream call.
+	doc := parsePayload(payload(req))
+	decision, rerr := r.resolveReasoning(vm, doc)
+	if rerr != nil {
+		return nil, true, rerr
+	}
 	tracker := newUsageTracker(r.opts.Usage, req.Model, vm.DisplayName, true, r.opts.Now)
 	tracker.start()
 	requestStatus := usage.RequestExhausted
@@ -920,7 +945,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 			continue
 		}
 		attempt := tracker.beginAttempt(target, i)
-		headers, terr := r.streamOne(ctx, req, streamID, sink, target, attempt, tracker)
+		headers, terr := r.streamOne(ctx, req, doc, streamID, sink, target, attempt, tracker, decision)
 		r.settle(vm.Alias, key, probe, terr)
 		if terr == nil {
 			r.logf("provider-hub: smart: %s -> %s stream opened", req.Model, target.Model)
@@ -940,7 +965,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req executor.ExecRequest, st
 // streamOne opens one target stream, commits it after the first payload
 // chunk and starts the pump. A non-nil *targetError means the target
 // failed before any chunk was emitted.
-func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, streamID string, sink executor.StreamSink, target config.RouteTarget, attempt *usageAttempt, tracker *usageTracker) (http.Header, *targetError) {
+func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, doc *payloadDoc, streamID string, sink executor.StreamSink, target config.RouteTarget, attempt *usageAttempt, tracker *usageTracker, decision *reasoningDecision) (http.Header, *targetError) {
 	// fail finalizes the attempt before any fallback/return. The stream
 	// RPC was already initiated, so the upstream may have consumed tokens
 	// even when it failed.
@@ -948,12 +973,18 @@ func (r *Router) streamOne(ctx context.Context, req executor.ExecRequest, stream
 		attempt.finish(nil, te, true)
 		return nil, te
 	}
+	effort, clean := "", false
+	if decision.mode == config.ReasoningModeLegacy {
+		effort, clean = target.Reasoning, false
+	} else {
+		effort, clean = decision.effort, true
+	}
 	wireReq := hostModelExecRequest{
 		EntryProtocol:  entryProtocol(req),
 		ExitProtocol:   OpenAIProto,
 		Model:          target.Model,
 		Stream:         true,
-		Body:           targetBody(payload(req), target, true),
+		Body:           doc.TargetBody(target, true, effort, clean),
 		ForcedProvider: target.Provider,
 		HostCallbackID: req.HostCallbackID,
 		Path:           requestPath(req),
@@ -1227,7 +1258,9 @@ func (r *Router) resolve(req executor.ExecRequest, routing config.Routing, deps 
 
 // Status renders the routing state for the management /status payload:
 // per-alias targets with their reasoning override, cooldown/backoff state
-// and probe flag.
+// and probe flag — plus the reasoning-mode surface (effective +
+// configured mode, fixed effort, per-target level support and the
+// enabled-target level intersection the runtime enforces).
 func Status(cfg config.Routing, r *Router) []map[string]any {
 	aliases := make([]string, 0, len(cfg.VirtualModels))
 	for alias := range cfg.VirtualModels {
@@ -1255,12 +1288,21 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 				metas = append(metas, meta)
 			}
 			entry := map[string]any{
-				"model":             t.Model,
-				"enabled":           t.Enabled,
-				"context_window":    meta.ContextWindow,
-				"max_output":        meta.MaxOutput,
-				"context_source":    meta.ContextSource.String(),
-				"max_output_source": meta.MaxOutputSource.String(),
+				"model":                   t.Model,
+				"enabled":                 t.Enabled,
+				"context_window":          meta.ContextWindow,
+				"max_output":              meta.MaxOutput,
+				"context_source":          meta.ContextSource.String(),
+				"max_output_source":       meta.MaxOutputSource.String(),
+				"reasoning_state":         reasoningStateForMeta(meta),
+				"reasoning_levels_source": meta.LevelsSource.String(),
+			}
+			// Levels are only claimed when a real source reported them —
+			// an unknown source never publishes a set.
+			if meta.LevelsSource != modelmeta.SourceUnknown {
+				if levels := levelsCanonical(meta.Levels); len(levels) > 0 {
+					entry["reasoning_levels"] = levels
+				}
 			}
 			if t.Provider != "" {
 				entry["provider"] = t.Provider
@@ -1282,7 +1324,14 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 			targets = append(targets, entry)
 		}
 		aliasMeta := statusAliasMeta(vm, metas)
-		entry := map[string]any{
+		// The reasoning surface (mode/intersection/levels/warnings) is
+		// merged onto these views by the management layer
+		// (manage.enrichRoutingViews), which resolves metadata through
+		// the catalog — the single computation shared with preview and
+		// publication. Duplicating it here would compute the same
+		// intersection twice per status request through a different
+		// resolver.
+		aliasEntry := map[string]any{
 			"alias":             alias,
 			"display_name":      vm.DisplayName,
 			"enabled":           vm.Enabled,
@@ -1293,6 +1342,7 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 			"max_output_source": aliasMeta.MaxOutputSource.String(),
 			"targets":           targets,
 		}
+		entry := aliasEntry
 		// Policy aliases advertise their resolved input modalities (the
 		// same list /v1/models publishes); legacy advertises none.
 		if vm.ContextPolicy != config.ContextPolicyLegacy {

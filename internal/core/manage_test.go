@@ -968,3 +968,786 @@ func equalStrs(a, b []string) bool {
 	}
 	return true
 }
+
+// ---------------------------------------------------------------------------
+// reasoning intersection: status surface, preview, save-time validation
+// (SMART_ROUTING_REASONING_PROMPT.md §3/§4/§5)
+// ---------------------------------------------------------------------------
+
+// testMetaCatalog extends the static catalog with verified thinking-level
+// metadata so TargetMeta resolves real levels for routing targets.
+type testMetaCatalog struct {
+	testStaticCatalog
+	meta map[string]catalog.ModelInfo // "inst\x00upstream" -> ModelInfo
+}
+
+func (f *testMetaCatalog) ModelMeta(instID, upstream string) catalog.ModelInfo {
+	return f.meta[instID+"\x00"+upstream]
+}
+
+// reasoningLevelsYAML: cc instance serves a/b/c upstreams; the routing
+// section carries an auto alias (A∩B∩C), a fixed alias and a legacy
+// (unset-mode + override) alias.
+const reasoningLevelsYAML = `enabled: true
+instances:
+  cc:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
+    keys: ["cc-key-1"]
+    models: ["a", "b", "c"]
+routing:
+  virtual-models:
+    auto3:
+      targets:
+        - {model: "cc/a"}
+        - {model: "cc/b"}
+        - {model: "cc/c"}
+    fx:
+      reasoning-mode: fixed
+      fixed-effort: high
+      targets:
+        - {model: "cc/a"}
+        - {model: "cc/b"}
+    lg:
+      targets:
+        - {model: "cc/c", reasoning: "low"}
+`
+
+// reasoningCatalog returns the metadata fixture: a=[low high max],
+// b=[low medium high xhigh max], c=[low medium high] — the spec's A/B/C.
+func reasoningCatalog() *testMetaCatalog {
+	info := func(id string, levels ...string) catalog.ModelInfo {
+		return catalog.ModelInfo{
+			ID: id, CapabilitiesKnown: true, LevelsKnown: true,
+			Thinking: &catalog.ThinkingSupport{Levels: levels},
+		}
+	}
+	return &testMetaCatalog{meta: map[string]catalog.ModelInfo{
+		"cc\x00a": info("cc/a", "low", "high", "max"),
+		"cc\x00b": info("cc/b", "low", "medium", "high", "xhigh", "max"),
+		"cc\x00c": info("cc/c", "low", "medium", "high"),
+	}}
+}
+
+func newReasoningService(t *testing.T, host *fakeHost) *Service {
+	t.Helper()
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: reasoningCatalog()})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(reasoningLevelsYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	return s
+}
+
+// strList normalizes a levels value that may be []string (direct view)
+// or []any (after a JSON round-trip).
+func strList(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return l
+	case []any:
+		out := make([]string, 0, len(l))
+		for _, e := range l {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// routingAliasOf extracts one alias view from the /routing payload.
+func routingAliasOf(t *testing.T, payload map[string]any, alias string) map[string]any {
+	t.Helper()
+	models, _ := payload["virtual_models"].([]map[string]any)
+	for _, m := range models {
+		if m["alias"] == alias {
+			return m
+		}
+	}
+	t.Fatalf("alias %q missing from routing payload: %v", alias, payload)
+	return nil
+}
+
+// TestRoutingPayloadReasoningFields: GET /routing reports the effective +
+// configured mode, fixed effort and the full intersection report
+// (state/levels/reason/per-target detail) for every alias.
+func TestRoutingPayloadReasoningFields(t *testing.T) {
+	s := newReasoningService(t, newFakeHost(t))
+	payload := s.RoutingPayload()
+
+	auto := routingAliasOf(t, payload, "auto3")
+	if auto["reasoning_mode"] != "auto" || auto["reasoning_mode_configured"] != "" {
+		t.Fatalf("auto3 mode fields = %v/%v", auto["reasoning_mode"], auto["reasoning_mode_configured"])
+	}
+	rep, _ := auto["reasoning"].(map[string]any)
+	if rep == nil || rep["state"] != "ok" {
+		t.Fatalf("auto3 reasoning = %v", rep)
+	}
+	// auto3 = cc/a ∩ cc/b ∩ cc/c = [low high] (c has no max).
+	if lv := strList(rep["levels"]); len(lv) != 2 || lv[0] != "low" || lv[1] != "high" {
+		t.Fatalf("auto3 levels = %v, want [low high]", rep["levels"])
+	}
+	switch targets := rep["targets"].(type) {
+	case []map[string]any:
+		if len(targets) != 3 {
+			t.Fatalf("auto3 reasoning.targets = %v", targets)
+		}
+	case []any:
+		if len(targets) != 3 {
+			t.Fatalf("auto3 reasoning.targets = %v", targets)
+		}
+	default:
+		t.Fatalf("auto3 reasoning.targets type %T", rep["targets"])
+	}
+	// No internal identifiers: labels are the public model ids.
+	raw, _ := json.Marshal(rep)
+	if strings.Contains(string(raw), "cc-key") || strings.Contains(string(raw), "9901") {
+		t.Fatalf("reasoning report leaks internals: %s", raw)
+	}
+
+	fx := routingAliasOf(t, payload, "fx")
+	if fx["reasoning_mode"] != "fixed" || fx["reasoning_mode_configured"] != "fixed" ||
+		fx["fixed_effort"] != "high" {
+		t.Fatalf("fx mode fields = %v", fx)
+	}
+	frep, _ := fx["reasoning"].(map[string]any)
+	if frep["state"] != "ok" {
+		t.Fatalf("fx reasoning = %v", frep)
+	}
+
+	lg := routingAliasOf(t, payload, "lg")
+	if lg["reasoning_mode"] != "legacy" {
+		t.Fatalf("lg effective mode = %v, want legacy", lg["reasoning_mode"])
+	}
+	lrep, _ := lg["reasoning"].(map[string]any)
+	if lrep["state"] != "ok" {
+		t.Fatalf("lg reasoning = %v", lrep)
+	}
+	lwarns, _ := lg["reasoning_warnings"].([]string)
+	if len(lwarns) == 0 || !strings.Contains(lwarns[0], "not controllable") {
+		t.Fatalf("lg override warning = %v", lg["reasoning_warnings"])
+	}
+
+	// Target rows carry the per-target level fields.
+	rows, _ := auto["targets"].([]map[string]any)
+	if len(rows) != 3 {
+		t.Fatalf("auto3 targets = %v", rows)
+	}
+	for _, row := range rows {
+		if _, ok := row["reasoning_state"]; !ok {
+			t.Fatalf("target row missing reasoning_state: %v", row)
+		}
+		if _, ok := row["reasoning_levels_source"]; !ok {
+			t.Fatalf("target row missing reasoning_levels_source: %v", row)
+		}
+	}
+}
+
+// TestRoutingPayloadReasoningMissingState: an alias whose targets lack
+// verified metadata reports missing_data — and a fixed alias in that
+// state carries the cannot-verify warning instead of being blocked.
+func TestRoutingPayloadReasoningMissingState(t *testing.T) {
+	host := newFakeHost(t)
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	yaml := `enabled: true
+instances:
+  cc:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
+    keys: ["k1"]
+    models: ["a"]
+routing:
+  virtual-models:
+    probe:
+      reasoning-mode: fixed
+      fixed-effort: high
+      targets:
+        - {model: "cc/a"}
+        - {model: "acme/ghost"}
+`
+	if err := s.Configure([]byte(yaml), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	view := routingAliasOf(t, s.RoutingPayload(), "probe")
+	rep, _ := view["reasoning"].(map[string]any)
+	if rep == nil || rep["state"] != "missing_data" {
+		t.Fatalf("probe reasoning = %v, want missing_data", rep)
+	}
+	warns, _ := view["reasoning_warnings"].([]string)
+	if len(warns) == 0 || !strings.Contains(warns[0], "cannot be verified") {
+		t.Fatalf("probe warnings = %v", view["reasoning_warnings"])
+	}
+}
+
+// TestPreviewVirtualModel covers POST /routing/aliases/preview: valid
+// declarations report the intersection, invalid fixed efforts and bad
+// syntax surface errors, and nothing is persisted.
+func TestPreviewVirtualModel(t *testing.T) {
+	s := newReasoningService(t, newFakeHost(t))
+
+	// Valid auto preview → ok + intersection (cc/a ∩ cc/b =
+	// [low high max] — both carry max; c is what drops it).
+	view, err := s.PreviewVirtualModel("pv-auto", false, management.RoutingAliasRequest{
+		Alias: "pv-auto",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "cc/b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview auto: %v", err)
+	}
+	if view["valid"] != true {
+		t.Fatalf("preview auto valid = %v (%v)", view["valid"], view["errors"])
+	}
+	rep, _ := view["reasoning"].(map[string]any)
+	if rep["state"] != "ok" || rep["mode"] != "auto" {
+		t.Fatalf("preview auto reasoning = %v", rep)
+	}
+	if lv := strList(rep["levels"]); len(lv) != 3 || lv[0] != "low" || lv[1] != "high" || lv[2] != "max" {
+		t.Fatalf("preview auto levels = %v, want [low high max]", rep["levels"])
+	}
+	// Per-target detail uses public model ids (the direct view carries
+	// []map[string]any; a JSON round-trip would give []any).
+	switch tg := rep["targets"].(type) {
+	case []map[string]any:
+		if len(tg) != 2 {
+			t.Fatalf("preview targets = %v", tg)
+		}
+	case []any:
+		if len(tg) != 2 {
+			t.Fatalf("preview targets = %v", tg)
+		}
+	default:
+		t.Fatalf("preview targets type %T", rep["targets"])
+	}
+
+	// Fixed preview with a member effort → valid.
+	view, err = s.PreviewVirtualModel("pv-fx", false, management.RoutingAliasRequest{
+		Alias: "pv-fx", ReasoningMode: "fixed", FixedEffort: "max",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil || view["valid"] != true || view["fixed_effort_valid"] != true {
+		t.Fatalf("preview fixed: %v %v", err, view)
+	}
+
+	// Fixed preview with a non-member effort → valid=false +
+	// fixed_effort_valid=false (but NOT a hard reject — preview only).
+	view, err = s.PreviewVirtualModel("pv-badfx", false, management.RoutingAliasRequest{
+		Alias: "pv-badfx", ReasoningMode: "fixed", FixedEffort: "medium",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview badfx err: %v", err)
+	}
+	if view["fixed_effort_valid"] != false || view["fixed_effort_error"] == nil {
+		t.Fatalf("preview badfx = %v", view)
+	}
+
+	// Fixed preview where metadata is missing → cannot assert validity.
+	view, err = s.PreviewVirtualModel("pv-miss", false, management.RoutingAliasRequest{
+		Alias: "pv-miss", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview miss err: %v", err)
+	}
+	rep, _ = view["reasoning"].(map[string]any)
+	if rep["state"] != "missing_data" {
+		t.Fatalf("preview miss state = %v", rep)
+	}
+	if view["fixed_effort_valid"] != false || view["fixed_effort_error"] == nil {
+		t.Fatalf("preview miss fixed verdict = %v", view)
+	}
+
+	// Empty intersection → reported, not an error.
+	view, err = s.PreviewVirtualModel("pv-empty", false, management.RoutingAliasRequest{
+		Alias: "pv-empty",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview empty err: %v", err)
+	}
+	rep, _ = view["reasoning"].(map[string]any)
+	if rep["state"] != "missing_data" {
+		t.Fatalf("pv-empty state = %v (ghost2 has no metadata)", rep)
+	}
+
+	// Disabled targets are excluded from the intersection.
+	view, err = s.PreviewVirtualModel("pv-dis", false, management.RoutingAliasRequest{
+		Alias: "pv-dis",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "cc/b"},
+			{Model: "cc/c", Enabled: boolRef(false)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview dis err: %v", err)
+	}
+	rep, _ = view["reasoning"].(map[string]any)
+	if rep["state"] != "ok" {
+		t.Fatalf("pv-dis state = %v", rep)
+	}
+	if lv := strList(rep["levels"]); len(lv) != 3 {
+		t.Fatalf("pv-dis levels = %v, want [low high max] (c disabled)", rep["levels"])
+	}
+
+	// Invalid syntax → valid=false with errors; nothing persisted.
+	view, err = s.PreviewVirtualModel("pv-bad", false, management.RoutingAliasRequest{
+		Alias: "pv-bad", ReasoningMode: "bogus",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview bogus err: %v", err)
+	}
+	if view["valid"] != false {
+		t.Fatalf("preview bogus valid = %v", view["valid"])
+	}
+	switch e := view["errors"].(type) {
+	case []map[string]string:
+		if len(e) == 0 {
+			t.Fatal("preview bogus missing errors")
+		}
+	case []any:
+		if len(e) == 0 {
+			t.Fatal("preview bogus missing errors")
+		}
+	default:
+		t.Fatalf("errors type %T", view["errors"])
+	}
+	if s.current().Config.Routing.VirtualModels["pv-bad"] != nil {
+		t.Fatal("preview persisted an alias")
+	}
+
+	// Existence rules: update-shaped (?alias=) on a missing alias
+	// errors; update-shaped on an existing alias previews the merged
+	// result. A create-shaped body never checks name collisions — the
+	// alias may still be a placeholder while the user types, and a real
+	// collision is a save-time alias_exists, not a preview verdict.
+	view, err = s.PreviewVirtualModel("auto3", false, management.RoutingAliasRequest{
+		Alias:   "auto3",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview create-collision err: %v", err)
+	}
+	if view["valid"] != true {
+		t.Fatalf("create-shaped preview must not check name collisions: %v", view)
+	}
+	view, err = s.PreviewVirtualModel("ghost", true, management.RoutingAliasRequest{
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil || view["valid"] != false {
+		t.Fatalf("preview update-missing: %v %v", err, view)
+	}
+	// Update-shaped preview of auto3 keeping stored targets → still ok.
+	view, err = s.PreviewVirtualModel("auto3", true, management.RoutingAliasRequest{
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview update err: %v", err)
+	}
+	rep, _ = view["reasoning"].(map[string]any)
+	if rep["state"] != "ok" {
+		t.Fatalf("preview update state = %v", rep)
+	}
+}
+
+// TestVirtualModelFixedEffortSaveValidation: saving a fixed alias whose
+// effort is outside the provable intersection — or whose reasoning state
+// is anything but ok — is rejected 400 invalid_fixed_effort; a member
+// effort on an ok intersection saves; a DISABLED draft may be saved in
+// any state (it cannot serve requests) but re-enabling it re-validates.
+func TestVirtualModelFixedEffortSaveValidation(t *testing.T) {
+	s := newReasoningService(t, newFakeHost(t))
+
+	// cc/a alone publishes [low high max] — "medium" is not shared.
+	_, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-bad", ReasoningMode: "fixed", FixedEffort: "medium",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("create fx-bad: %v", err)
+	}
+	var me *management.Error
+	if errors.As(err, &me) && !strings.Contains(me.Message, "low") {
+		t.Fatalf("error message lacks valid levels: %v", me.Message)
+	}
+
+	// Member effort saves fine.
+	view, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-ok", ReasoningMode: "fixed", FixedEffort: "max",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("create fx-ok: %v", err)
+	}
+	if view["reasoning_mode"] != "fixed" || view["fixed_effort"] != "max" {
+		t.Fatalf("fx-ok view = %v", view)
+	}
+
+	// Missing metadata: save REJECTED for an enabled fixed alias — the
+	// effort can no longer be proven (closeout §1: every non-ok state
+	// blocks save). The stored config must not change.
+	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-miss", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("create fx-miss must 400 invalid_fixed_effort, got %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["fx-miss"] != nil {
+		t.Fatal("rejected fx-miss create leaked into stored config")
+	}
+
+	// Update path: switching fx-ok to a bad effort is rejected; switching
+	// the mode away from fixed clears the stored effort (BuildRouting
+	// requires fixed_effort only under mode=fixed).
+	bad := "bogus-effort"
+	_, err = s.UpdateVirtualModel("fx-ok", management.RoutingAliasPatch{
+		FixedEffort: &bad,
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("update fx-ok bad effort: %v", err)
+	}
+	auto := "auto"
+	if _, err = s.UpdateVirtualModel("fx-ok", management.RoutingAliasPatch{
+		ReasoningMode: &auto,
+	}); err != nil {
+		t.Fatalf("update fx-ok mode auto: %v", err)
+	}
+	vm := s.current().Config.Routing.VirtualModels["fx-ok"]
+	if vm.ReasoningMode != "auto" || vm.FixedEffort != "" {
+		t.Fatalf("fx-ok after mode switch = %+v", vm)
+	}
+
+	// Legacy requests (no reasoning_mode) keep working untouched.
+	view, err = s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "lg-new",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/c", Reasoning: "low"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create legacy alias: %v", err)
+	}
+	if view["reasoning_mode"] != "legacy" {
+		t.Fatalf("lg-new mode = %v, want legacy", view["reasoning_mode"])
+	}
+}
+
+// TestVirtualModelFixedSaveNonOKStates: an ENABLED fixed alias may only
+// be saved when the intersection state is ok AND fixed_effort is a
+// member — missing_data, unsupported and empty_intersection all reject
+// 400 invalid_fixed_effort without touching stored config. A disabled
+// draft is exempt (it cannot serve), but enabling it re-validates.
+func TestVirtualModelFixedSaveNonOKStates(t *testing.T) {
+	host := newFakeHost(t)
+	cat := reasoningCatalog()
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: cat})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(reasoningLevelsYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	// missing_data: cc/a verified + acme/ghost unknown.
+	_, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-miss", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("fx-miss create = %v, want invalid_fixed_effort", err)
+	}
+
+	// unsupported: ghost carries an authoritative EMPTY level set
+	// (LevelsKnown, no Thinking) -> confirmed no effort support.
+	cat.meta["acme\x00ghost"] = catalog.ModelInfo{
+		ID: "acme/ghost", CapabilitiesKnown: true, LevelsKnown: true,
+	}
+	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-unsup", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("fx-unsup create = %v, want invalid_fixed_effort", err)
+	}
+
+	// empty_intersection: cc/c=[low medium high] vs cc/d=[xhigh] share
+	// no level (both verified).
+	cat.meta["cc\x00d"] = catalog.ModelInfo{
+		ID: "cc/d", CapabilitiesKnown: true, LevelsKnown: true,
+		Thinking: &catalog.ThinkingSupport{Levels: []string{"xhigh"}},
+	}
+	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-empty", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/c"}, {Model: "cc/d"},
+		},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("fx-empty create = %v, want invalid_fixed_effort", err)
+	}
+
+	// Disabled draft: the same unverifiable declaration SAVES — it
+	// cannot serve requests while disabled.
+	view, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-draft", ReasoningMode: "fixed", FixedEffort: "high",
+		Enabled: boolRef(false),
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("disabled draft must save: %v", err)
+	}
+	if view["enabled"] != false {
+		t.Fatalf("fx-draft view enabled = %v", view["enabled"])
+	}
+
+	// Re-enabling the stale draft is an ordinary update of an enabled
+	// fixed alias -> the non-ok state rejects it again.
+	en := true
+	_, err = s.UpdateVirtualModel("fx-draft", management.RoutingAliasPatch{
+		Enabled: &en,
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("enable fx-draft = %v, want invalid_fixed_effort", err)
+	}
+	if s.current().Config.Routing.VirtualModels["fx-draft"].Enabled {
+		t.Fatal("rejected enable leaked into stored config")
+	}
+}
+
+// TestVirtualModelFixedPreviewConsistentWithSave: the preview verdict
+// mirrors the save gate — enabled fixed aliases in a non-ok state (or
+// with a non-member effort) report valid=false + fixed_effort_valid=
+// false + fixed_effort_error; a disabled draft reports valid=true with
+// fixed_effort_valid=false (cannot prove, but save would allow it).
+func TestVirtualModelFixedPreviewConsistentWithSave(t *testing.T) {
+	s := newReasoningService(t, newFakeHost(t))
+
+	// missing_data preview: save would 400 -> preview must say so.
+	view, err := s.PreviewVirtualModel("pv-missfx", false, management.RoutingAliasRequest{
+		Alias: "pv-missfx", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	if view["valid"] != false || view["fixed_effort_valid"] != false ||
+		view["fixed_effort_error"] == nil {
+		t.Fatalf("missing_data fixed preview = %v", view)
+	}
+
+	// ok state + non-member effort: same invalid verdict (save 400s).
+	view, err = s.PreviewVirtualModel("pv-badfx2", false, management.RoutingAliasRequest{
+		Alias: "pv-badfx2", ReasoningMode: "fixed", FixedEffort: "medium",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	if view["valid"] != false || view["fixed_effort_valid"] != false {
+		t.Fatalf("non-member fixed preview = %v", view)
+	}
+
+	// ok state + member effort: fully valid.
+	view, err = s.PreviewVirtualModel("pv-okfx", false, management.RoutingAliasRequest{
+		Alias: "pv-okfx", ReasoningMode: "fixed", FixedEffort: "max",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	if view["valid"] != true || view["fixed_effort_valid"] != true {
+		t.Fatalf("member fixed preview = %v", view)
+	}
+
+	// Disabled draft in missing_data: save allows it -> preview stays
+	// valid but reports the effort as unproven.
+	dis := false
+	view, err = s.PreviewVirtualModel("pv-draftfx", false, management.RoutingAliasRequest{
+		Alias: "pv-draftfx", ReasoningMode: "fixed", FixedEffort: "high",
+		Enabled: &dis,
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "acme/ghost"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	if view["valid"] != true || view["fixed_effort_valid"] != false {
+		t.Fatalf("disabled draft preview = %v", view)
+	}
+}
+
+// TestVirtualModelFixedValidationScopedToMutatedAlias: save-time
+// fixed-effort membership is enforced only for the alias being mutated.
+// A pre-existing drifted fixed alias (its intersection no longer proves
+// the stored effort after a metadata refresh) must not block an
+// unrelated alias's update — the drift surfaces via the runtime 409 +
+// view warning instead. Mutating the drifted alias itself still 400s.
+func TestVirtualModelFixedValidationScopedToMutatedAlias(t *testing.T) {
+	host := newFakeHost(t)
+	cat := reasoningCatalog()
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: cat})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(reasoningLevelsYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	// fxdrift: fixed "high" over cc/a ∩ cc/b = [low high max] — provable
+	// at save time.
+	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fxdrift", ReasoningMode: "fixed", FixedEffort: "high",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}, {Model: "cc/b"}},
+	}); err != nil {
+		t.Fatalf("create fxdrift: %v", err)
+	}
+
+	// Metadata drift: upstream refresh drops every level above "low" —
+	// the intersection collapses to [low], so fxdrift's stored "high" is
+	// no longer provable (state stays ok: all records still verified).
+	cat.meta["cc\x00a"] = catalog.ModelInfo{
+		ID: "cc/a", CapabilitiesKnown: true, LevelsKnown: true,
+		Thinking: &catalog.ThinkingSupport{Levels: []string{"low"}},
+	}
+	cat.meta["cc\x00b"] = catalog.ModelInfo{
+		ID: "cc/b", CapabilitiesKnown: true, LevelsKnown: true,
+		Thinking: &catalog.ThinkingSupport{Levels: []string{"low", "medium"}},
+	}
+	cat.meta["cc\x00c"] = catalog.ModelInfo{
+		ID: "cc/c", CapabilitiesKnown: true, LevelsKnown: true,
+		Thinking: &catalog.ThinkingSupport{Levels: []string{"low", "medium"}},
+	}
+
+	// Updating an UNRELATED alias must succeed — the drifted fxdrift is
+	// not part of this mutation.
+	name := "Renamed Auto"
+	if _, err := s.UpdateVirtualModel("auto3", management.RoutingAliasPatch{
+		DisplayName: &name,
+	}); err != nil {
+		t.Fatalf("unrelated alias update blocked by drifted fxdrift: %v", err)
+	}
+
+	// Mutating the drifted alias itself is still rejected — and the
+	// stored spec must be untouched by the failed save.
+	_, err := s.UpdateVirtualModel("fxdrift", management.RoutingAliasPatch{
+		DisplayName: &name,
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("mutating drifted fxdrift must 400 invalid_fixed_effort, got %v", err)
+	}
+	if got := s.current().Config.Routing.VirtualModels["fxdrift"].DisplayName; got != "" {
+		t.Fatalf("rejected update leaked into stored config: display_name=%q", got)
+	}
+
+	// And a fresh invalid fixed create is still rejected.
+	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias: "fx-new", ReasoningMode: "fixed", FixedEffort: "medium",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/a"}},
+	})
+	if mgmtErrCode(err) != "invalid_fixed_effort" {
+		t.Fatalf("create fx-new must 400 invalid_fixed_effort, got %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["fx-new"] != nil {
+		t.Fatal("rejected fx-new create leaked into stored config")
+	}
+}
+
+// TestPreviewExplicitToUnsetMirrorsSave covers the oracle-M8 divergence:
+// an update-shaped preview whose body CARRIES reasoning_mode:"" (key
+// present, value empty) must mirror the save PATCH — clearing the stored
+// explicit mode — instead of folding empty into "keep stored". Before
+// the fix, switching a stored-fixed/auto alias back to unset showed the
+// STORED mode in the preview (false-negative advisory, wrong mode badge)
+// while the save derived auto/legacy correctly.
+func TestPreviewExplicitToUnsetMirrorsSave(t *testing.T) {
+	s := newReasoningService(t, newFakeHost(t))
+
+	// fx is stored-fixed (valid: high ∈ [low high max] ∩ [low medium high
+	// xhigh max]). Switching back to unset must preview the DERIVED mode,
+	// not the stored fixed verdict.
+	view, err := s.PreviewVirtualModel("fx", true, management.RoutingAliasRequest{
+		Alias:            "fx",
+		ReasoningMode:    "",
+		ReasoningModeSet: true, // key present with empty value — save clears
+		Targets: []management.RoutingTargetRequest{
+			{Model: "cc/a"}, {Model: "cc/b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	reasoning, _ := view["reasoning"].(map[string]any)
+	if reasoning == nil {
+		t.Fatalf("missing reasoning report: %v", view)
+	}
+	if reasoning["mode"] != "auto" {
+		t.Fatalf("unset-over-fixed must derive auto, got mode=%v (the stored fixed verdict leaking here is the M8 divergence)", reasoning["mode"])
+	}
+	if reasoning["mode_configured"] != "" {
+		t.Fatalf("configured mode must clear to unset, got %v", reasoning["mode_configured"])
+	}
+	if view["valid"] != true {
+		t.Fatalf("derived auto over an ok intersection must preview valid, got %v errors=%v", view["valid"], view["errors"])
+	}
+
+	// Legacy derivation: lg stores no explicit mode but carries an
+	// override. An update touching an unrelated field previews legacy —
+	// and (the M8 negative space) a hypothetical stored-auto alias with
+	// overrides switched to unset must preview legacy too.
+	if _, err := s.UpdateVirtualModel("fx", management.RoutingAliasPatch{
+		ReasoningMode: strRef("auto"),
+		Targets: &[]management.RoutingTargetRequest{
+			{Model: "cc/c", Reasoning: "low"},
+		},
+	}); err != nil {
+		t.Fatalf("reconfigure fx to explicit-auto with override: %v", err)
+	}
+	view, err = s.PreviewVirtualModel("fx", true, management.RoutingAliasRequest{
+		Alias:            "fx",
+		ReasoningMode:    "",
+		ReasoningModeSet: true,
+		Targets:          []management.RoutingTargetRequest{{Model: "cc/c", Reasoning: "low"}},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	reasoning, _ = view["reasoning"].(map[string]any)
+	if reasoning["mode"] != "legacy" {
+		t.Fatalf("unset with override rows must derive legacy, got mode=%v (stored auto leaking = M8)", reasoning["mode"])
+	}
+
+	// Absent key keeps the stored explicit mode — the fold must survive
+	// for bodies that never carried reasoning_mode at all.
+	view, err = s.PreviewVirtualModel("fx", true, management.RoutingAliasRequest{
+		Alias:   "fx",
+		Targets: []management.RoutingTargetRequest{{Model: "cc/c", Reasoning: "low"}},
+	})
+	if err != nil {
+		t.Fatalf("preview err: %v", err)
+	}
+	reasoning, _ = view["reasoning"].(map[string]any)
+	if reasoning["mode"] != "auto" {
+		t.Fatalf("absent reasoning_mode key must keep stored explicit auto, got mode=%v", reasoning["mode"])
+	}
+}
+
+func strRef(s string) *string { return &s }

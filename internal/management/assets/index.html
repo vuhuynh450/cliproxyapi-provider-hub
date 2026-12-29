@@ -351,11 +351,34 @@
         </div>
       </section>
       <section class="rt-sec">
+        <h3 class="sec-label" data-i18n="rt.reason.section"></h3>
+        <div class="field">
+          <label class="lbl" for="rReasonMode" data-i18n="rt.reason.mode"></label>
+          <select id="rReasonMode" class="input" data-i18n-aria="rt.reason.mode">
+            <option value="" data-i18n="rt.reason.modeUnset"></option>
+            <option value="auto" data-i18n="rt.reason.modeAuto"></option>
+            <option value="fixed" data-i18n="rt.reason.modeFixed"></option>
+          </select>
+          <p class="hint" data-i18n="rt.reason.modeHint"></p>
+        </div>
+        <div id="rFixedWrap" class="field hidden">
+          <label class="lbl" for="rFixedEffort" data-i18n="rt.reason.fixed"></label>
+          <select id="rFixedEffort" class="input" data-i18n-aria="rt.reason.fixed"></select>
+          <p id="rFixedEffortErr" class="err hidden" role="alert"></p>
+          <p class="hint" data-i18n="rt.reason.fixedHint"></p>
+        </div>
+        <div id="rtReasonWarn" class="oc-warn hidden"></div>
+      </section>
+      <section class="rt-sec">
         <h3 class="sec-label" id="rtTargetsLbl" data-i18n="rt.targets"></h3>
         <p class="hint" data-i18n="rt.targetsHint"></p>
         <div id="rtRows" role="group" aria-labelledby="rtTargetsLbl"></div>
         <p id="rtRowsErr" class="err hidden" role="alert"></p>
         <button id="rtAddRow" class="btn link" type="button"><span id="rtAddRowIc" aria-hidden="true"></span> <span data-i18n="rt.addTarget"></span></button>
+      </section>
+      <section class="rt-sec">
+        <h3 class="sec-label" data-i18n="rt.reason.previewTitle"></h3>
+        <div id="rtReasonPreview" class="rt-rprev" aria-live="polite"></div>
       </section>
       <details id="routeAdv" class="adv">
         <summary class="adv-sum">

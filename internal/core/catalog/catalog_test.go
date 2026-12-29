@@ -296,6 +296,419 @@ func equalStrs(a, b []string) bool {
 	return true
 }
 
+// ---------------------------------------------------------------------------
+// reasoning-level intersection (SMART_ROUTING_REASONING_PROMPT.md §3/§4)
+// ---------------------------------------------------------------------------
+
+// levelMetaSource serves discovered capability records carrying verified
+// thinking levels — the fixture behind the spec's A/B/C table.
+type levelMetaSource struct {
+	metaSource
+}
+
+func (f levelMetaSource) ModelMeta(instID, upstream string) ModelInfo {
+	return f.meta[instID+"\x00"+upstream]
+}
+
+// thinkingInfo renders a discovered ModelInfo with a verified capability
+// record: levels + CapabilitiesKnown + LevelsKnown (absent thinking then
+// means confirmed-unsupported, not unknown — LevelsKnown is what asserts
+// the level SET; CapabilitiesKnown alone only covers tools/vision).
+func thinkingInfo(id string, levels ...string) ModelInfo {
+	info := ModelInfo{ID: id, CapabilitiesKnown: true, LevelsKnown: true}
+	if len(levels) > 0 {
+		info.Thinking = &ThinkingSupport{Levels: levels}
+	}
+	return info
+}
+
+// intersectionFixture builds the spec's canonical A/B/C setup on fake
+// instance "cc": A = low/high/max, B = low/medium/high/xhigh/max,
+// C = low/medium/high. All runtime-verified.
+func intersectionFixture() (config.Config, levelMetaSource) {
+	cfg := config.Config{
+		Instances: map[string]*config.Instance{
+			"cc": {ID: "cc", Adapter: config.AdapterCommandCode, Models: []string{"a", "b", "c"}},
+		},
+		Routing: config.Routing{
+			Enabled: true,
+			VirtualModels: map[string]*config.VirtualModel{
+				"auto3": {
+					Alias: "auto3", Enabled: true,
+					Targets: []config.RouteTarget{
+						{Model: "cc/a", Enabled: true},
+						{Model: "cc/b", Enabled: true},
+						{Model: "cc/c", Enabled: true},
+					},
+				},
+			},
+		},
+	}
+	src := levelMetaSource{metaSource{
+		models: map[string][]string{"cc": {"a", "b", "c"}},
+		meta: map[string]ModelInfo{
+			"cc\x00a": thinkingInfo("cc/a", "low", "high", "max"),
+			"cc\x00b": thinkingInfo("cc/b", "low", "medium", "high", "xhigh", "max"),
+			"cc\x00c": thinkingInfo("cc/c", "low", "medium", "high"),
+		},
+	}}
+	return cfg, src
+}
+
+func aliasThinking(t *testing.T, infos []ModelInfo, alias string) *ThinkingSupport {
+	t.Helper()
+	info, ok := findModel(infos, "smart/"+alias)
+	if !ok {
+		t.Fatalf("smart/%s missing", alias)
+	}
+	return info.Thinking
+}
+
+// TestReasoningIntersectionABCTable: the spec's canonical table —
+// A∩B∩C = [low high]; disabling C restores [low high max]; reordering
+// targets and duplicate levels change nothing.
+func TestReasoningIntersectionABCTable(t *testing.T) {
+	cfg, src := intersectionFixture()
+
+	// A+B+C → [low high].
+	res := ReasoningIntersection(cfg.Routing.VirtualModels["auto3"], src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"low", "high"}) {
+		t.Fatalf("A+B+C = %s %v, want ok [low high]", res.State, res.Levels)
+	}
+
+	// Disable C → [low high max] (spec: tắt C phải khôi phục max).
+	vm := cfg.Routing.VirtualModels["auto3"]
+	vm.Targets[2].Enabled = false
+	res = ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"low", "high", "max"}) {
+		t.Fatalf("A+B = %s %v, want ok [low high max]", res.State, res.Levels)
+	}
+	vm.Targets[2].Enabled = true
+
+	// Reversed target order → same intersection.
+	rev := []config.RouteTarget{vm.Targets[2], vm.Targets[1], vm.Targets[0]}
+	vm.Targets = rev
+	res = ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"low", "high"}) {
+		t.Fatalf("reversed = %s %v", res.State, res.Levels)
+	}
+
+	// Duplicate levels inside one target's metadata dedupe away.
+	src.meta["cc\x00c"] = thinkingInfo("cc/c", "low", "LOW ", "high", "high")
+	res = ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"low", "high"}) {
+		t.Fatalf("dup levels = %s %v", res.State, res.Levels)
+	}
+}
+
+// TestReasoningIntersectionStates covers the non-ok classes: missing
+// metadata, confirmed-unsupported (CapabilitiesKnown without thinking),
+// empty intersection and zero enabled targets.
+func TestReasoningIntersectionStates(t *testing.T) {
+	base := func() (*config.VirtualModel, levelMetaSource) {
+		cfg, src := intersectionFixture()
+		return cfg.Routing.VirtualModels["auto3"], src
+	}
+
+	// Missing metadata: a target with no verified record degrades the
+	// whole alias to missing_data — never a partial publish.
+	vm, src := base()
+	src.meta["cc\x00b"] = ModelInfo{} // no record at all
+	res := ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateMissing {
+		t.Fatalf("missing = %s, want missing_data", res.State)
+	}
+	if len(res.Levels) == 0 || !equalStrs(res.Levels, []string{"low", "high"}) {
+		t.Fatalf("partial levels = %v (informational only)", res.Levels)
+	}
+
+	// Confirmed-unsupported: CapabilitiesKnown record without Thinking
+	// asserts an authoritative empty level set.
+	vm, src = base()
+	src.meta["cc\x00b"] = thinkingInfo("cc/b") // known, no levels
+	res = ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateUnsupported {
+		t.Fatalf("unsupported = %s, want unsupported", res.State)
+	}
+
+	// Empty intersection: every target verified, no common level.
+	vm, src = base()
+	src.meta["cc\x00a"] = thinkingInfo("cc/a", "none", "off")
+	src.meta["cc\x00b"] = thinkingInfo("cc/b", "minimal", "low")
+	src.meta["cc\x00c"] = thinkingInfo("cc/c", "medium", "high")
+	res = ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateEmpty {
+		t.Fatalf("empty = %s %v, want empty_intersection", res.State, res.Levels)
+	}
+	if len(res.Levels) != 0 {
+		t.Fatalf("empty state must not publish levels, got %v", res.Levels)
+	}
+
+	// Zero enabled targets → no_targets.
+	vm, _ = base()
+	for i := range vm.Targets {
+		vm.Targets[i].Enabled = false
+	}
+	res = ReasoningIntersection(vm, levelMetaSource{})
+	if res.State != modelmeta.LevelStateNoTargets {
+		t.Fatalf("no targets = %s", res.State)
+	}
+}
+
+// TestAliasThinkingByMode: catalog publication follows the effective
+// reasoning mode — auto publishes the intersection, fixed publishes only
+// the configured effort, legacy keeps the 7-level host-compat shim, and
+// a non-ok auto state publishes no levels (DynamicAllowed only).
+func TestAliasThinkingByMode(t *testing.T) {
+	cfg, src := intersectionFixture()
+
+	// auto + ok → intersection levels only.
+	infos := ForAuth(src, cfg, "cc", nil)
+	th := aliasThinking(t, infos, "auto3")
+	if th == nil || !equalStrs(th.Levels, []string{"low", "high"}) || th.DynamicAllowed {
+		t.Fatalf("auto thinking = %+v, want levels [low high] non-dynamic", th)
+	}
+
+	// fixed → exactly the configured effort.
+	fixed := &config.VirtualModel{
+		Alias: "fx", Enabled: true, ReasoningMode: config.ReasoningModeFixed,
+		FixedEffort: "high",
+		Targets:     []config.RouteTarget{{Model: "cc/a", Enabled: true}},
+	}
+	cfg.Routing.VirtualModels["fx"] = fixed
+	infos = ForAuth(src, cfg, "cc", nil)
+	th = aliasThinking(t, infos, "fx")
+	if th == nil || !equalStrs(th.Levels, []string{"high"}) || th.DynamicAllowed {
+		t.Fatalf("fixed thinking = %+v, want [high] non-dynamic", th)
+	}
+
+	// fixed + non-ok state: the stored effort is no longer provable, so
+	// NOTHING is published — same contract as auto (closeout §1:
+	// catalog must not advertise a level the config cannot honor).
+	fixed.Targets = append(fixed.Targets, config.RouteTarget{Model: "cc/ghost", Enabled: true})
+	infos = ForAuth(src, cfg, "cc", nil)
+	th = aliasThinking(t, infos, "fx")
+	if th == nil || len(th.Levels) != 0 || !th.DynamicAllowed {
+		t.Fatalf("fixed missing thinking = %+v, want dynamic-only", th)
+	}
+	// fixed + ok state but effort outside the intersection: same —
+	// the configured value is not a member, publish no levels.
+	fixed.Targets = fixed.Targets[:1]
+	fixed.FixedEffort = "medium" // cc/a = [low high max] — no medium
+	infos = ForAuth(src, cfg, "cc", nil)
+	th = aliasThinking(t, infos, "fx")
+	if th == nil || len(th.Levels) != 0 || !th.DynamicAllowed {
+		t.Fatalf("fixed non-member thinking = %+v, want dynamic-only", th)
+	}
+	fixed.FixedEffort = "high"
+
+	// auto + missing data → Thinking declared (host compat) but NO levels.
+	cfg.Routing.VirtualModels["auto3"].Targets[1].Enabled = false
+	cfg.Routing.VirtualModels["auto3"].Targets = append(cfg.Routing.VirtualModels["auto3"].Targets,
+		config.RouteTarget{Model: "cc/ghost", Enabled: true})
+	infos = ForAuth(src, cfg, "cc", nil)
+	th = aliasThinking(t, infos, "auto3")
+	if th == nil || len(th.Levels) != 0 || !th.DynamicAllowed {
+		t.Fatalf("auto missing thinking = %+v, want dynamic-only", th)
+	}
+
+	// legacy (unset mode + target override) → the 7-level declaration.
+	legacy := &config.VirtualModel{
+		Alias: "lg", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "cc/a", Reasoning: "low", Enabled: true},
+			{Model: "cc/b", Enabled: true},
+		},
+	}
+	cfg.Routing.VirtualModels["lg"] = legacy
+	infos = ForAuth(src, cfg, "cc", nil)
+	th = aliasThinking(t, infos, "lg")
+	if th == nil || !equalStrs(th.Levels, ThinkingLevelsPublished) || !th.DynamicAllowed {
+		t.Fatalf("legacy thinking = %+v, want 7 levels dynamic", th)
+	}
+}
+
+// TestReasoningTargetShim: every enabled target of every enabled alias
+// gets a Thinking declaration when discovery did not provide one —
+// auto/fixed stamp effort into the target body through host-mediated
+// execute, so the shim is mode-independent. Verified levels (spec or
+// discovery metadata) replace the 7-level host-compat fallback; disabled
+// targets/aliases are excluded; discovery Thinking always wins.
+func TestReasoningTargetShim(t *testing.T) {
+	cfg, _ := intersectionFixture()
+	// auto alias (explicit mode) with an override on cc/a; its targets
+	// need the shim even though the override is inert under auto.
+	auto := cfg.Routing.VirtualModels["auto3"]
+	auto.ReasoningMode = config.ReasoningModeAuto
+	auto.Targets[0].Reasoning = "low"
+	// fixed alias on cc/b — fixed stamps fixed_effort into the body.
+	cfg.Routing.VirtualModels["fx"] = &config.VirtualModel{
+		Alias: "fx", Enabled: true, ReasoningMode: config.ReasoningModeFixed,
+		FixedEffort: "high",
+		Targets: []config.RouteTarget{
+			{Model: "cc/b", Reasoning: "low", Enabled: true},
+		},
+	}
+	// legacy alias (unset + override) on cc/plain — a target with NO
+	// discovered thinking record.
+	cfg.Routing.VirtualModels["lg"] = &config.VirtualModel{
+		Alias: "lg", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "cc/plain", Reasoning: "high", Enabled: true},
+			{Model: "cc/off", Enabled: false}, // disabled target: no shim
+		},
+	}
+	// A disabled alias's targets do not count.
+	cfg.Routing.VirtualModels["lg-off"] = &config.VirtualModel{
+		Alias: "lg-off", Enabled: false,
+		Targets: []config.RouteTarget{
+			{Model: "cc/a", Enabled: true},
+		},
+	}
+
+	shims := reasoningShim(cfg, levelMetaSource{})
+	for _, m := range []string{"cc/a", "cc/b", "cc/c", "cc/plain"} {
+		if shims[m] == nil {
+			t.Fatalf("enabled target %s missing from shim set", m)
+		}
+	}
+	if shims["cc/off"] != nil {
+		t.Fatal("disabled target must not get the thinking shim")
+	}
+	// cc/a is also a target of the disabled alias lg-off — still shimmed
+	// via auto3/lg coverage; membership is per-model, not per-alias.
+
+	// Verified levels replace the 7-level fallback: cc/a..c resolve
+	// runtime-verified levels through TargetMeta -> infoMeta.
+	infos := ForAuth(levelMetaSource{metaSource{
+		models: map[string][]string{"cc": {"a", "b", "c", "plain", "off"}},
+		meta: map[string]ModelInfo{
+			"cc\x00a": thinkingInfo("cc/a", "low", "high", "max"),
+			"cc\x00b": thinkingInfo("cc/b", "low", "medium", "high", "xhigh", "max"),
+			"cc\x00c": thinkingInfo("cc/c", "low", "medium", "high"),
+		},
+	}}, cfg, "cc", nil)
+
+	// cc/plain has no metadata at all -> 7-level host-compat fallback.
+	real, ok := findModel(infos, "cc/plain")
+	if !ok || real.Thinking == nil || !equalStrs(real.Thinking.Levels, ThinkingLevelsPublished) || !real.Thinking.DynamicAllowed {
+		t.Fatalf("cc/plain shim = %+v, want 7 levels dynamic", real.Thinking)
+	}
+	// Verified levels win over the fallback where metadata exists.
+	if real2, _ := findModel(infos, "cc/a"); real2.Thinking == nil ||
+		!equalStrs(real2.Thinking.Levels, []string{"low", "high", "max"}) {
+		t.Fatalf("cc/a discovered levels = %+v, want [low high max]", real2.Thinking)
+	}
+	// Discovery Thinking always beats the shim: give cc/b a DIFFERENT
+	// discovered set and confirm it is not overwritten.
+	// (cc/b's ModelMeta already returns Thinking -> shim skipped.)
+	realB, _ := findModel(infos, "cc/b")
+	if realB.Thinking == nil || !equalStrs(realB.Thinking.Levels,
+		[]string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("cc/b = %+v, want discovered levels verbatim", realB.Thinking)
+	}
+}
+
+// TestReasoningTargetShimUnsupportedVsUnknown: a target whose metadata
+// CONFIRMS no effort-level support (LevelsKnown record, no Thinking)
+// must NOT get the 7-level host-compat fallback — that would fabricate
+// capabilities the provider denied (closeout §3). A target with NO
+// record at all (unknown) keeps the fallback: the routed path still
+// needs the declaration so the host does not strip a validated effort.
+func TestReasoningTargetShimUnsupportedVsUnknown(t *testing.T) {
+	cfg, _ := intersectionFixture()
+	cfg.Routing.VirtualModels["auto3"].ReasoningMode = config.ReasoningModeAuto
+	// auto3 targets: cc/a (verified levels), cc/b (confirmed unsupported),
+	// cc/c (verified levels).
+	src := levelMetaSource{metaSource{
+		models: map[string][]string{"cc": {"a", "b", "c"}},
+		meta: map[string]ModelInfo{
+			"cc\x00a": thinkingInfo("cc/a", "low", "high", "max"),
+			// cc/b: LevelsKnown with NO Thinking -> authoritative empty set.
+			"cc\x00b": {ID: "cc/b", CapabilitiesKnown: true, LevelsKnown: true},
+			"cc\x00c": thinkingInfo("cc/c", "low", "medium", "high"),
+		},
+	}}
+
+	shims := reasoningShim(cfg, src)
+	if shims["cc/b"] != nil {
+		t.Fatal("confirmed-unsupported target must not get the 7-level shim")
+	}
+	if shims["cc/a"] == nil || shims["cc/c"] == nil {
+		t.Fatal("verified-level targets keep their shim entries")
+	}
+
+	infos := ForAuth(src, cfg, "cc", nil)
+	realB, ok := findModel(infos, "cc/b")
+	if !ok {
+		t.Fatal("cc/b missing from published list")
+	}
+	if realB.Thinking != nil {
+		t.Fatalf("cc/b published Thinking = %+v, want none (confirmed unsupported)", realB.Thinking)
+	}
+	// cc/a still publishes its VERIFIED levels (not the fallback).
+	realA, _ := findModel(infos, "cc/a")
+	if realA.Thinking == nil || !equalStrs(realA.Thinking.Levels, []string{"low", "high", "max"}) {
+		t.Fatalf("cc/a = %+v, want verified [low high max]", realA.Thinking)
+	}
+
+	// An UNKNOWN target (no record) still gets the 7-level fallback —
+	// the routed path cannot prove support either way.
+	cfg2, _ := intersectionFixture()
+	cfg2.Routing.VirtualModels["auto3"].ReasoningMode = config.ReasoningModeAuto
+	cfg2.Routing.VirtualModels["auto3"].Targets = append(
+		cfg2.Routing.VirtualModels["auto3"].Targets,
+		config.RouteTarget{Model: "cc/ghost", Enabled: true})
+	src2 := levelMetaSource{metaSource{
+		models: map[string][]string{"cc": {"a", "b", "c", "ghost"}},
+		meta: map[string]ModelInfo{
+			"cc\x00a": thinkingInfo("cc/a", "low", "high", "max"),
+			"cc\x00b": thinkingInfo("cc/b", "low", "medium", "high", "xhigh", "max"),
+			"cc\x00c": thinkingInfo("cc/c", "low", "medium", "high"),
+			// cc/ghost: no record at all -> missing_data -> fallback shim.
+		},
+	}}
+	infos2 := ForAuth(src2, cfg2, "cc", nil)
+	ghost, ok := findModel(infos2, "cc/ghost")
+	if !ok {
+		t.Fatal("cc/ghost missing from published list")
+	}
+	if ghost.Thinking == nil || !equalStrs(ghost.Thinking.Levels, ThinkingLevelsPublished) ||
+		!ghost.Thinking.DynamicAllowed {
+		t.Fatalf("cc/ghost shim = %+v, want 7-level host-compat fallback", ghost.Thinking)
+	}
+}
+
+// TestInfoMetaThinkingKnownNegative: a LevelsKnown record without
+// Thinking asserts an authoritative empty level set (runtime source),
+// while a record WITH levels keeps them and an unverified record — or a
+// capabilities-verified record whose levels were never enriched
+// (CapabilitiesKnown without LevelsKnown) — stays unknown.
+func TestInfoMetaThinkingKnownNegative(t *testing.T) {
+	neg := infoMeta(ModelInfo{ID: "a/m1", LevelsKnown: true})
+	if neg.LevelsSource != modelmeta.SourceRuntime || len(neg.Levels) != 0 {
+		t.Fatalf("known-negative = %+v, want empty levels @runtime", neg)
+	}
+	pos := infoMeta(ModelInfo{
+		ID: "a/m2", LevelsKnown: true,
+		Thinking: &ThinkingSupport{Levels: []string{"low", "high"}},
+	})
+	if pos.LevelsSource != modelmeta.SourceRuntime || !equalStrs(pos.Levels, []string{"low", "high"}) {
+		t.Fatalf("positive = %+v", pos)
+	}
+	unk := infoMeta(ModelInfo{ID: "a/m3"})
+	if unk.LevelsSource != modelmeta.SourceUnknown {
+		t.Fatalf("untagged = %+v, want levels unknown", unk)
+	}
+	// CapabilitiesKnown alone does NOT assert the level set: an
+	// ollama-like record (tools/vision verified, levels never enriched)
+	// reports missing_data, not a fabricated "unsupported".
+	capsOnly := infoMeta(ModelInfo{ID: "a/m4", CapabilitiesKnown: true})
+	if capsOnly.LevelsSource != modelmeta.SourceUnknown {
+		t.Fatalf("caps-only = %+v, want levels unknown (missing_data)", capsOnly)
+	}
+}
+
 // indexOfID returns the position of id in the published list (-1 absent).
 func indexOfID(infos []ModelInfo, id string) int {
 	for i, m := range infos {
@@ -394,5 +807,158 @@ func TestAllDedupesCanonicalAcrossInstances(t *testing.T) {
 	}
 	if countID(infos, "second/smart/adaptive") != 0 {
 		t.Fatal("disabled instance still publishes a legacy id")
+	}
+}
+
+// TestReasoningIntersectionIndependentOfContextPolicy: the level
+// computation is identical for safe, adaptive, custom and legacy
+// aliases over the same targets (spec §3.1 — independent of context
+// policy).
+func TestReasoningIntersectionIndependentOfContextPolicy(t *testing.T) {
+	_, src := intersectionFixture()
+	targets := []config.RouteTarget{
+		{Model: "cc/a", Enabled: true},
+		{Model: "cc/b", Enabled: true},
+		{Model: "cc/c", Enabled: true},
+	}
+	want := []string{"low", "high"}
+	for _, policy := range []string{
+		config.ContextPolicyLegacy, config.ContextPolicySafe,
+		config.ContextPolicyAdaptive, config.ContextPolicyCustom,
+	} {
+		vm := &config.VirtualModel{
+			Alias: "p", Enabled: true, ContextPolicy: policy,
+			ContextWindow: 1000, OutputBudget: 100, // custom needs both
+			Targets: targets,
+		}
+		res := ReasoningIntersection(vm, src)
+		if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, want) {
+			t.Fatalf("policy %q: %s %v, want ok %v", policy, res.State, res.Levels, want)
+		}
+	}
+}
+
+// TestReasoningIntersectionSameNameAcrossProviders: the metadata of the
+// EXACT provider/instance/model is used — a same-named upstream under a
+// different provider must not leak its levels (spec §3.2, §6).
+func TestReasoningIntersectionSameNameAcrossProviders(t *testing.T) {
+	src := levelMetaSource{metaSource{
+		models: map[string][]string{"cc": {"deepseek/deepseek-v4.1-flash"}, "other": {"deepseek/deepseek-v4.1-flash"}},
+		meta: map[string]ModelInfo{
+			// The real CommandCode record: low/high/max.
+			"cc\x00deepseek/deepseek-v4.1-flash":    thinkingInfo("cc/deepseek/deepseek-v4.1-flash", "low", "high", "max"),
+			"other\x00deepseek/deepseek-v4.1-flash": thinkingInfo("other/deepseek/deepseek-v4.1-flash", "high"),
+		},
+	}}
+	vm := &config.VirtualModel{
+		Alias: "x", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "cc/deepseek/deepseek-v4.1-flash", Enabled: true},
+		},
+	}
+	res := ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"low", "high", "max"}) {
+		t.Fatalf("unpinned = %s %v, want cc metadata [low high max]", res.State, res.Levels)
+	}
+
+	// Provider-pinned target: the native provider's own record rules.
+	pinned := &config.VirtualModel{
+		Alias: "y", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "deepseek/deepseek-v4.1-flash", Provider: "other", Enabled: true},
+		},
+	}
+	res = ReasoningIntersection(pinned, src)
+	if res.State != modelmeta.LevelStateOK || !equalStrs(res.Levels, []string{"high"}) {
+		t.Fatalf("pinned = %s %v, want other metadata [high]", res.State, res.Levels)
+	}
+}
+
+// TestReasoningIntersectionLevelsKnownGate: an ollama-like discovery
+// record — CapabilitiesKnown (tools/vision verified from /api/tags) but
+// LevelsKnown=false because the /api/show enrich was budget-capped —
+// must degrade the alias to missing_data, NOT a fabricated
+// "unsupported". Only a LevelsKnown record may assert the empty set.
+func TestReasoningIntersectionLevelsKnownGate(t *testing.T) {
+	src := levelMetaSource{metaSource{
+		models: map[string][]string{"oc": {"tags-only", "enriched"}},
+		meta: map[string]ModelInfo{
+			// Past the enrich budget: capabilities verified, levels
+			// never fetched -> LevelsKnown stays false.
+			"oc\x00tags-only": {ID: "oc/tags-only", CapabilitiesKnown: true},
+			// Enriched: /api/show returned thinking levels.
+			"oc\x00enriched": {
+				ID: "oc/enriched", CapabilitiesKnown: true, LevelsKnown: true,
+				Thinking: &ThinkingSupport{Levels: []string{"low", "high"}},
+			},
+		},
+	}}
+	vm := &config.VirtualModel{
+		Alias: "x", Enabled: true,
+		Targets: []config.RouteTarget{
+			{Model: "oc/tags-only", Enabled: true},
+			{Model: "oc/enriched", Enabled: true},
+		},
+	}
+	res := ReasoningIntersection(vm, src)
+	if res.State != modelmeta.LevelStateMissing {
+		t.Fatalf("state = %s (%s), want missing_data — caps-only record must not assert unsupported", res.State, res.Reason)
+	}
+	// And the per-target classification agrees.
+	for _, tgt := range res.Targets {
+		if tgt.Label == "oc/tags-only" && tgt.State != modelmeta.LevelTargetMissing {
+			t.Fatalf("tags-only target state = %s, want missing_data", tgt.State)
+		}
+	}
+}
+
+// TestSpecFallbackDoesNotLeakLevels: the model-only spec fallback
+// (provider "other" + model "swe-2-1" matching spec id "devin/swe-2-1")
+// must NOT publish the devin-verified effort levels — levels drive
+// validation, so a same-named upstream under another provider reports
+// missing_data. Context/output/tools/vision keep flowing through the
+// fallback (display/gating only, pre-existing behavior).
+func TestSpecFallbackDoesNotLeakLevels(t *testing.T) {
+	other := TargetMeta(config.RouteTarget{Model: "other/swe-2-1", Enabled: true}, Static{})
+	if other.LevelsSource != modelmeta.SourceUnknown || len(other.Levels) != 0 {
+		t.Fatalf("model-only fallback leaked levels: %+v", other)
+	}
+	// Non-level fields still resolve through the fallback.
+	if other.ContextWindow != 262144 || other.ContextSource != modelmeta.SourceSpec {
+		t.Fatalf("fallback context = %d/%v, want 262144/spec", other.ContextWindow, other.ContextSource)
+	}
+	if other.MaxOutput != 64000 || !other.Tools || !other.Vision {
+		t.Fatalf("fallback fields = %+v", other)
+	}
+
+	// The exact provider/model key keeps the full verified record.
+	devin := TargetMeta(config.RouteTarget{Model: "devin/swe-2-1", Enabled: true}, Static{})
+	if devin.LevelsSource != modelmeta.SourceSpec ||
+		!equalStrs(devin.Levels, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("exact spec = %+v, want full levels", devin)
+	}
+}
+
+// TestReasoningIntersectionMetadataRefresh: recomputation follows the
+// current metadata — a level disappearing upstream must vanish from the
+// intersection without any configuration change (spec §3.6).
+func TestReasoningIntersectionMetadataRefresh(t *testing.T) {
+	cfg, src := intersectionFixture()
+	vm := cfg.Routing.VirtualModels["auto3"]
+	before := ReasoningIntersection(vm, src)
+	if !equalStrs(before.Levels, []string{"low", "high"}) {
+		t.Fatalf("setup: %v", before.Levels)
+	}
+	// Upstream refresh: C drops "low".
+	src.meta["cc\x00c"] = thinkingInfo("cc/c", "medium", "high")
+	after := ReasoningIntersection(vm, src)
+	if after.State != modelmeta.LevelStateOK || !equalStrs(after.Levels, []string{"high"}) {
+		t.Fatalf("after refresh = %s %v, want ok [high]", after.State, after.Levels)
+	}
+	// And to nothing — the set may collapse entirely.
+	src.meta["cc\x00c"] = thinkingInfo("cc/c", "medium")
+	empty := ReasoningIntersection(vm, src)
+	if empty.State != modelmeta.LevelStateEmpty || len(empty.Levels) != 0 {
+		t.Fatalf("collapsed = %s %v, want empty_intersection", empty.State, empty.Levels)
 	}
 }

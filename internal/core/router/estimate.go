@@ -380,28 +380,47 @@ func ceilDiv(n, d int64) int64 {
 // body rewrite
 // ---------------------------------------------------------------------------
 
-// targetBody rewrites the executor payload for one route target: the
-// model field becomes the REAL target id, stream follows the request
-// mode, and a configured reasoning level is stamped as reasoning_effort
-// (the OpenAI wire field; the host executor adapters translate it for
-// non-openai exits when needed). Non-JSON bodies pass through unchanged.
-func targetBody(payload []byte, target config.RouteTarget, stream bool) []byte {
-	return parsePayload(payload).TargetBody(target, stream)
-}
-
-// TargetBody applies the same rewrite on an already-parsed doc so the
-// hot path parses once. The parsed doc is never mutated: fields are
-// stamped on a shallow clone, so Estimate can run before or after and
-// repeated calls for different targets stay independent.
-func (d *payloadDoc) TargetBody(target config.RouteTarget, stream bool) []byte {
-	if d.doc == nil {
+// TargetBody rewrites the executor payload for one route target on an
+// already-parsed doc (the hot path parses once): the model field becomes
+// the REAL target id, stream follows the request mode, and — when effort
+// is non-empty — the canonical effort is stamped as reasoning_effort (the
+// OpenAI wire field; the host executor adapters translate it for
+// non-openai exits when needed). clean additionally removes a conflicting
+// reasoning.effort from the client document so the stamped level is the
+// single source of truth (auto/fixed modes). With effort == "" the body
+// passes through untouched apart from model/stream (legacy per-target
+// overrides aside — callers pass target.Reasoning as effort there).
+// Non-JSON bodies pass through unchanged. The parsed doc is never
+// mutated: fields are stamped on a shallow clone, and the reasoning
+// object is cloned again before effort is removed, so Estimate can run
+// before or after and repeated calls for different targets stay
+// independent.
+func (d *payloadDoc) TargetBody(target config.RouteTarget, stream bool, effort string, clean bool) []byte {
+	if d == nil || d.doc == nil {
+		if d == nil {
+			return nil
+		}
 		return d.raw
 	}
 	doc := maps.Clone(d.doc)
 	doc["model"] = target.Model
 	doc["stream"] = stream
-	if r := strings.TrimSpace(target.Reasoning); r != "" {
-		doc["reasoning_effort"] = r
+	if e := strings.TrimSpace(effort); e != "" {
+		doc["reasoning_effort"] = e
+		if clean {
+			// Keep the wire unambiguous: a client-sent reasoning.effort
+			// that disagrees (or simply duplicates) the stamped level is
+			// removed; an emptied reasoning object is dropped too.
+			if r, ok := doc["reasoning"].(map[string]any); ok {
+				reasoning := maps.Clone(r)
+				delete(reasoning, "effort")
+				if len(reasoning) == 0 {
+					delete(doc, "reasoning")
+				} else {
+					doc["reasoning"] = reasoning
+				}
+			}
+		}
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {

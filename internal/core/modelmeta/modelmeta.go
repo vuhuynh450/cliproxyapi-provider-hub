@@ -267,8 +267,19 @@ var specIndex = func() map[string]specEntry {
 // SpecFor returns the embedded upstream-spec entry for provider/model
 // (zero Meta with Confidence "unknown" when absent). It matches the
 // exact "provider/model" key first, then the model-only key.
+//
+// The model-only fallback deliberately withholds Levels/LevelsSource:
+// a spec entry is verified for "provider/model" (or the model-only key
+// its own id produced), so an unrelated provider serving a same-named
+// upstream must not inherit its effort-level set — levels now drive
+// validation (intersection/fixed-effort), and fabricating them would
+// publish levels the target never advertised. Context/output/tools/
+// vision keep flowing through the fallback: those fields only feed
+// display and context gating, where a best-effort spec value beats an
+// empty one (pre-existing behavior, unchanged).
 func SpecFor(provider, model string) Meta {
 	e, ok := specIndex[provider+"/"+model]
+	exact := ok
 	if !ok {
 		e, ok = specIndex[model]
 	}
@@ -291,7 +302,7 @@ func SpecFor(provider, model string) Meta {
 	if e.maxOutput > 0 {
 		m.MaxOutput, m.MaxOutputSource = e.maxOutput, SourceSpec
 	}
-	if len(e.levels) > 0 {
+	if exact && len(e.levels) > 0 {
 		m.Levels, m.LevelsSource = cloneLevels(e.levels), SourceSpec
 	}
 	return m

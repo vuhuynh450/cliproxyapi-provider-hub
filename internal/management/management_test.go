@@ -122,6 +122,10 @@ func (f *fakeBackend) DeleteVirtualModel(alias string) error {
 	f.calls = append(f.calls, "routing:delete:"+alias)
 	return f.err
 }
+func (f *fakeBackend) PreviewVirtualModel(alias string, aliasSet bool, req RoutingAliasRequest) (map[string]any, error) {
+	f.calls = append(f.calls, "routing:preview:"+alias)
+	return f.view, f.err
+}
 func (f *fakeBackend) RoutingCandidateModels() ([]RoutingModel, error) {
 	f.calls = append(f.calls, "routing:models")
 	return f.routingModels, f.err
@@ -236,6 +240,7 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + RoutingAliasesPath:        "",
 		"PUT " + RoutingAliasesPath:         "",
 		"DELETE " + RoutingAliasesPath:      "",
+		"POST " + RoutingAliasesPreviewPath: "",
 		"GET " + RoutingModelsPath:          "",
 		"GET " + RoutingOpenCodePath:        "",
 		"GET " + UsageStatusPath:            "",
@@ -1151,6 +1156,37 @@ func TestRoutingEndpoints(t *testing.T) {
 		url.Values{"alias": {"ghost"}}, nil, b)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("DELETE 404: status = %d", resp.StatusCode)
+	}
+
+	// POST /routing/aliases/preview dry-runs a declaration: the alias
+	// comes from the body (create-shaped) or ?alias= (update-shaped);
+	// the backend's report is returned verbatim with 200.
+	b = newBackend()
+	b.view = map[string]any{"valid": true, "reasoning": map[string]any{"state": "ok"}}
+	resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPreviewPath, nil,
+		[]byte(`{"alias":"api-auto","reasoning_mode":"auto","targets":[{"model":"inst-a/m1"}]}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:preview:api-auto" {
+		t.Fatalf("preview: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	// ?alias= selects the update-shaped preview; missing alias → 400;
+	// non-POST → 405; the longer suffix must not be swallowed by
+	// /routing/aliases.
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPreviewPath,
+		url.Values{"alias": {"coding-auto"}}, []byte(`{"targets":[{"model":"inst-a/m1"}]}`), b)
+	if resp.StatusCode != http.StatusOK || b.calls[0] != "routing:preview:coding-auto" {
+		t.Fatalf("preview ?alias=: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodPost, base+RoutingAliasesPreviewPath, nil,
+		[]byte(`{"targets":[{"model":"m1"}]}`), b)
+	if resp.StatusCode != http.StatusBadRequest || len(b.calls) != 0 {
+		t.Fatalf("preview missing alias: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	b = newBackend()
+	resp = Handle(context.Background(), http.MethodGet, base+RoutingAliasesPreviewPath, nil, nil, b)
+	if resp.StatusCode != http.StatusMethodNotAllowed || len(b.calls) != 0 {
+		t.Fatalf("GET preview: status=%d calls=%v", resp.StatusCode, b.calls)
 	}
 
 	// GET /routing/aliases and the unknown /routing subpath behavior:

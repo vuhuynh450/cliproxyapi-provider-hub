@@ -61,6 +61,454 @@ func interceptRouting() config.Routing {
 	}
 }
 
+// metaCatalog is a catalog.Source that also implements Metadater —
+// the fixture behind reasoning-level interception tests.
+type metaCatalog struct {
+	models []string
+	meta   map[string]catalog.ModelInfo // "inst\x00upstream" -> ModelInfo
+}
+
+func (f *metaCatalog) Models(inst *config.Instance) []string {
+	if len(f.models) > 0 {
+		return append([]string(nil), f.models...)
+	}
+	return append([]string(nil), inst.Models...)
+}
+func (f *metaCatalog) Sync(config.Config) {}
+func (f *metaCatalog) Stop()              {}
+func (f *metaCatalog) ModelMeta(instID, upstream string) catalog.ModelInfo {
+	return f.meta[instID+"\x00"+upstream]
+}
+
+func thinkingInfo(id string, levels ...string) catalog.ModelInfo {
+	info := catalog.ModelInfo{ID: id, CapabilitiesKnown: true, LevelsKnown: true}
+	if len(levels) > 0 {
+		info.Thinking = &catalog.ThinkingSupport{Levels: levels}
+	}
+	return info
+}
+
+// reasoningService builds a service whose catalog serves verified
+// thinking levels for hub/m1 ([low high]) and hub/m2 ([high max]).
+func reasoningService(t *testing.T, routing config.Routing) (*Service, *metaCatalog) {
+	t.Helper()
+	cat := &metaCatalog{
+		meta: map[string]catalog.ModelInfo{
+			"cliproxy\x00m1": {
+				ID:                "cliproxy/m1",
+				CapabilitiesKnown: true,
+				LevelsKnown:       true,
+				ContextLength:     200000,
+				Thinking:          &catalog.ThinkingSupport{Levels: []string{"low", "high"}},
+			},
+			"cliproxy\x00m2": {
+				ID:                "cliproxy/m2",
+				CapabilitiesKnown: true,
+				LevelsKnown:       true,
+				ContextLength:     100000,
+				Thinking:          &catalog.ThinkingSupport{Levels: []string{"high", "max"}},
+			},
+		},
+	}
+	s := New(newFakeHost(t), "test", Options{Catalog: cat, SkipMint: true})
+	s.snap.Store(&snapshot{Config: config.Config{
+		Enabled: true,
+		Instances: map[string]*config.Instance{
+			"cliproxy": {
+				ID:      "cliproxy",
+				Adapter: "openai-chat",
+				BaseURL: "http://127.0.0.1:9901",
+				Keys:    []string{"k1"},
+				Models:  []string{"m1", "m2"},
+			},
+		},
+		Routing: routing,
+	}})
+	return s, cat
+}
+
+// reasoningRouting: an auto alias (m1∩m2 = [high]), a fixed alias
+// (effort high), a legacy-policy alias with no mode (unset → auto since
+// no overrides) and a legacy-override alias (unset + reasoning → legacy).
+func reasoningRouting() config.Routing {
+	return config.Routing{
+		Enabled: true,
+		VirtualModels: map[string]*config.VirtualModel{
+			"auto": {
+				Alias: "auto", Enabled: true,
+				Targets: []config.RouteTarget{
+					{Model: "cliproxy/m1", Enabled: true},
+					{Model: "cliproxy/m2", Enabled: true},
+				},
+			},
+			"fixed": {
+				Alias: "fixed", Enabled: true,
+				ReasoningMode: config.ReasoningModeFixed, FixedEffort: "high",
+				Targets: []config.RouteTarget{
+					{Model: "cliproxy/m1", Enabled: true},
+				},
+			},
+			"pol": {
+				Alias: "pol", Enabled: true, ContextPolicy: config.ContextPolicyAdaptive,
+				Targets: []config.RouteTarget{
+					{Model: "cliproxy/m1", Enabled: true},
+					{Model: "cliproxy/m2", Enabled: true},
+				},
+			},
+			"lgovr": {
+				Alias: "lgovr", Enabled: true,
+				Targets: []config.RouteTarget{
+					{Model: "cliproxy/m1", Reasoning: "low", Enabled: true},
+				},
+			},
+			"missing": {
+				Alias: "missing", Enabled: true,
+				Targets: []config.RouteTarget{
+					{Model: "cliproxy/m1", Enabled: true},
+					{Model: "cliproxy/ghost", Enabled: true},
+				},
+			},
+			"off": {
+				Alias: "off", Enabled: false,
+				Targets: []config.RouteTarget{{Model: "cliproxy/m1", Enabled: true}},
+			},
+		},
+	}
+}
+
+// interceptEntry decodes one data[] entry for assertions.
+func interceptEntry(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	var entry map[string]any
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		t.Fatalf("entry unmarshal: %v", err)
+	}
+	return entry
+}
+
+func capsOf(t *testing.T, entry map[string]any) map[string]any {
+	t.Helper()
+	caps, _ := entry["capabilities"].(map[string]any)
+	return caps
+}
+
+func levelsOf(t *testing.T, caps map[string]any) []string {
+	t.Helper()
+	raw, ok := caps["reasoning_levels"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		s, _ := v.(string)
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestInterceptReasoningLevels: auto aliases advertise the verified
+// intersection via capabilities.reasoning + reasoning_levels on both
+// list and detail shapes; fixed advertises only its configured effort;
+// legacy-override aliases never get levels; a missing-metadata alias
+// gets no reasoning keys at all; foreign entries stay byte-identical.
+func TestInterceptReasoningLevels(t *testing.T) {
+	s, _ := reasoningService(t, reasoningRouting())
+	foreign := `{"id":"foreign/model","object":"model","created":9,"owned_by":"other"}`
+	body := []byte(`{"object":"list","data":[` +
+		`{"id":"smart/auto","object":"model"},` +
+		`{"id":"smart/fixed","object":"model"},` +
+		`{"id":"smart/pol","object":"model"},` +
+		`{"id":"smart/lgovr","object":"model"},` +
+		`{"id":"smart/missing","object":"model"},` +
+		`{"id":"smart/off","object":"model"},` +
+		foreign +
+		`]}`)
+
+	out := s.InterceptResponse("model_list", "openai", body)
+	if out == nil {
+		t.Fatal("expected rewritten body")
+	}
+	_, entries := catalogEntries(t, out)
+	if len(entries) != 7 {
+		t.Fatalf("entries = %d, want 7", len(entries))
+	}
+
+	// auto: m1∩m2 = [high].
+	auto := interceptEntry(t, entries[0])
+	caps := capsOf(t, auto)
+	if caps["reasoning"] != true {
+		t.Fatalf("auto caps = %v", caps)
+	}
+	if got := levelsOf(t, caps); !equalStrs(got, []string{"high"}) {
+		t.Fatalf("auto levels = %v, want [high]", got)
+	}
+
+	// fixed: only the configured effort.
+	fx := interceptEntry(t, entries[1])
+	fcaps := capsOf(t, fx)
+	if fcaps["reasoning"] != true || !equalStrs(levelsOf(t, fcaps), []string{"high"}) {
+		t.Fatalf("fixed caps = %v", fcaps)
+	}
+
+	// policy alias (auto effective): levels + context metadata merge.
+	pol := interceptEntry(t, entries[2])
+	pcaps := capsOf(t, pol)
+	if pcaps["reasoning"] != true || !equalStrs(levelsOf(t, pcaps), []string{"high"}) {
+		t.Fatalf("pol caps = %v", pcaps)
+	}
+	if got := mustNumber(t, pol, "context_window"); got <= 0 {
+		t.Fatalf("pol lost context metadata: %v", pol)
+	}
+
+	// legacy-override alias: NO reasoning keys — the client cannot
+	// control per-target overrides (spec §4).
+	lg := interceptEntry(t, entries[3])
+	lcaps := capsOf(t, lg)
+	if _, ok := lcaps["reasoning"]; ok {
+		t.Fatalf("legacy alias advertised reasoning: %v", lcaps)
+	}
+	if _, ok := lcaps["reasoning_levels"]; ok {
+		t.Fatalf("legacy alias advertised reasoning_levels: %v", lcaps)
+	}
+
+	// missing-data auto alias: entry may still be rewritten for other
+	// reasons, but reasoning keys must be absent.
+	miss := interceptEntry(t, entries[4])
+	mcaps := capsOf(t, miss)
+	if _, ok := mcaps["reasoning"]; ok {
+		t.Fatalf("missing alias advertised reasoning: %v", mcaps)
+	}
+	if _, ok := mcaps["reasoning_levels"]; ok {
+		t.Fatalf("missing alias advertised reasoning_levels: %v", mcaps)
+	}
+
+	// disabled alias: untouched (not allowlisted) — byte-identical.
+	if string(entries[5]) != `{"id":"smart/off","object":"model"}` {
+		t.Fatalf("disabled alias entry changed: %s", entries[5])
+	}
+
+	// Foreign entry: byte-identical.
+	if !bytes.Equal(entries[6], json.RawMessage(foreign)) {
+		t.Fatalf("foreign entry changed: %s", entries[6])
+	}
+}
+
+// TestInterceptReasoningEviction: when the intersection loses its last
+// verified level (metadata refresh drops thinking), the reasoning keys
+// must disappear from the rewritten output — stale levels are never
+// served (spec §3.6). The test feeds the FIRST intercept's own output
+// back in as the next input: the stale keys the plugin itself wrote
+// must be evicted, not just absent-on-a-clean-body.
+func TestInterceptReasoningEviction(t *testing.T) {
+	s, cat := reasoningService(t, reasoningRouting())
+	body := []byte(`{"object":"list","data":[{"id":"smart/pol","object":"model"}]}`)
+
+	out := s.InterceptResponse("model_list", "openai", body)
+	if out == nil {
+		t.Fatal("expected rewrite with levels")
+	}
+	_, entries := catalogEntries(t, out)
+	caps := capsOf(t, interceptEntry(t, entries[0]))
+	if caps["reasoning"] != true || !equalStrs(levelsOf(t, caps), []string{"high"}) {
+		t.Fatalf("pre-eviction caps = %v", caps)
+	}
+
+	// Metadata refresh: m2 loses its thinking record entirely → the
+	// intersection degrades to missing_data and no levels are advertised.
+	// Feed the PREVIOUS output back in — the stale reasoning keys it
+	// carries must be removed, not survive because nothing new is added.
+	delete(cat.meta, "cliproxy\x00m2")
+	out = s.InterceptResponse("model_list", "openai", out)
+	if out == nil {
+		t.Fatal("expected rewrite (context metadata still advertised)")
+	}
+	_, entries = catalogEntries(t, out)
+	entry := interceptEntry(t, entries[0])
+	mcaps := capsOf(t, entry)
+	if _, ok := mcaps["reasoning"]; ok {
+		t.Fatalf("stale reasoning survived eviction: %v", mcaps)
+	}
+	if _, ok := mcaps["reasoning_levels"]; ok {
+		t.Fatalf("stale reasoning_levels survived eviction: %v", mcaps)
+	}
+	// Context metadata still flows — only the reasoning claim is gone.
+	if got := mustNumber(t, entry, "context_window"); got != 200000 {
+		t.Fatalf("context_window = %v, want 200000", got)
+	}
+}
+
+// TestInterceptReasoningEvictionEmptyMeta: an alias with NO other
+// advertised metadata (policy-less auto alias) still gets its stale
+// reasoning keys evicted — the meta.empty() shortcut must not skip the
+// cleanup (closeout §3). Foreign entries and unrelated capabilities
+// stay byte-identical.
+func TestInterceptReasoningEvictionEmptyMeta(t *testing.T) {
+	s, cat := reasoningService(t, reasoningRouting())
+	foreign := `{"id":"foreign/model","object":"model","capabilities":{"reasoning":true,"reasoning_levels":["low"],"other":1}}`
+	body := []byte(`{"object":"list","data":[` +
+		`{"id":"smart/auto","object":"model"},` +
+		foreign +
+		`]}`)
+
+	out := s.InterceptResponse("model_list", "openai", body)
+	if out == nil {
+		t.Fatal("expected rewrite with levels")
+	}
+	_, entries := catalogEntries(t, out)
+	acaps := capsOf(t, interceptEntry(t, entries[0]))
+	if acaps["reasoning"] != true || !equalStrs(levelsOf(t, acaps), []string{"high"}) {
+		t.Fatalf("pre-eviction auto caps = %v", acaps)
+	}
+
+	// Refresh: m2 loses its record -> auto's intersection degrades to
+	// missing_data; the alias has no policy metadata, so after eviction
+	// there is NOTHING left to advertise — the entry must still be
+	// rewritten (keys removed), not skipped by meta.empty().
+	delete(cat.meta, "cliproxy\x00m2")
+	out = s.InterceptResponse("model_list", "openai", out)
+	if out == nil {
+		t.Fatal("expected rewrite for reasoning-key eviction")
+	}
+	_, entries = catalogEntries(t, out)
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(entries))
+	}
+	auto := interceptEntry(t, entries[0])
+	acaps = capsOf(t, auto)
+	if _, ok := acaps["reasoning"]; ok {
+		t.Fatalf("stale reasoning survived empty-meta eviction: %v", acaps)
+	}
+	if _, ok := acaps["reasoning_levels"]; ok {
+		t.Fatalf("stale reasoning_levels survived empty-meta eviction: %v", acaps)
+	}
+	// The emptied capabilities object is dropped entirely.
+	if _, ok := auto["capabilities"]; ok {
+		t.Fatalf("empty capabilities object kept: %v", auto["capabilities"])
+	}
+	// Foreign entry: byte-identical — its own reasoning keys are not
+	// ours to touch.
+	if !bytes.Equal(entries[1], json.RawMessage(foreign)) {
+		t.Fatalf("foreign entry changed: %s", entries[1])
+	}
+}
+
+// TestInterceptReasoningEvictionFixedLosesLevel: a fixed alias whose
+// configured effort leaves the provable intersection stops advertising
+// reasoning_levels — and evicts keys a previous intercept wrote. Other
+// capability fields on the same entry survive.
+func TestInterceptReasoningEvictionFixedLosesLevel(t *testing.T) {
+	s, cat := reasoningService(t, reasoningRouting())
+	// smart/fixed carries fixed_effort=high over cliproxy/m1=[low high].
+	// Give the entry a pre-existing foreign capability to prove it is
+	// preserved through eviction.
+	body := []byte(`{"object":"list","data":[` +
+		`{"id":"smart/fixed","object":"model","capabilities":{"vision":true}}` +
+		`]}`)
+
+	out := s.InterceptResponse("model_list", "openai", body)
+	if out == nil {
+		t.Fatal("expected rewrite with fixed level")
+	}
+	_, entries := catalogEntries(t, out)
+	fcaps := capsOf(t, interceptEntry(t, entries[0]))
+	if fcaps["reasoning"] != true || !equalStrs(levelsOf(t, fcaps), []string{"high"}) {
+		t.Fatalf("pre-eviction fixed caps = %v", fcaps)
+	}
+	if fcaps["vision"] != true {
+		t.Fatalf("pre-existing capability lost: %v", fcaps)
+	}
+
+	// Refresh: m1 drops "high" -> intersection [low] no longer proves
+	// the fixed effort -> nothing may be published.
+	cat.meta["cliproxy\x00m1"] = catalog.ModelInfo{
+		ID: "cliproxy/m1", CapabilitiesKnown: true, LevelsKnown: true,
+		ContextLength: 200000,
+		Thinking:      &catalog.ThinkingSupport{Levels: []string{"low"}},
+	}
+	out = s.InterceptResponse("model_list", "openai", out)
+	if out == nil {
+		t.Fatal("expected rewrite for fixed-level eviction")
+	}
+	_, entries = catalogEntries(t, out)
+	fentry := interceptEntry(t, entries[0])
+	fcaps = capsOf(t, fentry)
+	if _, ok := fcaps["reasoning"]; ok {
+		t.Fatalf("stale fixed reasoning survived: %v", fcaps)
+	}
+	if _, ok := fcaps["reasoning_levels"]; ok {
+		t.Fatalf("stale fixed reasoning_levels survived: %v", fcaps)
+	}
+	if fcaps["vision"] != true {
+		t.Fatalf("unrelated capability evicted: %v", fcaps)
+	}
+}
+
+// TestInterceptReasoningEvictionDetail: the detail-object path applies
+// the same eviction — including the case where the alias has no other
+// metadata to advertise (meta.empty() must not skip cleanup).
+func TestInterceptReasoningEvictionDetail(t *testing.T) {
+	s, cat := reasoningService(t, reasoningRouting())
+	detail := []byte(`{"id":"smart/auto","object":"model"}`)
+
+	out := s.InterceptResponse("model_list", "openai", detail)
+	if out == nil {
+		t.Fatal("expected detail rewrite with levels")
+	}
+	var d map[string]any
+	if err := json.Unmarshal(out, &d); err != nil {
+		t.Fatalf("detail unmarshal: %v", err)
+	}
+	if capsOf(t, d)["reasoning"] != true {
+		t.Fatalf("pre-eviction detail caps = %v", d["capabilities"])
+	}
+
+	delete(cat.meta, "cliproxy\x00m2")
+	out = s.InterceptResponse("model_list", "openai", out)
+	if out == nil {
+		t.Fatal("expected detail rewrite for eviction (meta.empty bypass)")
+	}
+	var d2 map[string]any
+	if err := json.Unmarshal(out, &d2); err != nil {
+		t.Fatalf("detail unmarshal: %v", err)
+	}
+	dcaps := capsOf(t, d2)
+	if _, ok := dcaps["reasoning"]; ok {
+		t.Fatalf("stale detail reasoning survived: %v", dcaps)
+	}
+	if _, ok := dcaps["reasoning_levels"]; ok {
+		t.Fatalf("stale detail reasoning_levels survived: %v", dcaps)
+	}
+	if _, ok := d2["capabilities"]; ok {
+		t.Fatalf("empty capabilities kept on detail: %v", d2["capabilities"])
+	}
+}
+
+// TestInterceptReasoningDetail: the detail-object path injects the same
+// reasoning contract for an allowlisted alias id.
+func TestInterceptReasoningDetail(t *testing.T) {
+	s, _ := reasoningService(t, reasoningRouting())
+	out := s.InterceptResponse("model_list", "openai",
+		[]byte(`{"id":"smart/auto","object":"model"}`))
+	if out == nil {
+		t.Fatal("expected rewritten detail")
+	}
+	var detail map[string]any
+	if err := json.Unmarshal(out, &detail); err != nil {
+		t.Fatalf("detail unmarshal: %v", err)
+	}
+	caps := capsOf(t, detail)
+	if caps["reasoning"] != true || !equalStrs(levelsOf(t, caps), []string{"high"}) {
+		t.Fatalf("detail caps = %v", caps)
+	}
+	// A legacy-override alias detail carries no reasoning keys.
+	out = s.InterceptResponse("model_list", "openai",
+		[]byte(`{"id":"smart/lgovr","object":"model"}`))
+	if out != nil {
+		// lgovr has no policy metadata and no levels → nothing to inject.
+		t.Fatalf("legacy detail = %s, want nil", out)
+	}
+}
+
 // catalogEntries splits a list body back into the top-level envelope and
 // the raw data[] entries for byte-level comparison.
 func catalogEntries(t *testing.T, body []byte) (map[string]json.RawMessage, []json.RawMessage) {
@@ -145,8 +593,15 @@ func TestInterceptModelList(t *testing.T) {
 	if caps["function_calling"] != true || caps["tool_choice"] != true {
 		t.Fatalf("capabilities = %v, want function_calling+tool_choice", virtual["capabilities"])
 	}
-	if _, ok := caps["reasoning"]; ok {
-		t.Fatal("reasoning advertised without levels")
+	// vhcoding is an auto-mode alias: its targets resolve spec-verified
+	// levels (devin/swe-2-1 ∩ commandcode/deepseek-v4.1-flash =
+	// [low high max]), so reasoning + reasoning_levels are advertised.
+	if caps["reasoning"] != true {
+		t.Fatalf("auto alias missing reasoning capability: %v", caps)
+	}
+	if lv, _ := caps["reasoning_levels"].([]any); len(lv) != 3 ||
+		lv[0] != "low" || lv[1] != "high" || lv[2] != "max" {
+		t.Fatalf("reasoning_levels = %v, want [low high max]", caps["reasoning_levels"])
 	}
 	// Untouched fields of the virtual entry survive the rewrite.
 	if virtual["owned_by"] != "provider-hub" || virtual["created"] != float64(1) {

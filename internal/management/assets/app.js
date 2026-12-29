@@ -701,6 +701,44 @@ var I18N = {
     "rt.reasoningDefault": "Default",
     "rt.reasoningModelHint": "Follows the selected model. An unsupported effort was reset to Default.",
     "rt.reasoningPickModel": "Pick a model first.",
+    "rt.reason.section": "Reasoning mode",
+    "rt.reason.mode": "Reasoning mode",
+    "rt.reason.modeUnset": "Default — keep current behavior",
+    "rt.reason.modeAuto": "Auto — shared levels",
+    "rt.reason.modeFixed": "Fixed — one level",
+    "rt.reason.modeHint": "Auto exposes only the reasoning levels every enabled target supports; Fixed pins a single level. Unset keeps per-target overrides (legacy).",
+    "rt.reason.modeUnsetAuto": "Default — effective Auto",
+    "rt.reason.modeUnsetLegacy": "Default — effective Legacy",
+    "rt.reason.fixed": "Fixed effort",
+    "rt.reason.fixedHint": "Only levels shared by every enabled target are selectable.",
+    "rt.reason.fixedNone": "No shared level yet — fix the targets below.",
+    "rt.reason.fixedDisabled": "Pick Fixed mode to choose a level.",
+    "rt.reason.errInvalid": "This level is not in the current shared set — pick a valid level.",
+    "rt.reason.legacyWarn": "Per-target reasoning overrides are set but will be ignored under this mode — remove them or switch back to Default (legacy).",
+    "rt.reason.clearOverrides": "Clear overrides",
+    "rt.reason.legacyBadge": "Legacy",
+    "rt.reason.perTargetWarn": "per-target overrides",
+    "rt.reason.legacyTitle": "Legacy mode: per-target reasoning overrides are applied — levels are not shared across targets.",
+    "rt.reason.previewTitle": "Reasoning preview",
+    "rt.reason.previewLoading": "Computing…",
+    "rt.reason.previewUnavailable": "Preview unavailable — the server does not support it yet or the request failed.",
+    "rt.reason.previewNoTargets": "No enabled targets — nothing to intersect.",
+    "rt.reason.shared": "Shared levels",
+    "rt.reason.sharedNone": "No shared levels",
+    "rt.reason.targets": "Per target",
+    "rt.reason.state.ok": "ok",
+    "rt.reason.state.missing_data": "missing metadata",
+    "rt.reason.state.unsupported": "unsupported",
+    "rt.reason.state.empty_intersection": "no shared level",
+    "rt.reason.state.no_targets": "no targets",
+    "rt.reason.missingCount": "missing metadata on {n} target(s)",
+    "rt.reason.levelsOf": "Levels: {list}",
+    "rt.reason.levelsUnknown": "Levels unknown",
+    "rt.reason.levelsMissing": "Metadata missing",
+    "rt.reason.levelsUnsupported": "No effort levels",
+    "rt.reason.levelsNotShared": "Not in the shared set",
+    "rt.reason.levelsFixed": "Fixed level",
+    "rt.reason.levelsIn": "Shared",
     "rt.targetEnabled": "Enabled",
     "rt.moveUp": "Move target up",
     "rt.moveDown": "Move target down",
@@ -1363,6 +1401,44 @@ var I18N = {
     "rt.reasoningDefault": "Mặc định",
     "rt.reasoningModelHint": "Theo model đã chọn. Mức không được hỗ trợ đã đặt lại về Mặc định.",
     "rt.reasoningPickModel": "Chọn model trước.",
+    "rt.reason.section": "Chế độ reasoning",
+    "rt.reason.mode": "Chế độ reasoning",
+    "rt.reason.modeUnset": "Mặc định — giữ hành vi hiện tại",
+    "rt.reason.modeAuto": "Auto — mức chung",
+    "rt.reason.modeFixed": "Fixed — một mức cố định",
+    "rt.reason.modeHint": "Auto chỉ công bố các mức reasoning mà mọi target đang bật đều hỗ trợ; Fixed ghim một mức duy nhất. Mặc định giữ override theo từng target (legacy).",
+    "rt.reason.modeUnsetAuto": "Mặc định — hiệu lực Auto",
+    "rt.reason.modeUnsetLegacy": "Mặc định — hiệu lực Legacy",
+    "rt.reason.fixed": "Mức cố định",
+    "rt.reason.fixedHint": "Chỉ chọn được mức chung của mọi target đang bật.",
+    "rt.reason.fixedNone": "Chưa có mức chung — kiểm tra các target bên dưới.",
+    "rt.reason.fixedDisabled": "Chọn chế độ Fixed để chọn mức.",
+    "rt.reason.errInvalid": "Mức này không nằm trong tập chung hiện tại — hãy chọn mức hợp lệ.",
+    "rt.reason.legacyWarn": "Đang có override reasoning theo target nhưng sẽ không còn tác dụng ở chế độ này — xóa override hoặc quay về Mặc định (legacy).",
+    "rt.reason.clearOverrides": "Xóa override",
+    "rt.reason.legacyBadge": "Legacy",
+    "rt.reason.perTargetWarn": "override theo target",
+    "rt.reason.legacyTitle": "Chế độ legacy: override reasoning theo từng target được áp dụng — mức không dùng chung giữa các target.",
+    "rt.reason.previewTitle": "Xem trước reasoning",
+    "rt.reason.previewLoading": "Đang tính…",
+    "rt.reason.previewUnavailable": "Không xem trước được — server chưa hỗ trợ hoặc request lỗi.",
+    "rt.reason.previewNoTargets": "Không có target đang bật — không có gì để giao.",
+    "rt.reason.shared": "Mức chung",
+    "rt.reason.sharedNone": "Không có mức chung",
+    "rt.reason.targets": "Theo từng target",
+    "rt.reason.state.ok": "ok",
+    "rt.reason.state.missing_data": "thiếu metadata",
+    "rt.reason.state.unsupported": "không hỗ trợ",
+    "rt.reason.state.empty_intersection": "không có mức chung",
+    "rt.reason.state.no_targets": "không có target",
+    "rt.reason.missingCount": "thiếu metadata ở {n} target",
+    "rt.reason.levelsOf": "Mức: {list}",
+    "rt.reason.levelsUnknown": "Chưa rõ mức",
+    "rt.reason.levelsMissing": "Thiếu metadata",
+    "rt.reason.levelsUnsupported": "Không có mức effort",
+    "rt.reason.levelsNotShared": "Không nằm trong tập chung",
+    "rt.reason.levelsFixed": "Mức cố định",
+    "rt.reason.levelsIn": "Chung",
     "rt.targetEnabled": "Bật",
     "rt.moveUp": "Đưa target lên",
     "rt.moveDown": "Đưa target xuống",
@@ -5608,6 +5684,62 @@ function aliasCard(vm, rt) {
     adv.title = rtAdvertisedTitle(vm);
     ctxMeta.appendChild(adv);
   }
+  // Reasoning mode (Auto/Fixed/Legacy) + shared-level chips. Absent fields
+  // mean an older backend — nothing renders then.
+  var rbInfo = rtReasonBadgeInfo(vm);
+  if (rbInfo) {
+    var rb = el("span", rbInfo.cls, rbInfo.label);
+    rb.title = rbInfo.title;
+    ctxMeta.appendChild(rb);
+    if (rbInfo.mode === "fixed" && vm.fixed_effort) {
+      var fx = rtReasonLevelChip(String(vm.fixed_effort), { fixed: true });
+      ctxMeta.appendChild(fx);
+    } else {
+      var rState = vm.reasoning && typeof vm.reasoning === "object"
+        ? rtReasonStateKey(vm.reasoning.state) : "";
+      var sharedLvls = rtReasonLevelsShared(vm);
+      if (rState === "ok" && sharedLvls.length) {
+        var lvWrap = el("span", "rt-lvls");
+        sharedLvls.forEach(function(lv) {
+          lvWrap.appendChild(rtReasonLevelChip(lv));
+        });
+        ctxMeta.appendChild(lvWrap);
+      } else if (rState && rState !== "ok") {
+        // Non-ok states surface the reason instead of a level list — the
+        // admin sees WHY the intersection collapsed without opening the
+        // drawer. Warning tone, full text in the tooltip.
+        var st = el("span", "badge soft rt-rbadge rt-rbadge-warn",
+          rtReasonStateLabel(vm.reasoning));
+        st.title = rtReasonStateTitle(vm.reasoning);
+        ctxMeta.appendChild(st);
+      }
+    }
+    // Legacy mode with live per-target overrides: warn that levels are not
+    // shared (spec §4 — the warning must be visible on the card). Auto/Fixed
+    // modes make overrides inert, which the form warns about instead.
+    if (rbInfo.mode === "legacy") {
+      var hasOvr = targets.some(function(tg) {
+        return tg && typeof tg.reasoning === "string" &&
+          tg.reasoning.trim() !== "";
+      });
+      if (hasOvr) {
+        var lw = el("span", "badge soft rt-rbadge rt-rbadge-warn",
+          t("rt.reason.perTargetWarn"));
+        lw.title = t("rt.reason.legacyTitle");
+        ctxMeta.appendChild(lw);
+      }
+    }
+    // Alias-level reasoning warnings from the API ride the same row.
+    var rw = Array.isArray(vm.reasoning_warnings)
+      ? vm.reasoning_warnings.filter(function(w) {
+          return typeof w === "string" && w.trim() !== "";
+        }) : [];
+    rw.forEach(function(w) {
+      var wc = el("span", "chip-id rt-lvl rt-lvl-out", w);
+      wc.title = w;
+      ctxMeta.appendChild(wc);
+    });
+  }
   // Capability policy is a separate gate (legacy|safe|adaptive). Older
   // backends omit it — then the whole badge disappears instead of
   // advertising an assumed "legacy".
@@ -5717,6 +5849,11 @@ function aliasCard(vm, rt) {
       t(i === 0 ? "rt.role.primary" : "rt.role.fallback")));
     if (tgt.provider) meta.appendChild(el("span", "rt-prov", rtProvName(String(tgt.provider))));
     if (tgt.reasoning) meta.appendChild(el("span", "chip-id", String(tgt.reasoning)));
+    // This target's own reasoning levels — absent on old backends. Levels
+    // outside the shared intersection are dimmed+struck so the admin sees
+    // which level each target costs; "?" marks missing metadata.
+    var tgtLvls = rtReasonTargetLevels(tgt, vm);
+    if (tgtLvls) meta.appendChild(tgtLvls);
     // Resolved context metadata stays factual per target (no eligibility
     // claim). Legacy aliases have no gate, so only advertise it on gated
     // policies where the value actually drives routing.
@@ -6176,6 +6313,12 @@ function rtRow(target, idx) {
     if (box.children.length > 1) { box.removeChild(row); rtRenumber(box); }
     else { model.value = ""; rtSyncReason(row, "", false); mclear.classList.remove("vis"); }
     routeState.dirty = true;
+    // Structural row mutations feed the live preview + warnings exactly
+    // like rtMoveRow/rtAddRow do — otherwise deleting the last override
+    // leaves a stale legacy→auto verdict until the next edit.
+    rtSyncReasoningMode();
+    rtRenderReasonWarn();
+    rtSchedulePreview();
   });
   top.appendChild(mv); top.appendChild(rm);
   row.appendChild(top);
@@ -6253,6 +6396,11 @@ function rtRow(target, idx) {
     rtSyncReason(row, "", false);
     model.focus();
     routeState.dirty = true;
+    // Clearing the model can drop the row's reasoning override — refresh
+    // the live preview + warnings like every other field edit does.
+    rtSyncReasoningMode();
+    rtRenderReasonWarn();
+    rtSchedulePreview();
   });
   var metaChanged = function(input) {
     routeState.dirty = true;
@@ -6316,6 +6464,574 @@ function rtMoveRow(row, dir) {
     box.insertBefore(row.nextElementSibling, row);
   rtRenumber(box);
   routeState.dirty = true;
+  rtSchedulePreview();
+}
+
+/* ---------- reasoning mode (alias-level Auto/Fixed/Legacy) ----------
+   Contract: GET /routing virtual_models entries may carry reasoning_mode
+   (effective "auto"|"fixed"|"legacy"), reasoning_mode_configured (raw,
+   "" = unset), fixed_effort, reasoning {state, levels, reason, targets[]}
+   and reasoning_warnings. Older backends omit all of it — every consumer
+   below degrades to "no reasoning UI" when the contract is absent. */
+function rtHasReasoningContract(vm) {
+  return !!vm && (vm.reasoning != null || vm.reasoning_mode != null);
+}
+// Form select value: "" (unset/default), "auto" or "fixed". Anything else
+// the API might send is treated as unset so the form never invents a mode.
+function rtReasonModeOf(v) {
+  var s = String(v == null ? "" : v).trim().toLowerCase();
+  return (s === "auto" || s === "fixed") ? s : "";
+}
+// Effective mode for display: the API's effective value wins; a configured
+// value is the fallback; "" means the contract did not say (treated auto).
+function rtReasonEffectiveMode(vm) {
+  var m = String(vm && vm.reasoning_mode || "").trim().toLowerCase();
+  if (m === "auto" || m === "fixed" || m === "legacy") return m;
+  var c = rtReasonModeOf(vm && vm.reasoning_mode_configured);
+  return c || "auto";
+}
+// Mode badge info for the card meta row — null when the contract is absent.
+function rtReasonBadgeInfo(vm) {
+  if (!rtHasReasoningContract(vm)) return null;
+  var eff = rtReasonEffectiveMode(vm);
+  var configured = rtReasonModeOf(vm && vm.reasoning_mode_configured);
+  var cls = "badge soft rt-rbadge";
+  var label, title;
+  if (eff === "fixed") {
+    label = t("rt.reason.modeFixed");
+    title = t("rt.reason.modeFixed") + (vm.fixed_effort
+      ? " · " + String(vm.fixed_effort) : "");
+  } else if (eff === "legacy") {
+    cls += " rt-rbadge-warn";
+    label = t("rt.reason.legacyBadge");
+    title = t("rt.reason.legacyTitle");
+  } else {
+    label = configured === "auto"
+      ? t("rt.reason.modeAuto") : t("rt.reason.modeUnsetAuto");
+    title = configured === "auto"
+      ? t("rt.reason.modeAuto")
+      : t("rt.reason.modeUnsetAuto") + " — " + t("rt.reason.modeHint");
+  }
+  return { cls: cls, label: label, title: title, mode: eff };
+}
+// Localized state label for one reasoning state; the API's reason text is
+// appended separately by rtReasonStateTitle.
+function rtReasonStateKey(state) {
+  var s = String(state == null ? "" : state).trim();
+  return (s === "ok" || s === "missing_data" || s === "unsupported" ||
+    s === "empty_intersection" || s === "no_targets") ? s : "";
+}
+function rtReasonMissingCount(reasoning) {
+  var ts = reasoning && Array.isArray(reasoning.targets) ? reasoning.targets : [];
+  var n = 0;
+  for (var i = 0; i < ts.length; i++) {
+    var st = ts[i] && ts[i].state;
+    if (st === "missing_data" || st === "") n++;
+  }
+  return n;
+}
+// Compact one-line state text for the card badge (state + reason tail).
+function rtReasonStateLabel(reasoning) {
+  var r = reasoning || {};
+  var key = rtReasonStateKey(r.state);
+  var label = "";
+  if (key === "missing_data") {
+    var n = rtReasonMissingCount(r);
+    label = n > 0 ? t("rt.reason.missingCount", { n: n })
+      : t("rt.reason.state.missing_data");
+  } else if (key) {
+    label = t("rt.reason.state." + key);
+  }
+  var reason = String(r.reason || "").replace(/\s+/g, " ").trim();
+  if (reason) label = label ? label + " — " + reason : reason;
+  return label;
+}
+// Full tooltip for a state badge: state label plus the API reason verbatim.
+function rtReasonStateTitle(reasoning) {
+  var r = reasoning || {};
+  var parts = [];
+  var key = rtReasonStateKey(r.state);
+  if (key) parts.push(t("rt.reason.state." + key));
+  var reason = String(r.reason || "").replace(/\s+/g, " ").trim();
+  if (reason) parts.push(reason);
+  return parts.join(" — ");
+}
+// Shared intersection levels of an alias (only meaningful when state ok).
+function rtReasonLevelsShared(vm) {
+  var r = vm && vm.reasoning;
+  if (!r || typeof r !== "object") return [];
+  if (rtReasonStateKey(r.state) !== "ok") return [];
+  return Array.isArray(r.levels) ? r.levels.filter(function(l) {
+    return typeof l === "string" && l.trim() !== "";
+  }) : [];
+}
+function rtReasonLevelChip(level, opts) {
+  opts = opts || {};
+  var c = el("span", "chip-id rt-lvl" +
+    (opts.out ? " rt-lvl-out" : "") + (opts.fixed ? " rt-lvl-fixed" : ""),
+    String(level));
+  var tip = [];
+  if (opts.fixed) tip.push(t("rt.reason.levelsFixed"));
+  if (opts.out) tip.push(t("rt.reason.levelsNotShared"));
+  if (opts.title) tip.push(String(opts.title));
+  if (tip.length) c.title = tip.join(" — ");
+  return c;
+}
+// One target's own reasoning levels as compact chips. Returns null when the
+// payload carries no per-target reasoning data (old backend). State
+// missing_data shows a "?" chip; unsupported shows nothing (confirmed
+// negative); ok shows chips, levels outside the shared set dimmed+struck
+// when the alias mode is auto.
+function rtReasonTargetLevels(tgt, vm) {
+  if (!rtHasReasoningContract(vm) || !tgt) return null;
+  var state = String(tgt.reasoning_state || "").trim();
+  var levels = Array.isArray(tgt.reasoning_levels)
+    ? tgt.reasoning_levels.filter(function(l) {
+        return typeof l === "string" && l.trim() !== "";
+      }) : null;
+  if (!state && !levels) return null; // backend predates per-target fields
+  var shared = rtReasonLevelsShared(vm);
+  var mode = rtReasonEffectiveMode(vm);
+  var box = el("span", "rt-lvls");
+  if (state === "missing_data" || (state === "" && !levels)) {
+    var q = el("span", "chip-id rt-lvl rt-lvl-q", "?");
+    q.title = t("rt.reason.levelsMissing");
+    box.appendChild(q);
+    return box;
+  }
+  if (state === "unsupported") {
+    var u = el("span", "chip-id rt-lvl rt-lvl-out", "—");
+    u.title = t("rt.reason.levelsUnsupported");
+    box.appendChild(u);
+    return box;
+  }
+  if (!levels || !levels.length) return null;
+  var fixed = String(vm.fixed_effort || "").trim();
+  levels.forEach(function(lv) {
+    var out = mode === "auto" && shared.length > 0 && shared.indexOf(lv) < 0;
+    box.appendChild(rtReasonLevelChip(lv, {
+      out: out,
+      fixed: mode === "fixed" && fixed !== "" && lv === fixed
+    }));
+  });
+  return box;
+}
+
+/* ---------- reasoning preview (POST /routing/aliases/preview) ----------
+   Live "what would the shared levels be" while editing — never persisted.
+   A sequence counter drops stale responses: only the newest request may
+   repaint the panel. */
+var rtReasonSeq = 0;
+var rtReasonTimer = null;
+var rtReasonState = { status: "idle", data: null }; // idle|loading|ok|error
+
+// Live "would-be" effective mode of the form: explicit selection wins;
+// unset resolves like the backend — any per-target reasoning override on
+// the CURRENT rows means legacy, otherwise auto. routeEditVm is only the
+// fallback for a form with no rows at all.
+function rtFormReasoningEffective() {
+  var modeEl = $("rReasonMode");
+  var sel = modeEl ? rtReasonModeOf(modeEl.value) : "";
+  if (sel) return sel;
+  var rows = $("rtRows") ? $("rtRows").querySelectorAll(".rt-trow") : [];
+  for (var i = 0; i < rows.length; i++) {
+    var rs = rows[i].querySelector(".rt-f-reason");
+    if (rs && rs.value) return "legacy";
+  }
+  if (routeState.mode === "edit" && routeEditVm && !rows.length)
+    return rtReasonEffectiveMode(routeEditVm);
+  return "auto";
+}
+// The reasoning_mode/fixed_effort the form's save AND preview must agree
+// on. Explicit auto/fixed selections ride verbatim. An UNSET selection
+// sends "" — on create the backend derives legacy/auto from the targets;
+// on edit "" CLEARS the stored mode back to unset and the alias derives
+// legacy/auto from the override rows. This is deliberate (PROMPT §4): an
+// edit of an unrelated field must NEVER convert a legacy alias to
+// explicit auto — the per-target overrides stay live because the stored
+// mode stays unset. (An earlier revision resolved unset edits to the
+// effective mode, which persisted "auto" and killed the overrides — the
+// oracle's closeout blocker B1.) A stored-fixed alias never takes this
+// path because openRouteForm initializes the select to "fixed".
+function rtReasonSaveMode() {
+  var sel = rtReasonModeOf($("rReasonMode") && $("rReasonMode").value);
+  if (sel) return { mode: sel, fixed: sel === "fixed"
+    ? String($("rFixedEffort") && $("rFixedEffort").value || "") : "" };
+  return { mode: "", fixed: "" };
+}
+// The preview body mirrors the save payload so the server computes exactly
+// what a save would publish — rtReasonSaveMode is the shared resolver, so
+// an unset edit selection previews the same effective mode submitRoute
+// will store (never ""-as-keep vs ""-as-clear divergence).
+function rtReasonPreviewPayload() {
+  var isEdit = routeState.mode === "edit" && !!routeState.alias;
+  var rm = rtReasonSaveMode();
+  var ctx = rtCtxFormValues();
+  var body = {
+    alias: isEdit
+      ? String(routeState.alias || "") : String($("rAlias").value || "").trim(),
+    display_name: String($("rName").value || "").trim(),
+    enabled: !!($("rEnabled") && $("rEnabled").checked),
+    context_policy: ctx.policy,
+    context_window: ctx.window,
+    targets: collectRouteTargets(),
+    reasoning_mode: rm.mode
+  };
+  // fixed_effort only rides along when the mode resolves to fixed —
+  // mirrors submitRoute (and avoids clearing a stored effort under
+  // auto/legacy resolutions).
+  if (rm.mode === "fixed") body.fixed_effort = rm.fixed;
+  // output_budget only rides under custom — mirroring submitRoute, where it
+  // stays out of the patch off custom so a stored budget survives. Without
+  // it an update-shaped preview falls back to the STORED budget and can
+  // disagree with what a save would validate (window >= budget).
+  if (ctx.policy === "custom") body.output_budget = ctx.budget;
+  return body;
+}
+// Cheap fingerprint of everything the preview depends on — a response that
+// arrives after the form drifted is discarded even when it is the newest
+// request (the user typed during the round-trip).
+function rtReasonSnapshot() {
+  var snap = {
+    alias: $("rAlias") ? $("rAlias").value : "",
+    name: $("rName") ? $("rName").value : "",
+    mode: $("rReasonMode") ? $("rReasonMode").value : "",
+    fixed: $("rFixedEffort") ? $("rFixedEffort").value : "",
+    enabled: $("rEnabled") ? $("rEnabled").checked : true,
+    policy: $("rContextPolicy") ? $("rContextPolicy").value : "",
+    // The budget now rides the preview payload — fingerprint it too or a
+    // response computed before a budget edit would still apply.
+    budget: rtParsePositiveInt($("rOutputBudget") && $("rOutputBudget").value),
+    rows: []
+  };
+  var rows = $("rtRows") ? $("rtRows").querySelectorAll(".rt-trow") : [];
+  for (var i = 0; i < rows.length; i++) {
+    var q = function(sel) {
+      var n = rows[i].querySelector(sel);
+      return n ? (n.type === "checkbox" ? n.checked : n.value) : "";
+    };
+    snap.rows.push([q(".rt-f-model"), q(".rt-f-prov"), q(".rt-f-reason"),
+      q(".rt-f-enabled"), q(".rt-f-ctxwin"), q(".rt-f-maxout")]);
+  }
+  return JSON.stringify(snap);
+}
+function rtSchedulePreview() {
+  if (rtReasonTimer) clearTimeout(rtReasonTimer);
+  rtReasonTimer = setTimeout(rtRunPreview, 400);
+}
+function rtRunPreview() {
+  rtReasonTimer = null;
+  if (!routeDrawerOpen()) return;
+  var seq = ++rtReasonSeq;
+  var snap = rtReasonSnapshot();
+  // A create-shaped preview needs a concrete alias for the backend's
+  // existence rules — but the name is irrelevant to the level
+  // intersection, and a placeholder can collide with a real alias.
+  // Skip the request until the user types one; edits always carry
+  // routeState.alias via ?alias=.
+  var isEdit = routeState.mode === "edit" && routeState.alias;
+  var payload = rtReasonPreviewPayload();
+  if (!isEdit && !payload.alias) {
+    rtReasonState = { status: "idle", data: null };
+    rtRenderPreview();
+    return;
+  }
+  rtReasonState = { status: "loading", data: null };
+  rtRenderPreview();
+  var url = "/routing/aliases/preview" +
+    (isEdit ? "?alias=" + encodeURIComponent(routeState.alias) : "");
+  api(url, {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }).then(function(r) {
+    if (seq !== rtReasonSeq || !routeDrawerOpen() ||
+        rtReasonSnapshot() !== snap) return; // stale request or stale form
+    rtReasonState = { status: "ok", data: r || {} };
+    rtRenderPreview();
+    rtSyncFixedEffort();
+  }).catch(function(e) {
+    if (seq !== rtReasonSeq || !routeDrawerOpen() ||
+        rtReasonSnapshot() !== snap) return;
+    if (isAuthErr(e)) return;
+    // A backend without the endpoint (404) or any network failure: show a
+    // soft "unavailable" note — the form stays fully usable.
+    rtReasonState = { status: "error", data: null };
+    rtRenderPreview();
+  });
+}
+var routeEditVm = null; // vm being edited — drives unset-mode preview labels
+
+// Rebuild the Fixed-effort select from the latest preview: enabled only
+// when mode=fixed AND the preview reports a usable level list; otherwise
+// disabled with an explanatory title. The current pick survives while it
+// stays valid; an out-of-set stored value is kept as an extra option so a
+// save-time 400 can point at it instead of silently dropping it.
+// Preferred fixed effort for the CURRENT form session: the stored value
+// when opening an edit. openRouteForm cannot write it into the select
+// directly — the select has no options until the first preview repopulates
+// it, and an out-of-options assignment is silently swallowed by the DOM —
+// so the value is parked here and claimed by rtSyncFixedEffort once.
+var rtFixedEffortPreferred = "";
+function rtSyncFixedEffort() {
+  var sel = $("rFixedEffort");
+  if (!sel) return;
+  var wrap = $("rFixedWrap");
+  var modeEl = $("rReasonMode");
+  var mode = modeEl ? rtReasonModeOf(modeEl.value) : "";
+  var fixed = mode === "fixed";
+  if (wrap) wrap.classList.toggle("hidden", !fixed);
+  if (!fixed) { sel.disabled = true; return; }
+  var levels = [];
+  var st = rtReasonState;
+  var rr = st.status === "ok" && st.data && st.data.reasoning;
+  if (rr && rtReasonStateKey(rr.state) === "ok" &&
+      Array.isArray(rr.levels)) {
+    levels = rr.levels.filter(function(l) {
+      return typeof l === "string" && l.trim() !== "";
+    });
+  }
+  var cur = sel.value;
+  // The parked form-session value wins over the select's transient state
+  // exactly once (the swallow it compensates for leaves cur === ""). A
+  // manual user change clears the park (see the rFixedEffort listener)
+  // so a late claim can never overwrite a deliberate choice.
+  if (!cur && rtFixedEffortPreferred) {
+    cur = rtFixedEffortPreferred;
+    rtFixedEffortPreferred = "";
+  }
+  clear(sel);
+  if (!levels.length) {
+    sel.disabled = true;
+    var o = document.createElement("option");
+    o.value = ""; o.textContent = t("rt.reason.fixedNone");
+    sel.appendChild(o);
+    // A stored fixed_effort survives as an extra (invalid) option — the
+    // save would 400 on it anyway, hiding it would silently drop config.
+    if (cur) {
+      var kept = document.createElement("option");
+      kept.value = cur; kept.textContent = cur + " ⚠";
+      sel.appendChild(kept);
+      sel.value = cur;
+    } else {
+      sel.value = "";
+    }
+    sel.title = t("rt.reason.fixedNone");
+    return;
+  }
+  levels.forEach(function(lv) {
+    var op = document.createElement("option");
+    op.value = lv; op.textContent = lv;
+    sel.appendChild(op);
+  });
+  // A stored/current effort outside the shared set stays visible (marked
+  // invalid) — the save would 400 anyway, better shown than hidden.
+  if (cur && levels.indexOf(cur) < 0) {
+    var extra = document.createElement("option");
+    extra.value = cur; extra.textContent = cur + " ⚠";
+    sel.appendChild(extra);
+    sel.value = cur;
+  } else {
+    sel.value = levels.indexOf(cur) >= 0 ? cur : levels[0];
+  }
+  sel.disabled = false;
+  sel.removeAttribute("title");
+}
+// Per-target override conflict + legacy→auto/fixed migration warning.
+// Rendered inside the reasoning section so it is impossible to miss before
+// saving; the "Clear overrides" button resets only the reasoning selects.
+function rtRenderReasonWarn() {
+  var box = $("rtReasonWarn");
+  if (!box) return;
+  clear(box);
+  // Per-target overrides are inert whenever the mode that would APPLY
+  // after save is auto or fixed — an explicit selection, or the derived
+  // mode of an unset selection whose form rows carry no overrides
+  // (auto). A legacy derivation keeps overrides live, so only that case
+  // skips the warning. (Uses the effective mode, not the wire value:
+  // unset edits save "" yet derive legacy/auto from the rows.)
+  var chosen = rtFormReasoningEffective();
+  if (chosen !== "auto" && chosen !== "fixed") {
+    box.classList.add("hidden"); return;
+  }
+  var rows = $("rtRows") ? $("rtRows").querySelectorAll(".rt-trow") : [];
+  var n = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var rs = rows[i].querySelector(".rt-f-reason");
+    if (rs && rs.value) n++;
+  }
+  if (!n) { box.classList.add("hidden"); return; }
+  var item = el("div", "oc-warn-item");
+  var ic = el("span", "oc-warn-ic"); ic.innerHTML = ICONS.warn;
+  var txt = el("span", "oc-warn-txt",
+    t("rt.reason.legacyWarn") + " (" + n + ")");
+  item.appendChild(ic); item.appendChild(txt);
+  var btn = document.createElement("button");
+  btn.className = "btn link rt-warn-clear"; btn.type = "button";
+  btn.textContent = t("rt.reason.clearOverrides");
+  btn.addEventListener("click", function() {
+    for (var j = 0; j < rows.length; j++) {
+      var r2 = rows[j].querySelector(".rt-f-reason");
+      if (r2 && r2.value) { r2.value = ""; routeState.dirty = true; }
+    }
+    rtRenderReasonWarn();
+    rtSchedulePreview();
+  });
+  item.appendChild(btn);
+  box.appendChild(item);
+  box.classList.remove("hidden");
+}
+function rtRenderPreview() {
+  var box = $("rtReasonPreview");
+  if (!box) return;
+  clear(box);
+  var st = rtReasonState;
+  if (st.status === "loading") {
+    box.appendChild(el("p", "muted rt-rprev-note",
+      t("rt.reason.previewLoading")));
+    return;
+  }
+  if (st.status === "error") {
+    box.appendChild(el("p", "muted rt-rprev-note",
+      t("rt.reason.previewUnavailable")));
+    return;
+  }
+  if (st.status !== "ok" || !st.data) return;
+  var d = st.data;
+  // Hard validation errors ride the same panel — the admin sees them
+  // BEFORE save instead of only in the route alert afterwards.
+  var errs = Array.isArray(d.errors) ? d.errors : [];
+  errs.forEach(function(er) {
+    var msg = er && typeof er === "object"
+      ? String(er.message || "") : String(er || "");
+    if (!msg) return;
+    var fld = er && typeof er === "object" && er.field
+      ? String(er.field) + ": " : "";
+    var item = el("div", "oc-warn-item");
+    var ic = el("span", "oc-warn-ic"); ic.innerHTML = ICONS.warn;
+    var txt = el("span", "oc-warn-txt", fld + msg);
+    item.appendChild(ic); item.appendChild(txt);
+    box.appendChild(item);
+  });
+  var rr = d.reasoning && typeof d.reasoning === "object" ? d.reasoning : null;
+  // Mode line: what the preview computed as effective.
+  var modeLine = el("div", "rt-rprev-mode");
+  var modeEff = rr && typeof rr.mode === "string" ? rr.mode : "";
+  var modeSel = $("rReasonMode");
+  var modeSelV = modeSel ? rtReasonModeOf(modeSel.value) : "";
+  var modeTxt = modeSelV === "fixed" ? t("rt.reason.modeFixed")
+    : modeSelV === "auto" ? t("rt.reason.modeAuto")
+    : modeEff === "legacy" ? t("rt.reason.modeUnsetLegacy")
+    : modeEff === "fixed" ? t("rt.reason.modeFixed")
+    : t("rt.reason.modeUnsetAuto");
+  if (modeSelV === "fixed" && $("rFixedEffort") && $("rFixedEffort").value)
+    modeTxt += " · " + $("rFixedEffort").value;
+  modeLine.appendChild(el("span", "badge soft", modeTxt));
+  box.appendChild(modeLine);
+  // Shared levels / state.
+  var lv = el("div", "rt-rprev-lvls");
+  lv.appendChild(el("span", "rt-rprev-lbl", t("rt.reason.shared") + ":"));
+  var stateKey = rr ? rtReasonStateKey(rr.state) : "";
+  var levels = rr && Array.isArray(rr.levels)
+    ? rr.levels.filter(function(l) { return typeof l === "string" && l.trim(); })
+    : [];
+  if (stateKey === "ok" && levels.length) {
+    levels.forEach(function(l) { lv.appendChild(rtReasonLevelChip(l)); });
+  } else if (stateKey === "ok") {
+    lv.appendChild(el("span", "muted", "—"));
+  } else {
+    if (rr) {
+      var stLbl = el("span",
+        "badge soft rt-rbadge rt-rbadge-warn",
+        rtReasonStateLabel(rr));
+      stLbl.title = rtReasonStateTitle(rr);
+      lv.appendChild(stLbl);
+    } else {
+      // No reasoning report at all (validation failed) — the errors list
+      // above already explains; don't invent a state.
+      lv.appendChild(el("span", "muted", "—"));
+    }
+  }
+  box.appendChild(lv);
+  // Per-target breakdown.
+  var tt = rr && Array.isArray(rr.targets) ? rr.targets : [];
+  if (tt.length) {
+    var tbox = el("div", "rt-rprev-targets");
+    tbox.appendChild(el("div", "rt-rprev-lbl", t("rt.reason.targets") + ":"));
+    tt.forEach(function(tg) {
+      var row = el("div", "rt-rprev-t");
+      var name = el("span", "rt-rprev-tname",
+        String(tg && (tg.model || tg.label) || "—"));
+      name.title = name.textContent;
+      row.appendChild(name);
+      var tst = tg && typeof tg.state === "string" ? tg.state : "";
+      var tlv = Array.isArray(tg && tg.levels)
+        ? tg.levels.filter(function(l) { return typeof l === "string" && l.trim(); })
+        : [];
+      if (tst === "missing_data" || (!tst && !tlv.length)) {
+        row.appendChild(el("span", "chip-id rt-lvl rt-lvl-q", "?"));
+      } else if (tst === "unsupported") {
+        row.appendChild(el("span", "muted", t("rt.reason.levelsUnsupported")));
+      } else if (tlv.length) {
+        tlv.forEach(function(l) {
+          var shared = stateKey === "ok" && levels.indexOf(l) >= 0;
+          row.appendChild(rtReasonLevelChip(l, {
+            out: stateKey === "ok" && !shared && levels.length > 0
+          }));
+        });
+      }
+      tbox.appendChild(row);
+    });
+    box.appendChild(tbox);
+  } else if (stateKey === "no_targets") {
+    box.appendChild(el("p", "muted rt-rprev-note",
+      t("rt.reason.previewNoTargets")));
+  }
+  // fixed_effort verdict + warnings.
+  if (d.fixed_effort_valid === false) {
+    box.appendChild(el("p", "err rt-rprev-note",
+      d.fixed_effort_error || t("rt.reason.errInvalid")));
+  }
+  var warns = [];
+  if (Array.isArray(d.warnings)) warns = warns.concat(d.warnings);
+  if (rr && Array.isArray(rr.reasoning_warnings))
+    warns = warns.concat(rr.reasoning_warnings);
+  if (Array.isArray(d.reasoning_warnings))
+    warns = warns.concat(d.reasoning_warnings);
+  warns.forEach(function(w) {
+    var msg = "", fld = "";
+    if (typeof w === "string") msg = w;
+    else if (w && typeof w === "object") {
+      msg = typeof w.message === "string" ? w.message : "";
+      fld = typeof w.field === "string" && w.field ? w.field + ": " : "";
+    }
+    if (!msg) return;
+    var item = el("div", "oc-warn-item");
+    var ic = el("span", "oc-warn-ic"); ic.innerHTML = ICONS.warn;
+    var txt = el("span", "oc-warn-txt", fld + msg);
+    item.appendChild(ic); item.appendChild(txt);
+    box.appendChild(item);
+  });
+}
+function rtSyncReasoningMode() {
+  var modeEl = $("rReasonMode");
+  if (!modeEl) return;
+  var unset = rtReasonModeOf(modeEl.value) === "";
+  if (unset) {
+    // Unset keeps the stored behavior — relabel the option with the
+    // effective mode the form currently resolves to (auto/legacy from
+    // live target overrides, or the stored fixed mode).
+    var eff = rtFormReasoningEffective();
+    modeEl.options[0].textContent = eff === "legacy"
+      ? t("rt.reason.modeUnsetLegacy")
+      : eff === "fixed" ? t("rt.reason.modeFixed")
+      : t("rt.reason.modeUnsetAuto");
+  } else {
+    modeEl.options[0].textContent = t("rt.reason.modeUnset");
+  }
+}
+function rtClearReasoningErrors() {
+  var fe = $("rFixedEffort"), fee = $("rFixedEffortErr");
+  if (fe && fee) fieldErr(fe, fee, null);
 }
 function rtResetDatalists() {
   // Model ids: /routing/models is the host-wide union of every credential's
@@ -6353,6 +7069,17 @@ function rtResetDatalists() {
 function openRouteForm(mode, vm) {
   routeState = { mode: mode, alias: vm ? String(vm.alias || "") : null,
     dirty: false, submitting: false };
+  routeEditVm = vm || null;
+  // New form session = new preview session: drop any pending debounce and
+  // invalidate in-flight responses from the previous alias/create so their
+  // late replies can never repaint this form. rtReasonState goes straight
+  // to "loading" — the panel shows the neutral "Computing…" note and the
+  // fixed-effort select disables until THIS session's first preview lands.
+  if (rtReasonTimer) { clearTimeout(rtReasonTimer); rtReasonTimer = null; }
+  rtReasonSeq++;
+  rtReasonState = { status: "loading", data: null };
+  rtRenderPreview();
+  rtSyncFixedEffort();
   $("routeTitle").textContent = t(mode === "edit" ? "rt.editTitle" : "rt.createTitle");
   $("routeIcon").innerHTML = ICONS.route;
   var a = $("rAlias");
@@ -6391,6 +7118,22 @@ function openRouteForm(mode, vm) {
     ? vm.targets : [{}];
   targets.forEach(function(tgt, i) { box.appendChild(rtRow(tgt, i)); });
   rtRenumber(box);
+  // Reasoning mode select + fixed effort prefill from the stored config.
+  rtSyncReasoningMode();
+  var rModeEl = $("rReasonMode");
+  if (rModeEl) {
+    rModeEl.value = rtReasonModeOf(vm && vm.reasoning_mode_configured);
+    rtSyncReasoningMode();
+    var fe = $("rFixedEffort");
+    // Park the stored effort for rtSyncFixedEffort to claim after the
+    // first preview populates the options — assigning sel.value while the
+    // select is empty would be swallowed silently (f.reload-fixed).
+    rtFixedEffortPreferred = String(vm && vm.fixed_effort || "");
+    if (fe && fe.options.length) fe.value = rtFixedEffortPreferred;
+    rtSyncFixedEffort();
+  }
+  rtClearReasoningErrors();
+  rtRenderReasonWarn();
   var btn = $("routeSubmit");
   btn.disabled = false;
   btn.textContent = t(mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
@@ -6398,6 +7141,9 @@ function openRouteForm(mode, vm) {
   setTimeout(function() {
     try { (mode === "edit" ? $("rName") : a).focus(); } catch (e) {}
   }, 80);
+  // First live preview — the endpoint may not exist on older backends; the
+  // soft "unavailable" note covers that.
+  rtSchedulePreview();
 }
 function openRouteCreate() { openRouteForm("create", null); }
 function openRouteEdit(vm) { openRouteForm("edit", vm); }
@@ -6491,11 +7237,21 @@ function submitRoute() {
   // output_budget stays out of the patch under non-custom policies so a
   // previously stored budget is kept rather than silently cleared — the
   // form only edits it under Custom.
+  var rm = rtReasonSaveMode();
   var body = { alias: alias, display_name: $("rName").value.trim(),
     enabled: $("rEnabled").checked,
     context_policy: ctxForm.policy,
     context_window: ctxForm.window,
-    targets: targets };
+    targets: targets,
+    // Reasoning mode: "" = unset — on create the backend derives
+    // legacy/auto; on edit it clears the stored mode so the alias
+    // derives legacy/auto from the override rows (PROMPT §4: editing
+    // unrelated fields must never convert a legacy alias). A non-empty
+    // mode always carries fixed_effort ("" clears it) — required when
+    // leaving fixed since fixed_effort is only valid under
+    // reasoning_mode=fixed.
+    reasoning_mode: rm.mode,
+    fixed_effort: rm.mode !== "" ? rm.fixed : "" };
   if (ctxForm.policy === "custom") body.output_budget = ctxForm.budget;
   routeState.submitting = true;
   var btn = $("routeSubmit");
@@ -6517,6 +7273,21 @@ function submitRoute() {
     btn.disabled = false;
     btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
     if (isAuthErr(e)) return;
+    // invalid_fixed_effort lands on the fixed-effort field, not the generic
+    // alert — the admin sees exactly which control to fix.
+    var code = String(e && (e.code || e.error_code || e.error) || "");
+    var msg = String(e && e.message || e || "");
+    if (code === "invalid_fixed_effort" ||
+        msg.indexOf("invalid_fixed_effort") >= 0 ||
+        msg.indexOf("fixed_effort") >= 0) {
+      var fe = $("rFixedEffort"), fee = $("rFixedEffortErr");
+      if (fe && fee) {
+        fieldErr(fe, fee, t("rt.reason.errInvalid") +
+          (msg && msg !== code ? " — " + msg : ""));
+        fe.focus();
+        return;
+      }
+    }
     showRouteAlert(e.message || String(e));
   });
 }
@@ -6530,6 +7301,7 @@ function requestCloseRoute() {
       onConfirm: function() {
         btn.disabled = false;
         btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+        routeEditVm = null;
         removeLayer($("routeDrawer")); restoreFocus();
       }
     });
@@ -6537,6 +7309,7 @@ function requestCloseRoute() {
   }
   btn.disabled = false;
   btn.textContent = t(routeState.mode === "edit" ? "rt.saveSubmit" : "rt.createSubmit");
+  routeEditVm = null;
   removeLayer($("routeDrawer")); restoreFocus();
 }
 
@@ -8526,6 +9299,8 @@ function initEvents() {
     var err = $("rtRowsErr");
     if (err) { err.classList.add("hidden"); err.textContent = ""; }
     routeState.dirty = true;
+    rtRenderReasonWarn();
+    rtSchedulePreview();
     var inputs = box.lastChild.querySelectorAll("input");
     if (inputs[0]) inputs[0].focus();
   });
@@ -8533,13 +9308,54 @@ function initEvents() {
     routeState.dirty = true;
     // a stale required/regex/duplicate error clears as soon as it is re-edited
     fieldErr($("rAlias"), $("rAliasErr"), null);
+    // The create-shaped preview is gated on a non-empty alias — typing
+    // the first character is what starts it.
+    rtSchedulePreview();
   });
-  $("rName").addEventListener("input", function() { routeState.dirty = true; });
-  $("rEnabled").addEventListener("change", function() { routeState.dirty = true; });
+  $("rName").addEventListener("input", function() {
+    routeState.dirty = true;
+    rtSchedulePreview();
+  });
+  $("rEnabled").addEventListener("change", function() {
+    routeState.dirty = true;
+    rtSchedulePreview();
+  });
+  $("rReasonMode").addEventListener("change", function() {
+    routeState.dirty = true;
+    rtClearReasoningErrors();
+    rtSyncReasoningMode();
+    rtSyncFixedEffort();
+    rtRenderReasonWarn();
+    rtSchedulePreview();
+  });
+  $("rFixedEffort").addEventListener("change", function() {
+    routeState.dirty = true;
+    // A deliberate pick supersedes the parked open-time value — without
+    // this a later sync could still claim it and overwrite the choice.
+    rtFixedEffortPreferred = "";
+    rtClearReasoningErrors();
+    rtSchedulePreview();
+  });
+  // Any edit inside a target row (model/provider/effort/enable/ctx) feeds
+  // the live preview — delegated so rtRow internals stay untouched. The
+  // unset option's effective-mode label also follows override edits.
+  $("rtRows").addEventListener("input", function() {
+    routeState.dirty = true;
+    rtSyncReasoningMode();
+    rtRenderReasonWarn();
+    rtSchedulePreview();
+  });
+  $("rtRows").addEventListener("change", function() {
+    routeState.dirty = true;
+    rtSyncReasoningMode();
+    rtRenderReasonWarn();
+    rtSchedulePreview();
+  });
   $("rContextPolicy").addEventListener("change", function() {
     rtSyncCtxPolicy();
     rtResetCtxErrors();
     routeState.dirty = true;
+    rtSchedulePreview();
   });
   ["rContextWindow", "rOutputBudget"].forEach(function(id) {
     var inp = $(id), err = $(id + "Err");
