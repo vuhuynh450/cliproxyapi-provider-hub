@@ -4,10 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.0] - Unreleased
+## [0.9.1] - Unreleased
 
 > Trạng thái: ứng viên phát hành, chưa công bố. Ngày phát hành sẽ được
 > điền khi tag/release chính thức.
+
+### Fixed
+
+- **Provider pin trùng phân đoạn đầu của model id làm mất reasoning
+  metadata.** Khi target pin provider trùng đúng instance prefix của
+  model id (vd provider `devin` trên `devin/swe-2-1` — UI tự điền pin
+  này khi model chỉ có một provider), v0.9.0 tra embedded spec bằng
+  toàn bộ model id (`devin/swe-2-1` thay vì `swe-2-1`) nên miss hoàn
+  toàn: reasoning levels không resolve được, alias rơi vào
+  `missing_data` (client gửi `reasoning_effort` bị 400) dù upstream
+  quảng bá đầy đủ. Từ bản này pin trùng prefix là no-op đúng nghĩa —
+  metadata resolve y hệt target không pin; pin foreign (provider khác
+  phân đoạn đầu) giữ nguyên hành vi cũ.
+
+### Changed
+
+- **Spec catalog re-verify theo upstream 2026-12-29.** maxOutput hiệu
+  chỉnh theo catalog live `models.router-for.me`: `swe-2-1`/
+  `swe-2-1-lightning` 64000→65536, `swe-2` →128000, `swe-2-flash`
+  →131072, `deepseek-v4-1-flash-1017`/`deepseek-v4-flash`/
+  `deepseek-v4-pro` →384000. Context window và levels không đổi.
+
+### Added
+
+- Spec entry `devin/deepseek-v4-1-flash-1214` (levels `[none low high
+  max]`, context 1048576, max output 384000) — model mới xuất hiện sau
+  đợt verify 2026-11-27, trước đây báo `missing_data` trên mọi target
+  dùng nó.
+
+## [0.9.0] - 2026-12-29
 
 ### Added
 
