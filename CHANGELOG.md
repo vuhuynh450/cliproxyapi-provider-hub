@@ -11,11 +11,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **Smart Routing Reasoning — giao mức reasoning của chain.** Mỗi alias
-  `smart/<alias>` quảng bá `capabilities.reasoning_levels` là **giao
-  (intersection) các mức reasoning thật** do provider công bố qua
-  discovery của mọi target đang bật — tính lại mỗi khi thêm/xóa/sửa/
-  bật/tắt target hoặc refresh metadata. Ba mode:
+- **Smart Routing Reasoning — giao mức reasoning của chain.** Trong chế
+  độ Auto, alias `smart/<alias>` chỉ công bố các mức reasoning đã xác
+  minh là được mọi target đang bật hỗ trợ (giao — intersection — các
+  mức thật do provider công bố qua discovery hoặc spec phù hợp). Hệ
+  thống tính lại khi danh sách target hoặc metadata thay đổi. Ba mode:
   - **`auto`** (mặc định alias mới): client gửi `reasoning_effort`
     (hoặc `reasoning.effort`) thuộc giao → forward cùng mức sau chuẩn hóa
     (trim/lowercase theo canonical form) qua mọi lần thử/fallback, kể cả
