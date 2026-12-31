@@ -45,11 +45,17 @@ All notable changes to this project are documented here. The format follows
   - Symlink/copy record đổi tên hoặc đặt subdir trong auth-dir inert —
     không serve model, không bị đụng.
   - Cold start: metadata catalog native có thể mất **khoảng 4 phút**
-    sau boot/restart trước khi đầy đủ (đo trên fixture test — là TTL
-    cadence, không phải độ trễ cố định). Trong khoảng đó model có
-    embedded spec vẫn resolve đúng qua spec fallback; model chưa có
-    spec tạm `missing_data`/`pending` rồi tự đầy đủ khi catalog
-    populate — chat vẫn hoạt động ngay.
+    sau boot/restart trước khi đầy đủ — con số này là quan sát trên
+    fixture test (TTL cadence, không phải độ trễ cố định). Trong
+    khoảng đó: model có embedded spec phù hợp vẫn resolve qua spec
+    fallback; model chưa có metadata runtime/spec rơi vào
+    `missing_data` tạm thời. Với alias Auto thiếu dữ liệu: request
+    **bỏ effort** vẫn có thể chạy nếu target và auth sẵn sàng (theo
+    mặc định upstream), còn request **gửi effort** bị từ chối 400 vì
+    giao mức chưa xác minh được. Alias Fixed với mức ghim không xác
+    minh được trả 409 cho tới khi metadata verify lại. Không phải mọi
+    model đều có đủ metadata ngay sau TTL — model chưa từng có trong
+    catalog/spec chờ tới khi runtime discovery cung cấp.
   - Cờ `independent` chỉ lấy giá trị từ YAML gốc: overlay cũ trên đĩa
     có thể còn key này (do chỉnh tay hoặc phiên bản cũ) — giá trị đó
     **bị bỏ qua**, bị loại khỏi overlay khi plugin lưu lại (strip khi
