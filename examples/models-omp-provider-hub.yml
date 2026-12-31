@@ -1,0 +1,215 @@
+# models-omp-provider-hub.yml — mẫu OMP (Oh My Pi) v19.9.0 nối CLIProxyAPI
+# host chạy plugin provider-hub (smart/* aliases). Đã verify end-to-end
+# trên host v8.1.40 + provider-hub-p04.so (lane P04-OMP, 2026-12-31) và
+# re-verify lane P05-A2 (2026-12-31) với context-policy:safe + wire capture.
+#
+# Vị trí: copy vào <agentDir>/models.yml, với agentDir là kết quả của
+#   PI_CODING_AGENT_DIR (khuyến nghị isolate, vd /tmp/omp-agent) hoặc
+#   ~/.omp/agent mặc định. KHÔNG đặt ở thư mục project.
+#
+# Cách ly tối thiểu khi test:
+#   export PI_CODING_AGENT_DIR=/tmp/omp-agent-p05
+#   export HOME=/tmp/omp-home-p05          # tách settings/cache cá nhân
+#   export PROVIDER_HUB_API_KEY=<client key trong host config access.api-keys>
+#   omp --model 'hub/smart/vhcoding:high' -p "..."
+#
+# LƯU Ý KEY: apiKey bên dưới là TÊN biến môi trường chứa CLIENT API KEY
+# của host (access.api-keys trong config.yaml của CLIProxyAPI) — key mà
+# client dùng cho /v1/*, KHÔNG phải management secret-key. OMP chỉ cần
+# client key; management key (Bearer cho /v0/management/*) chỉ dùng khi
+# gọi API quản trị trực tiếp (vd curl status), OMP không dùng.
+#
+# ---------------------------------------------------------------------------
+# providers.<name>:
+#   baseUrl    — bắt buộc, dạng http(s)://host:port/v1 (đã gồm /v1).
+#   api        — "openai-completions" cho endpoint /v1/chat/completions
+#                chuẩn OpenAI của host.
+#   apiKey     — TÊN biến môi trường (không phải giá trị key). OMP resolve
+#                env var này khi gọi; cũng chấp nhận literal (hoặc "!cmd"
+#                chạy lệnh lấy key) nhưng KHÔNG khuyến nghị literal.
+#                auth:"apiKey" + authHeader:true → gửi
+#                "Authorization: Bearer <key>".
+#   compat.thinkingFormat:"openai" — BẮT BUỘC để OMP phát reasoning_effort
+#                (top-level, OpenAI style) và skip probe dialect.
+#
+# models[] (khai báo tường minh — khuyến nghị, deterministic):
+#   id           — "smart/<alias>" đúng như /v1/models trả về.
+#   reasoning    — true để OMP bật effort selector/--thinking.
+#   input        — danh sách modality OMP gửi lên. Schema enum:
+#                  ["text","image","audio","video"]. Đã verify trên wire
+#                  (P05-A2): ["text","image"] → OMP đính kèm part
+#                  image_url data:... trong messages; ["text"] → OMP
+#                  KHÔNG gửi ảnh (ảnh bị lược khỏi request, chỉ còn
+#                  text placeholder).
+#                  Giá trị đúng theo alias hiệu lực: smart/vhcoding
+#                  quảng bá ["text","image"] (mọi target vision=true
+#                  trong ví dụ safe-policy), smart/vhcoding-flash
+#                  quảng bá ["text"] (target devin/swe-2-flash là
+#                  text-only — spec đã sửa theo host catalog v8.1.40).
+#                  Nếu alias của bạn khác, lấy từ /v1/models trường
+#                  modalities.input (xem mục /v1/models bên dưới).
+#   contextWindow/maxTokens — BẮT BUỘC khai báo thủ công trong
+#                models.yml cho phương án tường minh. Nguồn số phải là
+#                số THEO ALIAS HIỆU LỰC, KHÔNG phải lấy tùy ý một target:
+#                  - context_policy "safe":  context = MIN context_window
+#                    các target enabled; maxTokens = MIN max_output.
+#                  - context_policy "adaptive": context = MAX;
+#                    maxTokens = MIN max_output.
+#                  - context_policy "custom":  = context_window /
+#                    output_budget user khai.
+#                  - context_policy "" (legacy): KHÔNG có số hiệu lực —
+#                    plugin không inject context_window/modalities vào
+#                    /v1/models; tự quyết theo nhu cầu (mặc định an toàn
+#                    là min trên các target bạn biết).
+#                Cách lấy số: GET /v0/management/plugins/provider-hub/
+#                status (Bearer MANAGEMENT key) → routing.models[]
+#                .context_window / .max_output (đã aggregate theo policy)
+#                hoặc .targets[].context_window/.max_output (per-target).
+#                Ví dụ số dưới đây đo trên alias safe-policy với targets
+#                devin/swe-2-1(262144/65536), devin/swe-2(262000/128000),
+#                devin/deepseek-v4-1-flash-1214(1048576/384000)
+#                → vhcoding: min ctx 262000, min out 65536.
+#   thinking.mode:"effort" + efforts + defaultLevel — phải KHỚP
+#                supported_reasoning_levels mà /v1/models công bố cho
+#                alias (intersect các target). Sai lệch → OMP clamp
+#                xuống effort cao nhất ≤ yêu cầu (xem mục Clamp bên dưới).
+#
+# Selector model: "<provider>/<id>[:<level>]" — vd
+#   hub/smart/vhcoding:high, hub/smart/vhcoding:max,
+#   hub/smart/vhcoding-flash:medium
+# Hoặc flag: --thinking high|max|medium|... (tương đương selector suffix).
+# "max" truyền literal "max" trên wire — OMP KHÔNG đổi thành xhigh.
+#
+# ---------------------------------------------------------------------------
+# /v1/models — plugin inject gì và OMP đọc được gì (đo P05-A2):
+#   Với alias context_policy != "" (safe/adaptive/custom), entry
+#   smart/<alias> trong GET /v1/models (Bearer CLIENT key) có thêm:
+#     context_window + context_length   (cùng giá trị, 2 alias spellings)
+#     max_completion_tokens + max_output_tokens
+#     modalities: {input:[...], output:["text"]}
+#     supported_parameters:["tools","tool_choice"] (khi mọi target tools)
+#     capabilities.reasoning/reasoning_levels + supported_reasoning_levels
+#     + metadata.reasoning:true
+#   Với context_policy "" (legacy): CHỈ có reasoning keys; KHÔNG có
+#   context_window/max_*/modalities — entry gần như nguyên bản host.
+#   OMP openai-models-list discovery ĐỌC ĐƯỢC: context_window,
+#   context_length, metadata.context_window, max_completion_tokens,
+#   max_output_tokens, input/input_modalities/metadata.input_modalities,
+#   supported_reasoning_levels, metadata.reasoning,
+#   default_reasoning_level, reasoning_effort_map.
+#   OMP KHÔNG đọc: modalities.input (nested object) — discovery-mode do
+#   đó luôn thấy input=["text"] kể cả khi alias quảng bá image. Đây là
+#   khoảng trống đã đo: muốn ảnh qua discovery phải khai
+#   modelOverrides.<id>.input=["text","image"] trong models.yml.
+#   Khai báo tường minh (phương án A) vẫn là khuyến nghị production.
+#
+# ---------------------------------------------------------------------------
+# HÀNH VI ĐÃ ĐO (contract §4 + P05-A2):
+#   - vhcoding efforts=["high","max"]: :high→high, :max→max (literal),
+#     absent effort→defaultLevel high. :medium/:low/:xhigh bị OMP clamp
+#     xuống "high" TRƯỚC KHI GỬI (không phải host clamp) — host.log thấy
+#     level=high. Muốn thấy 400 "level not supported" phải gọi API trực
+#     tiếp (curl), vì OMP không bao giờ gửi level ngoài ladder.
+#   - vhcoding-flash efforts=["medium","high","max"]: :medium→medium,
+#     :high→high, :max→max; absent→defaultLevel medium.
+#   - stream: OMP gửi stream:true; host stream qua plugin bình thường.
+#   - ảnh: xem mục input ở trên — wire thật đã capture (image_url
+#     data:image/webp;base64,... trong messages[]).
+#
+# ---------------------------------------------------------------------------
+# FALLBACK (retry.fallbackChains) — KHÔNG nằm trong models.yml:
+#   Cấu hình retry/fallback của OMP là SETTINGS, không phải models.yml.
+#   Các vị trí ĐÃ VERIFY trên OMP v19.9.0 (P05-A2):
+#     a) <agentDir>/config.yml            — YAML native, được đọc trực tiếp
+#     b) <agentDir>/settings.json         — JSON legacy; OMP ĐỌC rồi MIGRATE
+#        sang <agentDir>/config.yml và đổi tên file cũ thành
+#        settings.json.bak (log: "Settings: migrated to config.yml").
+#        Nên ưu tiên viết thẳng config.yml.
+#     c) <cwd>/.omp/settings.json hoặc <cwd>/.omp/config.yml — project
+#        level (cwd = thư mục làm việc khi chạy omp).
+#     d) --config <file.yml>              — overlay YAML mỗi lần chạy
+#        (repeatable), resolve tương đối theo agentDir.
+#   KHÔNG đọc: $HOME/.omp/settings.json (đo P05-A2: đặt modelFallback
+#   ở đó không có tác dụng — run giống hệt control không có file).
+#   LƯU Ý: models.yml và config.yml là 2 file KHÁC NHAU, cùng nằm trong
+#   agentDir nhưng không gộp chung.
+#
+#   retry.maxDelayMs — đơn vị MILLISECOND (ms), không phải giây.
+#   Hành vi đo được: khi request lỗi và phải chờ (vd Retry-After), OMP so
+#   delay cần thiết với maxDelayMs; nếu vượt cap thì KHÔNG ngủ chờ mà
+#   chuyển sang fallback chain (nếu có) hoặc fail nhanh với lỗi
+#   "exceeds retry.maxDelayMs". maxDelayMs=0 = tắt trần chờ.
+#   Mặc định 300000 (5 phút). maxDelayMs nhỏ (vd 1) = fallback/fail ngay,
+#   phù hợp test; production nên đặt giá trị hợp lý (vd 30000–120000),
+#   KHÔNG khuyến nghị retry vô hạn.
+#   retry.fallbackChains — key là selector "<provider>/<id>" của model
+#   đang chạy (vd "hub/smart/vhcoding"), value là mảng selector fallback
+#   theo thứ tự ưu tiên. Đã verify 503 → OMP đổi sang fallback trong
+#   <1s khi maxDelayMs=1. fallbackOn:"any" cho phép fallback trên mọi
+#   lỗi provider; các giá trị khác: "usage-limit",
+#   "except-usage-limit".
+#
+#   Ví dụ config.yml ĐÃ CHẠY (fallback vhcoding → vhcoding-flash khi
+#   primary trả 503 all_targets_unavailable):
+#     retry:
+#       modelFallback: true
+#       fallbackOn: "any"
+#       maxDelayMs: 1            # test nhanh; production tăng lên
+#       fallbackChains:
+#         "hub/smart/vhcoding": ["hub/smart/vhcoding-flash"]
+#   Dạng --config overlay (YAML, cùng nội dung trên) cũng đã verify.
+#   Khi primary hết cooldown/fallbackRevertPolicy:"cooldown-expiry"
+#   (mặc định) OMP tự quay về model chính.
+# ---------------------------------------------------------------------------
+# PHƯƠNG ÁN B: auto-discovery (ít kiểm soát hơn)
+# Thay block `models:` bằng:
+#   discovery:
+#     type: "openai-models-list"
+#     timeoutMs: 15000
+# OMP sẽ GET <baseUrl>/models và đọc supported_reasoning_levels +
+# metadata.reasoning + context_window/context_length +
+# max_completion_tokens/max_output_tokens do plugin inject → ladder đúng,
+# contextWindow/maxTokens ĐÚNG số alias (khác báo cáo P04 cũ — P05-A2 đo
+# lại trên artifact mới: discovery CÓ nhặt được các trường này). Giới hạn
+# còn lại: input luôn ["text"] (modalities.input không được đọc) → ảnh
+# cần modelOverrides như ví dụ dưới; defaultLevel = effort đầu ladder
+# (flash→medium; vhcoding→high — trùng khai báo tường minh ở đây).
+# Khai báo tường minh (phương án A) chính xác và rõ ràng hơn cho
+# production.
+#
+#   modelOverrides (chỉ cần nếu muốn ảnh qua discovery):
+#     modelOverrides:
+#       "smart/vhcoding":
+#         input: ["text", "image"]
+# ---------------------------------------------------------------------------
+
+providers:
+  hub:
+    baseUrl: "http://127.0.0.1:8317/v1"   # đổi theo host:port thật
+    api: "openai-completions"
+    apiKey: "PROVIDER_HUB_API_KEY"        # TÊN env var client key, không phải giá trị
+    auth: "apiKey"
+    authHeader: true
+    compat:
+      thinkingFormat: "openai"
+    models:
+      - id: "smart/vhcoding"
+        name: "VHCoding (smart/vhcoding)"
+        reasoning: true
+        input: ["text", "image"]   # = modalities.input của alias safe-policy
+        contextWindow: 262000      # = context_window /v1/models (safe: min targets)
+        maxTokens: 65536           # = max_completion_tokens /v1/models (safe: min out)
+        thinking:
+          mode: "effort"
+          efforts: ["high", "max"]        # = supported_reasoning_levels
+          defaultLevel: "high"
+      - id: "smart/vhcoding-flash"
+        name: "VHCoding Flash (smart/vhcoding-flash)"
+        reasoning: true
+        input: ["text"]            # target swe-2-flash text-only
+        contextWindow: 262144      # = context_window /v1/models
+        maxTokens: 131072          # = max_completion_tokens /v1/models
+        thinking:
+          mode: "effort"
+          efforts: ["medium", "high", "max"]
+          defaultLevel: "medium"
