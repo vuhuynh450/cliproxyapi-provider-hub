@@ -151,7 +151,37 @@ func ForAuth(src Source, cfg config.Config, instanceID string, storageJSON []byt
 		}
 		out = append(out, info)
 	}
-	out = appendVirtualModels(out, cfg, inst, src)
+	// P02: under routing.independent the routing record — not any
+	// instance credential — owns smart/* publication, so per-instance
+	// lists skip the virtual aliases entirely.
+	if !cfg.Routing.Independent {
+		out = appendVirtualModels(out, cfg, inst, src)
+	}
+	return out
+}
+
+// ForAuthAliases renders the canonical "smart/<alias>" ModelInfo list
+// for the P02 routing-record credential: exactly the enabled aliases,
+// sorted, with the same per-alias metadata surface
+// appendVirtualModels produces (Thinking by effective reasoning mode,
+// context-policy meta via fillVirtualMeta). It is the single-owner
+// counterpart of the per-instance publish — callers must already have
+// verified the routing record and the independent flag.
+func ForAuthAliases(cfg config.Config, src Source) []ModelInfo {
+	if !cfg.Routing.Enabled {
+		return nil
+	}
+	aliases := make([]string, 0, len(cfg.Routing.VirtualModels))
+	for alias, vm := range cfg.Routing.VirtualModels {
+		if vm != nil && vm.Enabled {
+			aliases = append(aliases, alias)
+		}
+	}
+	sort.Strings(aliases)
+	out := make([]ModelInfo, 0, len(aliases))
+	for _, alias := range aliases {
+		out = append(out, virtualModelInfo(alias, cfg.Routing.VirtualModels[alias], src))
+	}
 	return out
 }
 
@@ -252,8 +282,12 @@ func shimForTarget(t config.RouteTarget, src Source) *ThinkingSupport {
 // additionally advertise the resolved chain metadata (context window,
 // completion limit, tools/vision); policy-less aliases keep the
 // pre-policy shape so pre-existing clients see no change.
+//
+// P02: skipped entirely when cfg.Routing.Independent is set — under
+// independent mode the plugin-owned routing record is the single owner
+// of smart/* and custom credentials publish only their own models.
 func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instance, src Source) []ModelInfo {
-	if inst.Disabled || !cfg.Routing.Enabled {
+	if inst.Disabled || !cfg.Routing.Enabled || cfg.Routing.Independent {
 		return out
 	}
 	aliases := make([]string, 0, len(cfg.Routing.VirtualModels))
@@ -264,56 +298,63 @@ func appendVirtualModels(out []ModelInfo, cfg config.Config, inst *config.Instan
 	}
 	sort.Strings(aliases)
 	for _, alias := range aliases {
-		vm := cfg.Routing.VirtualModels[alias]
-		name := config.VirtualModelCanonicalID(alias)
-		info := ModelInfo{
-			ID:      name,
-			Object:  "model",
-			OwnedBy: ProviderID,
-			Name:    name,
-		}
-		// Reasoning advertisement follows the alias's effective mode
-		// (SMART_ROUTING_REASONING_PROMPT.md §4):
-		//   legacy — the pre-feature 7-level declaration stays verbatim so
-		//     host applyThinking keeps forwarding per-target overrides.
-		//   fixed — only the configured fixed effort is published, and
-		//     only while the intersection is ok AND contains it; a
-		//     non-ok state or a non-member effort publishes no levels
-		//     (same contract as auto — the stored config may be stale
-		//     after a metadata refresh and must not be advertised).
-		//   auto  — the verified intersection across enabled targets; a
-		//     non-ok state publishes no levels but still declares
-		//     Thinking (DynamicAllowed) so a client-chosen
-		//     reasoning_effort survives the host's thinking pass — this is
-		//     a host-compatibility declaration, NOT evidence every target
-		//     supports the level.
-		switch config.EffectiveReasoningMode(vm) {
-		case config.ReasoningModeLegacy:
-			info.Thinking = &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
-		case config.ReasoningModeFixed:
-			if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK &&
-				modelmeta.HasLevel(res.Levels, vm.FixedEffort) {
-				info.Thinking = &ThinkingSupport{Levels: []string{vm.FixedEffort}, DynamicAllowed: false}
-			} else {
-				info.Thinking = &ThinkingSupport{DynamicAllowed: true}
-			}
-		default: // auto
-			if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK {
-				info.Thinking = &ThinkingSupport{Levels: res.Levels, DynamicAllowed: false}
-			} else {
-				info.Thinking = &ThinkingSupport{DynamicAllowed: true}
-			}
-		}
-		info.DisplayName = info.ID
-		if vm.DisplayName != "" {
-			info.DisplayName = vm.DisplayName
-		}
-		if vm.ContextPolicy != config.ContextPolicyLegacy {
-			fillVirtualMeta(&info, vm, src)
-		}
-		out = append(out, info)
+		out = append(out, virtualModelInfo(alias, cfg.Routing.VirtualModels[alias], src))
 	}
 	return out
+}
+
+// virtualModelInfo renders the published ModelInfo for one enabled
+// alias — the shared per-alias body of appendVirtualModels and
+// ForAuthAliases so the record path and the legacy per-instance path
+// emit byte-identical entries.
+func virtualModelInfo(alias string, vm *config.VirtualModel, src Source) ModelInfo {
+	name := config.VirtualModelCanonicalID(alias)
+	info := ModelInfo{
+		ID:      name,
+		Object:  "model",
+		OwnedBy: ProviderID,
+		Name:    name,
+	}
+	// Reasoning advertisement follows the alias's effective mode
+	// (SMART_ROUTING_REASONING_PROMPT.md §4):
+	//   legacy — the pre-feature 7-level declaration stays verbatim so
+	//     host applyThinking keeps forwarding per-target overrides.
+	//   fixed — only the configured fixed effort is published, and
+	//     only while the intersection is ok AND contains it; a
+	//     non-ok state or a non-member effort publishes no levels
+	//     (same contract as auto — the stored config may be stale
+	//     after a metadata refresh and must not be advertised).
+	//   auto  — the verified intersection across enabled targets; a
+	//     non-ok state publishes no levels but still declares
+	//     Thinking (DynamicAllowed) so a client-chosen
+	//     reasoning_effort survives the host's thinking pass — this is
+	//     a host-compatibility declaration, NOT evidence every target
+	//     supports the level.
+	switch config.EffectiveReasoningMode(vm) {
+	case config.ReasoningModeLegacy:
+		info.Thinking = &ThinkingSupport{Levels: ThinkingLevelsPublished, DynamicAllowed: true}
+	case config.ReasoningModeFixed:
+		if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK &&
+			modelmeta.HasLevel(res.Levels, vm.FixedEffort) {
+			info.Thinking = &ThinkingSupport{Levels: []string{vm.FixedEffort}, DynamicAllowed: false}
+		} else {
+			info.Thinking = &ThinkingSupport{DynamicAllowed: true}
+		}
+	default: // auto
+		if res := ReasoningIntersection(vm, src); res.State == modelmeta.LevelStateOK {
+			info.Thinking = &ThinkingSupport{Levels: res.Levels, DynamicAllowed: false}
+		} else {
+			info.Thinking = &ThinkingSupport{DynamicAllowed: true}
+		}
+	}
+	info.DisplayName = info.ID
+	if vm.DisplayName != "" {
+		info.DisplayName = vm.DisplayName
+	}
+	if vm.ContextPolicy != config.ContextPolicyLegacy {
+		fillVirtualMeta(&info, vm, src)
+	}
+	return info
 }
 
 // VirtualMeta resolves the metadata a virtual alias advertises for its
@@ -361,20 +402,100 @@ func fillVirtualMeta(info *ModelInfo, vm *config.VirtualModel, src Source) {
 
 // TargetMeta resolves one routing target's metadata: per-target user
 // overrides fill gaps first, then the embedded upstream-spec catalog,
-// then the discovery catalog when src exposes Metadater (low→high:
-// override → spec → catalog/runtime).
+// then runtime metadata — discovery (Metadater) for custom/instance
+// targets, the host's native model catalog for native-provider targets
+// (P03, docs/P03_DESIGN.md §3). Merge order stays low→high:
+// override → spec → runtime, so a runtime-verified field always beats
+// spec and spec beats nothing but overrides.
 //
-// Derivation: with no provider pin (or the provider-hub pin — its
-// targets still point at hub instances) the model id splits on the
-// first "/" into instance + upstream name; a native-provider pin uses
-// the provider as the lookup key and the whole model id as upstream.
-// When the pin repeats the model id's own leading segment
-// ("devin" on "devin/swe-2-1") that segment is the serving instance
-// naming itself, not part of the upstream name: it is stripped so the
-// pin stays a no-op and the spec/discovery lookups match the unpinned
-// form. A pin whose provider does NOT lead the model id keeps the
-// whole id as upstream (foreign-provider serving a same-named model).
+// Derivation has two shapes depending on whether src is a *MetaView
+// (the service always passes one; plain Sources keep the pre-P03
+// behavior bit-for-bit):
+//
+//	MetaView path — classifyTarget decides native vs custom:
+//	  native  : provider = native key (pin or first model segment),
+//	            catalog lookup uses the WHOLE model id; the spec leg
+//	            uses the prefix-stripped name with provider-scoped
+//	            exact matching only (a bare model-name spec hit must
+//	            not leak across native providers — contract §3.2).
+//	  custom  : provider = instance id, upstream = model minus the
+//	            instance segment (legacy semantics), discovery leg via
+//	            Metadater, spec keeps the model-only fallback.
+//
+//	Legacy path (plain Source) — unchanged: with no provider pin (or
+//	the provider-hub pin) the model id splits on the first "/" into
+//	instance + upstream name; a native-provider pin uses the provider
+//	as the lookup key and the whole model id as upstream. When the pin
+//	repeats the model id's own leading segment ("devin" on
+//	"devin/swe-2-1") that segment is the serving instance naming
+//	itself: it is stripped so the pin stays a no-op and the
+//	spec/discovery lookups match the unpinned form.
 func TargetMeta(t config.RouteTarget, src Source) modelmeta.Meta {
+	if v := metaViewFor(src); v != nil {
+		return targetMetaView(t, v)
+	}
+	return targetMetaLegacy(t, src)
+}
+
+// targetMetaView is the P03 resolution path: native targets consult
+// the host catalog, custom targets keep discovery+spec. Overrides are
+// applied first in both cases (per-target user values are the lowest
+// merge source but still fill fields nothing else proves).
+func targetMetaView(t config.RouteTarget, v *MetaView) modelmeta.Meta {
+	native, provider, upstreamName := v.classifyTarget(t)
+
+	// The native catalog is keyed by the WHOLE public model id
+	// ("devin/swe-2-1"). A target pinned to a native provider with a
+	// BARE model id ({model:"swe-2-1", provider:"devin"}) lacks the
+	// provider segment — nativeModelKey prepends it (P03-R M2); a model
+	// already carrying the prefix is used verbatim.
+	nativeModel := ""
+	if native {
+		nativeModel = nativeModelKey(provider, t.Model)
+	}
+
+	override := modelmeta.Meta{}
+	if t.ContextWindow > 0 {
+		override.ContextWindow, override.ContextSource = t.ContextWindow, modelmeta.SourceOverride
+	}
+	if t.MaxOutput > 0 {
+		override.MaxOutput, override.MaxOutputSource = t.MaxOutput, modelmeta.SourceOverride
+	}
+
+	var specLookup modelmeta.Lookup
+	var catLookup modelmeta.Lookup
+	if native {
+		// Provider is known (a native key): exact "provider/model" spec
+		// hits only — the model-only fallback is reserved for custom
+		// targets whose provider is an instance id.
+		specLookup = func(p, m string) modelmeta.Meta {
+			return modelmeta.SpecForScoped(true, p, m)
+		}
+		// The native catalog is keyed by the WHOLE public model id.
+		catLookup = func(_, _ string) modelmeta.Meta {
+			if mm, ok := v.nativeLookup(provider, nativeModel); ok {
+				return mm
+			}
+			return modelmeta.Meta{Confidence: "unknown"}
+		}
+	} else {
+		specLookup = func(p, m string) modelmeta.Meta {
+			return modelmeta.SpecFor(p, m)
+		}
+		if m, ok := v.src.(Metadater); ok && provider != "" && upstreamName != "" {
+			inst, up := provider, upstreamName
+			catLookup = func(_, _ string) modelmeta.Meta {
+				return infoMeta(m.ModelMeta(inst, up))
+			}
+		}
+	}
+	return modelmeta.Resolve(provider, upstreamName, override, specLookup, catLookup)
+}
+
+// targetMetaLegacy is the pre-P03 resolution path, preserved verbatim
+// for plain (non-MetaView) Sources — catalog unit tests and callers
+// without a native catalog see identical behavior.
+func targetMetaLegacy(t config.RouteTarget, src Source) modelmeta.Meta {
 	provider := strings.TrimSpace(t.Provider)
 	instID, upstreamName := provider, t.Model
 	if provider != "" && strings.HasPrefix(t.Model, provider+"/") {
@@ -494,6 +615,13 @@ func All(src Source, cfg config.Config) []ModelInfo {
 			out = append(out, infoFor(src, inst, m))
 		}
 		out = appendVirtualModels(out, cfg, inst, src)
+	}
+	if cfg.Routing.Independent {
+		// P02 single-owner: under independent mode the routing record —
+		// not any instance credential — publishes smart/*. All is the
+		// debug surface, so it appends the alias set once to mirror what
+		// the record's model.for_auth will emit.
+		out = append(out, ForAuthAliases(cfg, src)...)
 	}
 	return dedupeVirtualModels(out)
 }

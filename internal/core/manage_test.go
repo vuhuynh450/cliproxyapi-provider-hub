@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,7 +268,7 @@ func TestMgmtOverlayRoutingMerge(t *testing.T) {
 	// Seed the overlay with a managed routing spec directly (the write
 	// path a future UI endpoint uses), then re-apply.
 	s.mgmtMu.Lock()
-	ov := s.loadOverlay()
+	ov := s.overlayContent()
 	ov.Routing = &config.RoutingSpec{
 		VirtualModels: map[string]config.VirtualModelSpec{
 			"managed-alias": {Targets: []config.RouteTargetSpec{
@@ -275,7 +276,7 @@ func TestMgmtOverlayRoutingMerge(t *testing.T) {
 			}},
 		},
 	}
-	if err := s.persistOverlay(ov); err != nil {
+	if _, err := s.overlayCommit(ov); err != nil {
 		s.mgmtMu.Unlock()
 		t.Fatalf("persist: %v", err)
 	}
@@ -298,13 +299,13 @@ func TestMgmtOverlayRoutingMerge(t *testing.T) {
 	// surfaces a merge issue instead of wedging the config — same rule
 	// as a rejected managed instance.
 	s.mgmtMu.Lock()
-	ov = s.loadOverlay()
+	ov = s.overlayContent()
 	ov.Routing = &config.RoutingSpec{
 		VirtualModels: map[string]config.VirtualModelSpec{
 			"bad": {Targets: []config.RouteTargetSpec{{Model: "smart/recursive"}}},
 		},
 	}
-	_ = s.persistOverlay(ov)
+	_, _ = s.overlayCommit(ov)
 	s.reapplyFromOverlay()
 	s.mgmtMu.Unlock()
 	if s.current().Config.Routing.VirtualModels["managed-alias"] != nil {
@@ -352,6 +353,63 @@ func TestMgmtUpdateInstance(t *testing.T) {
 		_ = json.Unmarshal(raw, &doc)
 		if doc["upstream_key"] == "oc-key-2" {
 			t.Fatalf("oc-key-2 file should have been pruned: %v", f)
+		}
+	}
+}
+
+// TestMgmtUpdateInvalidDoesNotWedge_fixed is the P01.1-R F1 regression:
+// UpdateInstance's BuildInstance error path must release mgmtMu — the
+// missing unlock let ONE invalid PATCH (e.g. a key containing '\n')
+// return 400 while still holding the management lock, wedging EVERY
+// subsequent management call forever. The test fires several invalid
+// variations (each must 400 invalid_instance) then proves the surface
+// still works — bounded wait, no wedge — and that the follow-up
+// mutation really applied.
+func TestMgmtUpdateInvalidDoesNotWedge_fixed(t *testing.T) {
+	host := newFakeHost(t)
+	s := newManagedService(t, host)
+
+	// The wedge candidate FIRST: if its error path leaks mgmtMu, the
+	// bounded probe below fails in 10s instead of hanging the suite on
+	// the next Lock.
+	badKeys := []string{"bad\nkey"}
+	if _, err := s.UpdateInstance("ollama-cloud", management.InstancePatch{Keys: &badKeys}); mgmtErrCode(err) != "invalid_instance" {
+		t.Fatalf("invalid keys patch err = %v, want invalid_instance", err)
+	}
+	// Bounded wedge check: a follow-up mutation must complete.
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.UpdateInstance("ollama-cloud", management.InstancePatch{
+			Models: &[]string{"m-ok"},
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("post-invalid update: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("management wedged after invalid PATCH — mgmtMu leaked")
+	}
+	// The follow-up really applied (not merely lock-free).
+	if inst := s.current().Config.Instances["ollama-cloud"]; len(inst.Models) != 1 || inst.Models[0] != "m-ok" {
+		t.Fatalf("models = %v, want [m-ok]", inst.Models)
+	}
+	// Remaining invalid variations — same BuildInstance error return
+	// path, extra validation coverage. Each must 400 and leave the
+	// surface usable (the probe above already proved the lock is
+	// released on this path).
+	badURL := "ftp://127.0.0.1" // scheme rejected by NormalizeBaseURL
+	badModels := []string{"has space"}
+	badInterval := "not-a-duration"
+	for _, patch := range []management.InstancePatch{
+		{Models: &badModels},
+		{BaseURL: &badURL},
+		{RefreshInterval: &badInterval},
+	} {
+		if _, err := s.UpdateInstance("ollama-cloud", patch); mgmtErrCode(err) != "invalid_instance" {
+			t.Fatalf("invalid patch err = %v, want invalid_instance", err)
 		}
 	}
 }
@@ -767,7 +825,7 @@ func newRoutingManagedService(t *testing.T, host *fakeHost) *Service {
 
 // forAuthHas reports whether ModelsForAuth publishes wantID for instID.
 func forAuthHas(s *Service, instID, wantID string) bool {
-	res := s.ModelsForAuth(nil, map[string]string{"instance": instID},
+	res := s.ModelsForAuth(nil, map[string]string{"instance": instID}, "",
 		[]byte(`{"type":"provider-hub","instance":"`+instID+`","upstream_key":"ka-1"}`))
 	for _, m := range res.Models {
 		if m.ID == wantID {
@@ -775,6 +833,34 @@ func forAuthHas(s *Service, instID, wantID string) bool {
 		}
 	}
 	return false
+}
+
+// instACatalogRev reads the catalog_rev stamped on inst-a's credential
+// file (the minted provider-hub doc for upstream_key ka-1). Returns 0
+// when no stamped file exists yet. catalog_rev (~1.8e18) exceeds float64
+// integer precision — decode with UseNumber so adjacent revisions stay
+// distinct (same constraint as rrtRecordRev).
+func instACatalogRev(t *testing.T, host *fakeHost) uint64 {
+	t.Helper()
+	for _, f := range authFilesFor(host, "inst-a") {
+		raw, err := os.ReadFile(filepath.Join(host.authDir, f))
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.UseNumber()
+		if dec.Decode(&doc) != nil || doc["instance"] != "inst-a" ||
+			doc["upstream_key"] != "ka-1" {
+			continue
+		}
+		if rev, ok := doc["catalog_rev"].(json.Number); ok {
+			if n, err := rev.Int64(); err == nil {
+				return uint64(n)
+			}
+		}
+	}
+	return 0
 }
 
 // TestMgmtRoutingLifecycle covers create→persist→publish→reconfigure→
@@ -785,6 +871,12 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	s := newRoutingManagedService(t, host)
 
 	// Create: enabled by default; the view carries the published ids.
+	// Baseline catalog_rev MUST be read before the mutation: the
+	// invalidation push the create's pass enqueues can land before
+	// CreateVirtualModel even returns, so a post-call read would race it
+	// (P05-A1). Drain first so the configure pass's own push has landed.
+	swregDrainSync(t, s)
+	revBefore := instACatalogRev(t, host)
 	view, err := s.CreateVirtualModel(management.RoutingAliasRequest{
 		Alias: "api-auto", DisplayName: "Auto",
 		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1", Reasoning: "low"}},
@@ -813,16 +905,19 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	if !forAuthHas(s, "inst-a", "smart/api-auto") {
 		t.Fatal("api-auto not published after create")
 	}
-	pushed := false
-	for _, f := range authFilesFor(host, "inst-a") {
-		raw, _ := os.ReadFile(filepath.Join(host.authDir, f))
-		var doc map[string]any
-		if json.Unmarshal(raw, &doc) == nil && doc["catalog_rev"] != nil {
-			pushed = true
-		}
-	}
-	if !pushed {
-		t.Fatal("create did not push catalog_rev onto inst-a auth files")
+	// CreateVirtualModel's waitSync covers only ITS full pass. That pass's
+	// refreshNativeCatalog saw the alias-set signature change and enqueued
+	// a P03 invalidation push job (syncKindPush) which runs AFTER the
+	// waited pass — its pushCatalogModelsFor re-save is what lands the
+	// freshest catalog_rev. Drain the worker so the file-state assertion
+	// below cannot race the still-pending push (P05-A1 flake).
+	swregDrainSync(t, s)
+	// The create's catalog push must have stamped a NEW catalog_rev on
+	// inst-a's credential file (not merely any rev — the configure pass
+	// already stamped one).
+	revAfter := instACatalogRev(t, host)
+	if revAfter <= revBefore {
+		t.Fatalf("create did not push a new catalog_rev onto inst-a auth files: before=%d after=%d", revBefore, revAfter)
 	}
 	// Duplicate create → 409 alias_exists.
 	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
@@ -870,6 +965,91 @@ func TestMgmtRoutingLifecycle(t *testing.T) {
 	// the base document cannot resurrect it.
 	if ov := readOverlay(t, host); ov.Routing == nil {
 		t.Fatal("overlay routing dropped — base section would resurrect")
+	}
+}
+
+// TestMgmtOverlayRoutingIndependentBaseOnly pins the P05-FIX2 contract:
+// routing.independent is a deployment-level flag whose ONLY authority is
+// the base YAML — the overlay spec never carries it (stripped at the
+// persist boundary) and mergeOverlay always restores the base value, so
+// neither a missing key nor a stale "independent": true in a hand-edited
+// or pre-fix overlay can pin the flag.
+func TestMgmtOverlayRoutingIndependentBaseOnly(t *testing.T) {
+	host := newFakeHost(t)
+	// Same document as testRoutingYAML plus the deployment flag.
+	onYAML := strings.Replace(testRoutingYAML, "routing:\n", "routing:\n  independent: true\n", 1)
+	if onYAML == testRoutingYAML {
+		t.Fatal("fixture: independent injection failed")
+	}
+
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: testStaticCatalog{}})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testRoutingYAML), false); err != nil {
+		t.Fatalf("Configure off: %v", err)
+	}
+	if s.current().Config.Routing.Independent {
+		t.Fatal("independent on before YAML opt-in")
+	}
+
+	// Runbook enable path: a UI alias created BEFORE the flag flips must
+	// not pin it OFF — its overlay spec has no `independent` key.
+	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias:   "ui-auto",
+		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1"}},
+	}); err != nil {
+		t.Fatalf("CreateVirtualModel: %v", err)
+	}
+	if s.current().Config.Routing.VirtualModels["ui-auto"] == nil {
+		t.Fatal("ui-auto missing after create")
+	}
+	ov := readOverlay(t, host)
+	if ov.Routing == nil {
+		t.Fatal("overlay routing missing after create")
+	}
+	raw, _ := json.Marshal(ov.Routing)
+	if strings.Contains(string(raw), "independent") {
+		t.Fatalf("overlay spec must not carry independent: %s", raw)
+	}
+
+	// YAML opt-in + reconfigure with the overlay already present.
+	if err := s.Configure([]byte(onYAML), true); err != nil {
+		t.Fatalf("Configure on: %v", err)
+	}
+	if !s.current().Config.Routing.Independent {
+		t.Fatal("independent stayed OFF — overlay spec shadowed the base flag")
+	}
+	// A further UI mutation round-trips the effective spec; the flag must
+	// survive it (base YAML stays the authority).
+	if _, err := s.SetRoutingEnabled(true); err != nil {
+		t.Fatalf("SetRoutingEnabled: %v", err)
+	}
+	if !s.current().Config.Routing.Independent {
+		t.Fatal("independent lost after UI mutation")
+	}
+
+	// Disable path with a STALE overlay key: a hand-edited or pre-fix
+	// persisted "independent": true must not pin the flag ON when the
+	// base YAML omits it.
+	ovregSeedOverlay(t, host, `{"routing": {"enabled": true, "independent": true, "virtual_models": {"stale": {"targets": [{"model": "inst-a/m1"}]}}}}`)
+	if err := s.Configure([]byte(testRoutingYAML), true); err != nil {
+		t.Fatalf("Configure off again: %v", err)
+	}
+	if s.current().Config.Routing.Independent {
+		t.Fatal("stale overlay independent:true overrode base YAML OFF")
+	}
+	// The stale key is stripped on the next spec rewrite.
+	if _, err := s.CreateVirtualModel(management.RoutingAliasRequest{
+		Alias:   "ui-auto-2",
+		Targets: []management.RoutingTargetRequest{{Model: "inst-a/m1"}},
+	}); err != nil {
+		t.Fatalf("CreateVirtualModel 2: %v", err)
+	}
+	raw, _ = json.Marshal(readOverlay(t, host).Routing)
+	if strings.Contains(string(raw), "independent") {
+		t.Fatalf("stale independent key survived spec rewrite: %s", raw)
+	}
+	if s.current().Config.Routing.Independent {
+		t.Fatal("independent resurrected by overlay rewrite")
 	}
 }
 
@@ -975,14 +1155,28 @@ func equalStrs(a, b []string) bool {
 // ---------------------------------------------------------------------------
 
 // testMetaCatalog extends the static catalog with verified thinking-level
-// metadata so TargetMeta resolves real levels for routing targets.
+// metadata so TargetMeta resolves real levels for routing targets. The
+// meta map is mutex-guarded: sync-worker passes (publish invalidation's
+// NativeMetaSignature) read it via ModelMeta concurrently with tests
+// mutating entries mid-flight (P03-R).
 type testMetaCatalog struct {
 	testStaticCatalog
+	mu   sync.Mutex
 	meta map[string]catalog.ModelInfo // "inst\x00upstream" -> ModelInfo
 }
 
 func (f *testMetaCatalog) ModelMeta(instID, upstream string) catalog.ModelInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.meta[instID+"\x00"+upstream]
+}
+
+// setMeta replaces one entry under the lock — the only sanctioned write
+// path once the service's sync worker may read the map concurrently.
+func (f *testMetaCatalog) setMeta(key string, info catalog.ModelInfo) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.meta[key] = info
 }
 
 // reasoningLevelsYAML: cc instance serves a/b/c upstreams; the routing
@@ -1473,9 +1667,9 @@ func TestVirtualModelFixedSaveNonOKStates(t *testing.T) {
 
 	// unsupported: ghost carries an authoritative EMPTY level set
 	// (LevelsKnown, no Thinking) -> confirmed no effort support.
-	cat.meta["acme\x00ghost"] = catalog.ModelInfo{
+	cat.setMeta("acme\x00ghost", catalog.ModelInfo{
 		ID: "acme/ghost", CapabilitiesKnown: true, LevelsKnown: true,
-	}
+	})
 	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
 		Alias: "fx-unsup", ReasoningMode: "fixed", FixedEffort: "high",
 		Targets: []management.RoutingTargetRequest{
@@ -1488,10 +1682,10 @@ func TestVirtualModelFixedSaveNonOKStates(t *testing.T) {
 
 	// empty_intersection: cc/c=[low medium high] vs cc/d=[xhigh] share
 	// no level (both verified).
-	cat.meta["cc\x00d"] = catalog.ModelInfo{
+	cat.setMeta("cc\x00d", catalog.ModelInfo{
 		ID: "cc/d", CapabilitiesKnown: true, LevelsKnown: true,
 		Thinking: &catalog.ThinkingSupport{Levels: []string{"xhigh"}},
-	}
+	})
 	_, err = s.CreateVirtualModel(management.RoutingAliasRequest{
 		Alias: "fx-empty", ReasoningMode: "fixed", FixedEffort: "high",
 		Targets: []management.RoutingTargetRequest{
@@ -1624,18 +1818,18 @@ func TestVirtualModelFixedValidationScopedToMutatedAlias(t *testing.T) {
 	// Metadata drift: upstream refresh drops every level above "low" —
 	// the intersection collapses to [low], so fxdrift's stored "high" is
 	// no longer provable (state stays ok: all records still verified).
-	cat.meta["cc\x00a"] = catalog.ModelInfo{
+	cat.setMeta("cc\x00a", catalog.ModelInfo{
 		ID: "cc/a", CapabilitiesKnown: true, LevelsKnown: true,
 		Thinking: &catalog.ThinkingSupport{Levels: []string{"low"}},
-	}
-	cat.meta["cc\x00b"] = catalog.ModelInfo{
+	})
+	cat.setMeta("cc\x00b", catalog.ModelInfo{
 		ID: "cc/b", CapabilitiesKnown: true, LevelsKnown: true,
 		Thinking: &catalog.ThinkingSupport{Levels: []string{"low", "medium"}},
-	}
-	cat.meta["cc\x00c"] = catalog.ModelInfo{
+	})
+	cat.setMeta("cc\x00c", catalog.ModelInfo{
 		ID: "cc/c", CapabilitiesKnown: true, LevelsKnown: true,
 		Thinking: &catalog.ThinkingSupport{Levels: []string{"low", "medium"}},
-	}
+	})
 
 	// Updating an UNRELATED alias must succeed — the drifted fxdrift is
 	// not part of this mutation.
@@ -1751,3 +1945,333 @@ func TestPreviewExplicitToUnsetMirrorsSave(t *testing.T) {
 }
 
 func strRef(s string) *string { return &s }
+
+// ---------------------------------------------------------------------------
+// P01.1-R F3 — the post-mutation view render must not hold mgmtMu.
+// ---------------------------------------------------------------------------
+
+// atregSlowHost wraps fakeHost so AuthList blocks on a test-controlled
+// gate — the host-call leg of the view render (ccAccountView →
+// ccCredentialFiles → host.AuthList for the commandcode adapter).
+// entered is closed once per arm() (fired flag); the field itself is
+// never mutated after arm so tests can select on it race-free.
+type atregSlowHost struct {
+	*fakeHost
+	mu      sync.Mutex
+	block   chan struct{}
+	entered chan struct{}
+	fired   bool
+}
+
+func (h *atregSlowHost) arm() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.block = make(chan struct{})
+	h.entered = make(chan struct{})
+	h.fired = false
+}
+
+func (h *atregSlowHost) release() {
+	h.mu.Lock()
+	b := h.block
+	h.block = nil
+	h.mu.Unlock()
+	if b != nil {
+		close(b)
+	}
+}
+
+func (h *atregSlowHost) AuthList() ([]auth.FileEntry, error) {
+	h.mu.Lock()
+	b := h.block
+	if b != nil && !h.fired {
+		h.fired = true
+		close(h.entered)
+	}
+	h.mu.Unlock()
+	if b != nil {
+		<-b
+	}
+	return h.fakeHost.AuthList()
+}
+
+// atregQuotaCatalog adds a gateable InstanceQuota to the static catalog —
+// the upstream-RPC leg of the view render (instanceQuota → adapter
+// balance call, 10s budget). The sync worker never calls it, so a block
+// here isolates the RENDER path completely. entered is closed once per
+// arm() (fired flag); the field itself is never mutated after arm.
+type atregQuotaCatalog struct {
+	testStaticCatalog
+	mu      sync.Mutex
+	block   chan struct{}
+	entered chan struct{}
+	fired   bool
+}
+
+func (c *atregQuotaCatalog) arm() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.block = make(chan struct{})
+	c.entered = make(chan struct{})
+	c.fired = false
+}
+
+func (c *atregQuotaCatalog) release() {
+	c.mu.Lock()
+	b := c.block
+	c.block = nil
+	c.mu.Unlock()
+	if b != nil {
+		close(b)
+	}
+}
+
+func (c *atregQuotaCatalog) InstanceQuota(ctx context.Context, inst *config.Instance) map[string]catalog.QuotaEntry {
+	c.mu.Lock()
+	b := c.block
+	if b != nil && !c.fired {
+		c.fired = true
+		close(c.entered)
+	}
+	c.mu.Unlock()
+	if b != nil {
+		select {
+		case <-b:
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	return map[string]catalog.QuotaEntry{
+		"atreg-qkey": {Balance: json.RawMessage(`{"quota":"ok"}`)},
+	}
+}
+
+// atregMgmtProbe runs fn in a goroutine and fails the test if it does
+// not return within bound — the wedge detector: a management call that
+// needs mgmtMu must complete while another mutation's view render is
+// blocked on slow host/upstream work.
+func atregMgmtProbe(t *testing.T, what string, fn func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not return within 10s — management surface wedged", what)
+	}
+}
+
+// TestMgmtViewRenderOutsideMgmtLock_fixed is the P01.1-R F3 regression:
+// instanceViewWith performs host.AuthList (commandcode ccAccountView),
+// upstream quota RPCs (instanceQuota) and plan lookups (ccPlanFor).
+// Rendering it while holding mgmtMu let one flaky upstream block the
+// ENTIRE management surface. The fix captures the view inputs under
+// the lock and renders after release — this test proves a mutation
+// whose render is blocked on BOTH slow paths still lets concurrent
+// management calls complete, and that the returned view carries the
+// correct data.
+//
+// Stage 1 blocks InstanceQuota — render-only (the worker never calls
+// it), so the block isolates the view path completely. Stage 2 blocks
+// AuthList — the sync worker's own reconcile also calls it, so the
+// entered signal cannot distinguish render from worker; either way
+// neither holds mgmtMu, and the probe below (PreviewVirtualModel —
+// mgmtMu-bound but I/O-free) still proves the lock is free while the
+// mutation is in flight.
+func TestMgmtViewRenderOutsideMgmtLock_fixed(t *testing.T) {
+	fh := newFakeHost(t)
+	host := &atregSlowHost{fakeHost: fh}
+	cat := &atregQuotaCatalog{}
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: cat})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	// commandcode instance: its view render calls host.AuthList via
+	// ccAccountView — the host-call leg of F3.
+	spec := ovregManagedInstanceSpec("atreg-cc")
+	spec.Adapter = "commandcode"
+	if _, err := s.CreateInstance(spec); err != nil {
+		t.Fatalf("create atreg-cc: %v", err)
+	}
+	// An ad-hoc connect credential so ccAccountView takes the full
+	// path (files found → meta read → plan lookup), not the early
+	// empty-scan return.
+	atregAdhocCred(t, fh, "atreg-cc")
+	atregDrain(t, s)
+
+	type updResult struct {
+		view map[string]any
+		err  error
+	}
+
+	// --- Stage 1: upstream quota RPC blocked → mgmtMu stays free ---
+	cat.arm()
+	resCh := make(chan updResult, 1)
+	go func() {
+		models := []string{"m-q"}
+		v, err := s.UpdateInstance("atreg-cc", management.InstancePatch{Models: &models})
+		resCh <- updResult{v, err}
+	}()
+	// The render must reach InstanceQuota — proof it got past commit
+	// and re-apply into the view phase.
+	select {
+	case <-cat.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("InstanceQuota never reached — render did not block on the RPC")
+	}
+	// While the render is blocked on the upstream RPC, a concurrent
+	// management MUTATION must complete — mgmtMu is NOT held. Its own
+	// waitSync is safe here: the worker never calls InstanceQuota and
+	// AuthList is unarmed, so its pass runs free.
+	atregMgmtProbe(t, "concurrent SetRoutingEnabled under blocked quota render",
+		func() error {
+			_, err := s.SetRoutingEnabled(true)
+			return err
+		})
+	if !s.current().Config.Routing.Enabled {
+		t.Fatal("concurrent routing toggle not applied")
+	}
+	// The mutation under test is STILL in flight — blocked in render,
+	// not returned early.
+	select {
+	case r := <-resCh:
+		t.Fatalf("UpdateInstance returned while quota render blocked: %+v", r)
+	default:
+	}
+	cat.release()
+	var res updResult
+	select {
+	case res = <-resCh:
+	case <-time.After(15 * time.Second):
+		t.Fatal("UpdateInstance did not return after quota release")
+	}
+	if res.err != nil {
+		t.Fatalf("UpdateInstance: %v", res.err)
+	}
+	if res.view["id"] != "atreg-cc" {
+		t.Fatalf("view id = %v", res.view["id"])
+	}
+	// The blocked RPC's data made it into the view.
+	if q, ok := res.view["quota"].(map[string]catalog.QuotaEntry); !ok || len(q) == 0 {
+		t.Fatalf("view quota = %v, want masked entries", res.view["quota"])
+	}
+
+	// --- Stage 2: host.AuthList blocked → mgmtMu stays free ---
+	// SetInstanceDisabled on the commandcode instance still renders
+	// ccAccountView (adapter-gated, NOT disabled-gated) → AuthList.
+	// The probe is PreviewVirtualModel: mgmtMu-bound but I/O-free, so
+	// it completes even while the worker's own AuthList is gated.
+	host.arm()
+	resCh2 := make(chan updResult, 1)
+	go func() {
+		v, err := s.SetInstanceDisabled("atreg-cc", true)
+		resCh2 <- updResult{v, err}
+	}()
+	select {
+	case <-host.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("AuthList never reached — ccAccountView did not run under render")
+	}
+	atregMgmtProbe(t, "concurrent PreviewVirtualModel under blocked AuthList render",
+		func() error {
+			_, err := s.PreviewVirtualModel("probe-alias", false, management.RoutingAliasRequest{
+				Alias: "probe-alias",
+			})
+			return err
+		})
+	select {
+	case r := <-resCh2:
+		t.Fatalf("SetInstanceDisabled returned while AuthList blocked: %+v", r)
+	default:
+	}
+	host.release()
+	select {
+	case res = <-resCh2:
+	case <-time.After(15 * time.Second):
+		t.Fatal("SetInstanceDisabled did not return after AuthList release")
+	}
+	if res.err != nil {
+		t.Fatalf("SetInstanceDisabled: %v", res.err)
+	}
+	if res.view["disabled"] != true {
+		t.Fatalf("view disabled = %v", res.view["disabled"])
+	}
+}
+
+// TestMgmtRoutingSlimStatus covers GET /routing/status's backend payload
+// (P04-R M1): the slim surface carries exactly the routing-sync branches —
+// routing (with record), sync, overlay, catalog_native and BARE instance
+// ids — and never renders instance views, so the routing tab's 5s poll
+// cannot trigger host.auth.list scans or per-key upstream quota RPCs.
+// /status keeps its full shape for the other tabs.
+func TestMgmtRoutingSlimStatus(t *testing.T) {
+	host := newFakeHost(t)
+	cat := &fakeQuotaCatalog{
+		quota: map[string]catalog.QuotaEntry{
+			"ka-1": {Balance: json.RawMessage(`{"balance_usd":3}`)},
+		},
+	}
+	s := New(host, "test", Options{Upstream: &fakeUpstream{}, Catalog: cat})
+	t.Cleanup(func() { s.Stop(2 * time.Second) })
+	if err := s.Configure([]byte(testRoutingYAML), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	// Baseline: the slim payload itself performs ZERO quota calls —
+	// instanceQuota lives only inside instanceViewWith.
+	slim := s.RoutingStatusPayload()
+	if cat.quotaCalls != 0 {
+		t.Fatalf("RoutingStatusPayload triggered %d InstanceQuota calls", cat.quotaCalls)
+	}
+
+	// Shape: the four routing-sync branches plus bare instance ids.
+	for _, key := range []string{"routing", "sync", "overlay", "instances"} {
+		if _, ok := slim[key]; !ok {
+			t.Fatalf("slim status missing %q: %v", key, slim)
+		}
+	}
+	routing, _ := slim["routing"].(map[string]any)
+	if routing == nil || routing["enabled"] == nil {
+		t.Fatalf("slim routing branch malformed: %v", slim["routing"])
+	}
+	models, _ := routing["models"].([]map[string]any)
+	if len(models) != 1 || models[0]["alias"] != "coding-auto" {
+		t.Fatalf("slim routing.models = %v", routing["models"])
+	}
+	// instances is a []string of ids — NOT the full view objects /status
+	// renders (those carry keys/quota/account and cost upstream RPCs).
+	insts, ok := slim["instances"].([]string)
+	if !ok || len(insts) != 1 || insts[0] != "inst-a" {
+		t.Fatalf("slim instances = %v (%T), want [inst-a]", slim["instances"], slim["instances"])
+	}
+	// No instance-view leakage: keys/quota/account must not appear.
+	raw, _ := json.Marshal(slim)
+	for _, banned := range []string{`"keys"`, `"quota"`, `"account"`, `"catalog"`} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("slim status leaks instance-view field %s: %s", banned, raw)
+		}
+	}
+	assertNoKeyFragments(t, raw, []string{"ka-1"})
+
+	// The full /status still renders instance views — and DOES pay the
+	// quota cost, proving the slim endpoint is what avoids it.
+	full := s.StatusPayload()
+	if cat.quotaCalls == 0 {
+		t.Fatal("StatusPayload did not exercise InstanceQuota — fixture broken")
+	}
+	fullInsts, _ := full["instances"].([]map[string]any)
+	if len(fullInsts) != 1 || fullInsts[0]["id"] != "inst-a" {
+		t.Fatalf("full status instances = %v", full["instances"])
+	}
+	// Parity: the routing branch is identical between the two payloads.
+	fullRouting, _ := full["routing"].(map[string]any)
+	fr, _ := json.Marshal(fullRouting)
+	sr, _ := json.Marshal(routing)
+	if string(fr) != string(sr) {
+		t.Fatalf("routing branch diverged:\nfull=%s\nslim=%s", fr, sr)
+	}
+}

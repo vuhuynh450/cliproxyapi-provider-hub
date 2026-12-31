@@ -41,9 +41,12 @@ var specs = []specEntry{
 		maxOutput:     131072,
 		levels:        []string{"medium", "high", "max"},
 		tools:         true,
-		vision:        true,
-		source:        "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4)",
-		verifiedAt:    "2026-12-29",
+		// vision=false: host catalog v8.1.40 measures supported_input_
+		// modalities=["text"] (P03 ground truth, docs/P03_DESIGN.md §1.2);
+		// the earlier spec claim of vision was wrong — corrected 2026-12-31.
+		vision:     false,
+		source:     "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4); vision corrected by host catalog v8.1.40 (text-only)",
+		verifiedAt: "2026-12-31",
 	},
 	{
 		id:            "devin/deepseek-v4-1-flash-1017",
@@ -71,9 +74,12 @@ var specs = []specEntry{
 		maxOutput:     384000,
 		levels:        []string{"high", "max"},
 		tools:         true,
-		vision:        true,
-		source:        "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4)",
-		verifiedAt:    "2026-12-29",
+		// vision=false: host catalog v8.1.40 measures supported_input_
+		// modalities=["text"] (P03 ground truth); the earlier spec claim
+		// of vision was wrong — corrected 2026-12-31.
+		vision:     false,
+		source:     "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4); vision corrected by host catalog v8.1.40 (text-only)",
+		verifiedAt: "2026-12-31",
 	},
 	{
 		id:            "devin/deepseek-v4-pro",
@@ -81,9 +87,12 @@ var specs = []specEntry{
 		maxOutput:     384000,
 		levels:        []string{"high", "max"},
 		tools:         true,
-		vision:        true,
-		source:        "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4)",
-		verifiedAt:    "2026-12-29",
+		// vision=false: host catalog v8.1.40 measures supported_input_
+		// modalities=["text"] (P03 ground truth); the earlier spec claim
+		// of vision was wrong — corrected 2026-12-31.
+		vision:     false,
+		source:     "models.router-for.me/devin_models.json (CLIProxyAPI v8.1.4); vision corrected by host catalog v8.1.40 (text-only)",
+		verifiedAt: "2026-12-31",
 	},
 	{
 		id:            "commandcode/deepseek/deepseek-v4.1-flash",

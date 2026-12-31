@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/auth"
+	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/config"
 	"github.com/vuhuynh450/cliproxyapi-provider-hub/internal/core/upstream"
 )
 
@@ -103,7 +104,7 @@ instances:
 	}
 
 	// Model list now comes from discovery.
-	res := s.ModelsForAuth(nil, map[string]string{"instance": "a"},
+	res := s.ModelsForAuth(nil, map[string]string{"instance": "a"}, "",
 		[]byte(`{"type":"provider-hub","instance":"a","upstream_key":"k1"}`))
 	if len(res.Models) != 1 || res.Models[0].ID != "a/m1" {
 		t.Fatalf("models = %+v", res.Models)
@@ -201,7 +202,10 @@ instances:
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.pushSweep(entries, "a", inst, 42)
+	// pushSweep now takes the desired config explicitly (P01a worker
+	// contract): the test's desired state is the live snapshot's config.
+	cfg := s.current().Config
+	s.pushSweep(entries, "a", cfg, inst, 42)
 	after, err := readFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -210,9 +214,15 @@ instances:
 		t.Fatalf("disabled file was re-saved on an enabled instance: %s", after)
 	}
 
-	// A disabled instance is skipped as well.
-	inst.Disabled = true
-	s.pushSweep(entries, "a", inst, 43)
+	// A disabled instance is skipped as well: build a cfg whose "a"
+	// entry is disabled and pass its instance through.
+	disabledCfg := config.Config{Instances: map[string]*config.Instance{}}
+	for id, in := range cfg.Instances {
+		clone := *in
+		clone.Disabled = id == "a"
+		disabledCfg.Instances[id] = &clone
+	}
+	s.pushSweep(entries, "a", disabledCfg, disabledCfg.Instances["a"], 43)
 	after, err = readFile(path)
 	if err != nil {
 		t.Fatal(err)

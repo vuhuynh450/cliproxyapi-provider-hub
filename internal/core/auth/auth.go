@@ -115,7 +115,8 @@ func IsOurs(raw []byte) bool {
 type Trust int
 
 const (
-	TrustSigned          Trust = iota // sig present and valid
+	TrustSigned          Trust = iota // sig present and valid, key still in the instance keyset
+	TrustKeyDropped                   // sig present and valid, but the key left the effective keyset — revoked, never serves (P01.2-R F3)
 	TrustConfigured                   // unsigned, key ∈ instance's config keys
 	TrustAdHoc                        // unsigned, key not bound to any configured instance
 	TrustForeignKey                   // unsigned, key bound to a DIFFERENT configured instance
@@ -132,6 +133,8 @@ func (t Trust) String() string {
 	switch t {
 	case TrustSigned:
 		return "signed"
+	case TrustKeyDropped:
+		return "key-dropped"
 	case TrustConfigured:
 		return "configured"
 	case TrustAdHoc:
@@ -148,7 +151,8 @@ func (t Trust) String() string {
 
 // Rank orders accepted credentials for keeper selection during reconcile:
 // a valid signed file beats a config-trusted unsigned file, which beats an
-// ad-hoc one.
+// ad-hoc one. TrustKeyDropped is never Accepted so it never reaches the
+// keeper comparison — rank 0 like the other rejected classes.
 func (t Trust) Rank() int {
 	switch t {
 	case TrustSigned:

@@ -404,6 +404,302 @@ func TestExecuteNon2xxEnvelopeResult(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// P02-D2R2: target-resolution failures translate to 503
+// ---------------------------------------------------------------------------
+//
+// When a smart alias's native target disappears host-side, host.model.*
+// fails with a model-resolution error (400 "unknown provider for model X",
+// a structured {"code":"model_not_found"} document, or 404/422 model-support
+// replies). That is a SERVICE-side condition of the target — the client
+// asked for the alias, which exists — so the router must NOT propagate the
+// raw 4xx: the host conductor classifies model-support failures as a 12h
+// auth-level cooldown that would kill every alias on the routing record.
+// The translated 503 keeps the failure transient (<=60s host-side) while
+// the router's own per-target backoff still marks the target down.
+
+// wantStreamModels asserts the exact target sequence of execute_stream
+// calls (local twin of the wip-gated context_test helpers).
+func wantStreamModels(t *testing.T, c *scriptedCaller, want []string) {
+	t.Helper()
+	reqs := c.callsTo(upstream.MethodHostModelExecuteStream)
+	if len(reqs) != len(want) {
+		t.Fatalf("stream target sequence = %d calls %v, want %v", len(reqs), reqs, want)
+	}
+	for i, raw := range reqs {
+		var wr hostModelExecRequest
+		if err := json.Unmarshal(raw, &wr); err != nil {
+			t.Fatalf("decode wire request: %v", err)
+		}
+		if wr.Model != want[i] {
+			t.Fatalf("stream target[%d] = %q, want %q", i, wr.Model, want[i])
+		}
+	}
+}
+
+// resolutionErr builds the host-side failure a vanished target produces:
+// the nested executor's 400 "unknown provider for model" document, carried
+// on the host_call_failed envelope exactly as host v8.1.40 emits it.
+func resolutionErr(method string, status int, model string) *upstream.HostError {
+	return &upstream.HostError{
+		Method: method, Code: "host_call_failed",
+		Message: `{"error":{"message":"unknown provider for model ` + model +
+			`","type":"invalid_request_error","code":"model_not_found","param":"model"}}`,
+		HTTPStatus: status,
+	}
+}
+
+// resolutionBody is the same failure arriving on a SUCCESS envelope
+// (host.model.execute status_code + upstream error body).
+func resolutionBody(status int, model string) hostModelExecResponse {
+	return hostModelExecResponse{
+		StatusCode: status,
+		Headers:    http.Header{"Content-Type": []string{"application/json"}},
+		Body: []byte(`{"error":{"message":"unknown provider for model ` + model +
+			`","type":"invalid_request_error","code":"model_not_found","param":"model"}}`),
+	}
+}
+
+// TestExecuteTargetResolutionFallsBack: a target-resolution failure is NOT
+// fatal — the router cools the target (marking unchanged) and falls back
+// to the next target instead of surfacing the raw 400.
+func TestExecuteTargetResolutionFallsBack(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecute: {
+			{err: resolutionErr(upstream.MethodHostModelExecute, 400, "prov-b/m2")},
+			okExecResponse(`{"model":"prov-a/m1"}`),
+		},
+	}}
+	r := newRouter(t, c)
+	resp, handled, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
+	if !handled || err != nil {
+		t.Fatalf("resolution failure must fall back: handled=%v err=%v", handled, err)
+	}
+	if !strings.Contains(string(resp.Payload), `"model":"smart/coding-auto"`) {
+		t.Fatalf("response: %s", resp.Payload)
+	}
+	if got := c.count(upstream.MethodHostModelExecute); got != 2 {
+		t.Fatalf("fallback must reach the second target: executes=%d", got)
+	}
+	// Router-internal cooldown marking is unchanged: the failed target is
+	// still recorded down.
+	if !downed(r, "prov-b/m2") {
+		t.Fatalf("resolution failure must still cool the target: %v", r.TargetStates())
+	}
+	// The recorded fallback event carries the translated 503, not 400.
+	var found bool
+	for _, ev := range r.Recent(16) {
+		if ev.Event == "fallback" && ev.Target == "prov-b/m2" && ev.Status == "503" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("fallback event must record 503: %v", r.Recent(16))
+	}
+}
+
+// TestExecuteTargetResolutionExhausts503: when every target fails
+// resolution the client gets the transient 503 exhaustion — never the raw
+// model-support 4xx that would park the auth for 12h.
+func TestExecuteTargetResolutionExhausts503(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecute: {
+			{err: resolutionErr(upstream.MethodHostModelExecute, 400, "prov-b/m2")},
+			{err: resolutionErr(upstream.MethodHostModelExecute, 404, "prov-a/m1")},
+		},
+	}}
+	r := newRouter(t, c)
+	_, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
+	var se *executor.StatusError
+	if !errors.As(err, &se) || se.HTTPStatus != 503 || !se.Retryable {
+		t.Fatalf("resolution exhaustion must be 503/retryable, got %+v", se)
+	}
+	if se.Code == "invalid_request" || se.Code == "model_not_found" {
+		t.Fatalf("model-support code must not leak: %+v", se)
+	}
+	if len(r.TargetStates()) != 2 {
+		t.Fatalf("both targets should be cooled: %v", r.TargetStates())
+	}
+}
+
+// TestExecuteEnvelopeTargetResolution: the same failure arriving as a
+// non-2xx status_code on a success envelope (body carries the error
+// document) translates identically.
+func TestExecuteEnvelopeTargetResolution(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecute: {
+			{result: resolutionBody(400, "prov-b/m2")},
+			okExecResponse(`{"model":"prov-a/m1"}`),
+		},
+	}}
+	r := newRouter(t, c)
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
+		t.Fatalf("envelope resolution failure must fall back: %v", err)
+	}
+	if !downed(r, "prov-b/m2") {
+		t.Fatalf("target should be cooled")
+	}
+}
+
+// TestExecuteResolutionPlainText: the flattened "unknown provider for
+// model" phrasing (no JSON wrapper) translates too — stream_read errors
+// and relayed messages arrive this way.
+func TestExecuteResolutionPlainText(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecute: {
+			{err: &upstream.HostError{
+				Method: upstream.MethodHostModelExecute, Code: "host_call_failed",
+				Message: "unknown provider for model prov-b/m2", HTTPStatus: 400,
+			}},
+			okExecResponse(`{"model":"prov-a/m1"}`),
+		},
+	}}
+	r := newRouter(t, c)
+	if _, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps()); err != nil {
+		t.Fatalf("plain-text resolution failure must fall back: %v", err)
+	}
+	if !downed(r, "prov-b/m2") {
+		t.Fatalf("target should be cooled")
+	}
+}
+
+// TestExecuteUpstream4xxUnaffected pins the negative side: genuine
+// upstream/client 4xx errors that are NOT target-resolution failures keep
+// their fatal propagate-parity (401 -> invalid_api_key, 400 -> 400).
+func TestExecuteUpstream4xxUnaffected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		msg    string
+		want   int
+		code   string
+	}{
+		{"401 unauthorized", 401, "invalid credentials", 401, "invalid_api_key"},
+		{"400 bad request", 400, "bad request", 400, "invalid_request"},
+		{"422 validation", 422, "unprocessable entity", 422, "upstream_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+				upstream.MethodHostModelExecute: {
+					{err: hostErr(tc.status, tc.msg)},
+					okExecResponse(`{"model":"prov-a/m1"}`),
+				},
+			}}
+			r := newRouter(t, c)
+			_, _, err := r.Execute(context.Background(), smartReq("smart/coding-auto"), testRouting(), testDeps())
+			var se *executor.StatusError
+			if !errors.As(err, &se) || se.HTTPStatus != tc.want {
+				t.Fatalf("want %d, got %+v", tc.want, se)
+			}
+			if tc.code != "" && se.Code != tc.code {
+				t.Fatalf("want code %q, got %+v", tc.code, se)
+			}
+			if got := c.count(upstream.MethodHostModelExecute); got != 1 {
+				t.Fatalf("non-resolution 4xx must stay fatal (no fallback): executes=%d", got)
+			}
+		})
+	}
+}
+
+// TestStreamTargetResolutionFallsBack: the stream-open path translates the
+// same failure — fallback to the next target, failed target cooled.
+func TestStreamTargetResolutionFallsBack(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecuteStream: {
+			{err: resolutionErr(upstream.MethodHostModelExecuteStream, 400, "prov-b/m2")},
+			streamOpen("hs-2"),
+		},
+		upstream.MethodHostModelStreamRead: {
+			{result: hostModelStreamReadResponse{Payload: []byte(`{"model":"prov-a/m1"}`), Done: true}},
+		},
+	}}
+	sk := &sink{}
+	r := newRouter(t, c)
+	_, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	if err != nil {
+		t.Fatalf("stream resolution failure must fall back: %v", err)
+	}
+	wantStreamModels(t, c, []string{"prov-b/m2", "prov-a/m1"})
+	if !downed(r, "prov-b/m2") {
+		t.Fatalf("failed target must be cooled")
+	}
+	waitFor(t, sk.isClosed, "pump close")
+}
+
+// TestStreamTargetResolutionExhausts503: every stream target failing
+// resolution surfaces the transient 503, never the raw 4xx.
+func TestStreamTargetResolutionExhausts503(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecuteStream: {
+			{err: resolutionErr(upstream.MethodHostModelExecuteStream, 400, "prov-b/m2")},
+			{err: resolutionErr(upstream.MethodHostModelExecuteStream, 404, "prov-a/m1")},
+		},
+	}}
+	sk := &sink{}
+	r := newRouter(t, c)
+	_, handled, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps())
+	var se *executor.StatusError
+	if !handled || !errors.As(err, &se) || se.HTTPStatus != 503 || !se.Retryable {
+		t.Fatalf("want 503/retryable exhaustion, got %+v", se)
+	}
+	if payloads, closed, _ := sk.snapshot(); closed || len(payloads) > 0 {
+		t.Fatalf("client stream must not be touched when routing fails")
+	}
+}
+
+// TestStreamFirstChunkResolutionFallsBack: a resolution failure surfacing
+// as the FIRST stream chunk (error document / flattened read error)
+// translates the same way — still pre-commit, still fall-back eligible.
+func TestStreamFirstChunkResolutionFallsBack(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecuteStream: {streamOpen("hs-1"), streamOpen("hs-2")},
+		upstream.MethodHostModelStreamRead: {
+			{result: hostModelStreamReadResponse{
+				Error: `{"error":{"message":"unknown provider for model prov-b/m2","code":"model_not_found"}}`,
+				Done:  true,
+			}},
+			{result: hostModelStreamReadResponse{Payload: []byte(`{"x":1}`), Done: true}},
+		},
+	}}
+	sk := &sink{}
+	r := newRouter(t, c)
+	if _, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps()); err != nil {
+		t.Fatalf("first-chunk resolution failure must fall back: %v", err)
+	}
+	wantStreamModels(t, c, []string{"prov-b/m2", "prov-a/m1"})
+	if !downed(r, "prov-b/m2") {
+		t.Fatalf("failed target must be cooled")
+	}
+	waitFor(t, sk.isClosed, "pump close")
+}
+
+// TestStreamPostCommitResolutionUnchanged: AFTER the first chunk the
+// contract forbids replay — a resolution-flavored stream error must keep
+// the existing post-commit shape (error document + verbatim close
+// message), not a translated retry.
+func TestStreamPostCommitResolutionUnchanged(t *testing.T) {
+	c := &scriptedCaller{byMeth: map[string][]scriptedResult{
+		upstream.MethodHostModelExecuteStream: {streamOpen("hs-1")},
+		upstream.MethodHostModelStreamRead: {
+			{result: hostModelStreamReadResponse{Payload: []byte(`{"model":"prov-b/m2"}`)}},
+			{result: hostModelStreamReadResponse{Error: "unknown provider for model prov-b/m2", Done: true}},
+		},
+	}}
+	sk := &sink{}
+	r := newRouter(t, c)
+	if _, _, err := r.ExecuteStream(context.Background(), smartReq("smart/coding-auto"), "s1", sk, testRouting(), testDeps()); err != nil {
+		t.Fatalf("stream open: %v", err)
+	}
+	waitFor(t, sk.isClosed, "pump close")
+	payloads, _, message := sk.snapshot()
+	if len(payloads) != 2 || !strings.Contains(payloads[1], `"error"`) {
+		t.Fatalf("post-commit error must be an error doc, payloads: %v", payloads)
+	}
+	if !strings.Contains(message, "unknown provider for model prov-b/m2") {
+		t.Fatalf("close message must carry the original text: %q", message)
+	}
+}
+
 func streamOpen(id string) scriptedResult {
 	return scriptedResult{result: hostModelStreamResponse{
 		StatusCode: 200, StreamID: id,

@@ -28,6 +28,13 @@
 // success-envelope headers on non-2xx results (the error path drops it).
 // Stream-read errors arrive as flattened strings; a small classifier
 // maps quota/cancellation phrases onto the same classes.
+//
+// Target-resolution failures (the host can no longer resolve the target
+// model/provider — "unknown provider for model", structured
+// model_not_found documents, 400/404/422 model-support replies) are
+// translated to a transient 503 before classification continues: the
+// host conductor would otherwise apply its 12h model-support auth
+// cooldown, killing every alias on the serving credential (P02-D2R2).
 package router
 
 import (
@@ -82,6 +89,16 @@ type Options struct {
 	// snapshot (executor.CheckBinding) and returns its instance — the
 	// virtual model's prefix must match it.
 	CheckBinding func(executor.ExecRequest) (*config.Instance, error)
+	// RoutingRecordAuth reports whether req's credential storage is a
+	// plugin-owned P02 routing record with a VALID signature (the service
+	// re-parses StorageJSON and verifies against the secret ring — the
+	// role="routing" marker alone is never proof). A non-nil record lets
+	// resolve bypass CheckBinding (the record has no instance/key); the
+	// record still only serves while routing.independent is on, routing
+	// is enabled and the record's own disabled flag is clear. Nil disables
+	// record recognition entirely — such requests then take the ordinary
+	// binding path and fail invalid_credential.
+	RoutingRecordAuth func(executor.ExecRequest) (*auth.RoutingRecord, bool)
 	// AuthList lists host auth files (host.auth.list); used only at
 	// cooldown-expiry evaluation to keep a target held while every
 	// serving credential is still unavailable. Nil skips the gate.
@@ -93,6 +110,13 @@ type Options struct {
 	// guessed. The routing gate does not read it yet: this feeds the
 	// management read path, not admission.
 	MetaFor func(config.RouteTarget) modelmeta.Meta
+	// MetaForView is the P03 single-generation variant: it returns a
+	// per-resolution meta resolver bound to ONE metadata generation
+	// (one catalog view), so an intersection never mixes pre- and
+	// post-refresh values mid-flight (contract §2.4). When set it takes
+	// precedence over MetaFor for request-path resolutions; MetaFor
+	// remains the status-path fallback.
+	MetaForView func() func(config.RouteTarget) modelmeta.Meta
 	// Now is the clock (tests may freeze it).
 	Now func() time.Time
 	// Usage receives per-request/per-attempt analytics snapshots. Nil (or
@@ -575,6 +599,7 @@ var streamQuotaRe = regexp.MustCompile(`(?i)429|rate.?limit|quota|resource_exhau
 // classify maps a failure to the routing policy:
 //
 //	context canceled          -> noCooldown; try next (local cancel)
+//	target-resolution failure -> 503 transient; try next (P02-D2R2)
 //	429 / stream-quota-phrase -> floor retry_after/30s; try next
 //	5xx, 408, transport       -> floor 30s; try next
 //	other 4xx (incl. 400)     -> fatal: return immediately
@@ -589,6 +614,16 @@ func classify(err error, status int) targetError {
 		if canceledMsg(he.Message) {
 			te.noCooldown = true
 			te.err = statusErrorOf(err, 0)
+			return te
+		}
+		// A target the host can no longer resolve is a service-side
+		// condition, not a client fault: translate to a transient 503 so
+		// the host conductor applies its short self-clearing cooldown
+		// instead of the 12h model-support one (P02-D2R2).
+		if isTargetResolutionError(te.status, he.Message) {
+			te.status = http.StatusServiceUnavailable
+			te.cooldown = defaultCooldown
+			te.err = targetResolutionStatusError(he.Message)
 			return te
 		}
 		switch {
@@ -610,6 +645,12 @@ func classify(err error, status int) targetError {
 	} else {
 		// Status-code failures (non-2xx response on a success envelope)
 		// and malformed results arrive as plain errors carrying status.
+		if isTargetResolutionError(status, err.Error()) {
+			te.status = http.StatusServiceUnavailable
+			te.cooldown = defaultCooldown
+			te.err = targetResolutionStatusError(err.Error())
+			return te
+		}
 		switch {
 		case status == http.StatusTooManyRequests:
 			te.cooldown = defaultCooldown
@@ -630,12 +671,21 @@ func classify(err error, status int) targetError {
 // classifyStreamFailure maps a flattened stream_read error string onto
 // the same classes. Stream errors carry no status; the quota regex
 // restores the 429 signal (quota_exceeded) and "context canceled" is
-// recognized as the no-health-signal case.
+// recognized as the no-health-signal case. target != "" marks a PRE-COMMIT
+// read (streamOne passes the target model; the post-commit pump passes "")
+// — only pre-commit failures may translate to the 503 class; post-commit
+// errors surface verbatim (no replay, contract).
 func classifyStreamFailure(target, msg string) targetError {
 	err := fmt.Errorf("target %s stream error: %s", target, msg)
 	switch {
 	case canceledMsg(msg):
 		return targetError{noCooldown: true, err: statusErrorOf(err, 0)}
+	case target != "" && isTargetResolutionError(0, msg):
+		return targetError{
+			status:   http.StatusServiceUnavailable,
+			cooldown: defaultCooldown,
+			err:      targetResolutionStatusError(msg),
+		}
 	case streamQuotaRe.MatchString(msg):
 		return targetError{status: http.StatusTooManyRequests, cooldown: defaultCooldown, err: statusErrorOf(err, http.StatusTooManyRequests)}
 	default:
@@ -646,6 +696,273 @@ func classifyStreamFailure(target, msg string) targetError {
 func canceledMsg(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "context canceled") || strings.Contains(m, "context cancelled")
+}
+
+// ---------------------------------------------------------------------------
+// target-resolution translation (P02-D2R2)
+// ---------------------------------------------------------------------------
+//
+// A smart-alias target names a REAL published model the host executes via
+// host.model.*. When that target disappears host-side (provider
+// unregistered, model removed) the nested execution fails with a
+// model-resolution error: a 400 "unknown provider for model <id>" whose
+// body carries {"code":"model_not_found"}, a structured model_not_found
+// document, a 404/422 model-support reply, or the same signal flattened
+// into a stream_read error string. That is a SERVICE-side condition of
+// the target — the client asked for the alias, which exists.
+//
+// Propagating the raw 4xx is dangerous: the host conductor classifies
+// model-support failures (conductor_cooldown.go isModelSupportResultError
+// — status 400/404/422 + support phrases, or a structured model_not_found
+// payload at ANY status) as a 12h AUTH-level cooldown on the credential
+// that served the request. For the P02 routing record that kills EVERY
+// alias for 12h, violating the contract that one bad alias must not
+// disable the rest. Translating the failure to 503 keeps it a transient
+// cooldown (<=60s, self-clearing) while the router's own per-target
+// backoff still marks the target down and falls back to the next one.
+//
+// The matchers below mirror the host's classifiers (host v8.1.x
+// conductor_cooldown.go + handlers_routing.go) closely enough to catch
+// every shape that would trigger the 12h path — plus the flattened
+// variants stream_read produces.
+
+// modelNotFoundIdentifiers are the normalized code/type tokens the host
+// treats as an explicit model-not-found signal
+// (isModelNotFoundIdentifier).
+var modelNotFoundIdentifiers = map[string]bool{
+	"model_not_found":       true,
+	"model_not_found_error": true,
+	"unknown_model":         true,
+	"model_does_not_exist":  true,
+	"model_not_exist":       true,
+}
+
+// modelSupportPhrases mirror isModelSupportErrorMessage: message
+// substrings that mark a model-support failure. The host only honors them
+// on 400/404/422, so callers must status-gate (stream-read text has no
+// status and is checked ungated only for the explicit phrases).
+var modelSupportPhrases = []string{
+	"model_not_supported",
+	"requested model is not supported",
+	"requested model is unsupported",
+	"requested model is unavailable",
+	"model is not supported",
+	"model not supported",
+	"unsupported model",
+	"model unavailable",
+	"not available for your plan",
+	"not available for your account",
+}
+
+// isTargetResolutionError reports whether a host.model.* failure names a
+// target the host can no longer resolve. raw is the fullest available
+// description: the HostError message (often a JSON error document), an
+// envelope error body, or a flattened stream_read string.
+//
+// Two tiers, mirroring the host's own gating:
+//   - UNGATED (any status, including 0): structured model-not-found
+//     documents and explicit model-not-found phrasing — the host's
+//     explicit check is not status-gated, so neither is ours.
+//   - GATED to 400/404/422: the looser model-support phrases.
+func isTargetResolutionError(status int, raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(s), &doc); err == nil && structuredModelNotFound(doc) {
+		return true
+	}
+	text := extractErrorMessage(s)
+	if text == "" {
+		text = s
+	}
+	if explicitModelNotFoundMessage(text) ||
+		strings.Contains(strings.ToLower(text), "unknown provider for model") {
+		return true
+	}
+	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	return isModelSupportMessage(text) || isModelSupportMessage(s)
+}
+
+// structuredModelNotFound scans a decoded JSON error document for the
+// host's explicit model-not-found signals: a code/type field carrying a
+// model-not-found identifier, or a message-ish field matching the
+// explicit phrasing — recursively (port of containsStructuredModelNotFound
+// with no requested-model narrowing: the target id is not known here and
+// the strong identifiers suffice).
+func structuredModelNotFound(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for key, item := range t {
+			if s, ok := item.(string); ok {
+				switch strings.ToLower(strings.TrimSpace(key)) {
+				case "code", "type":
+					norm := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(s)))
+					if modelNotFoundIdentifiers[norm] {
+						return true
+					}
+				case "error", "message", "detail", "error_description", "title":
+					if explicitModelNotFoundMessage(s) {
+						return true
+					}
+				}
+			}
+			switch item.(type) {
+			case map[string]any, []any:
+				if structuredModelNotFound(item) {
+					return true
+				}
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if s, ok := item.(string); ok && explicitModelNotFoundMessage(s) {
+				return true
+			}
+			if structuredModelNotFound(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// explicitModelNotFoundMessage is a port of the host's
+// isExplicitModelNotFoundMessage evaluated without a requested-model
+// reference: normalized model_not_found/unknown_model markers, the bare
+// "no such model"/"unknown model" prefixes, and "<model-phrase> not
+// found / does not exist / is unknown" shapes. The "in request"/"in
+// body" exclusions keep client-fault phrasing out.
+func explicitModelNotFoundMessage(message string) bool {
+	lower := strings.Trim(strings.ToLower(strings.TrimSpace(message)), " .!;\t\r\n")
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "in request") || strings.Contains(lower, "in body") || strings.Contains(lower, "request body") {
+		return false
+	}
+	normalized := strings.ReplaceAll(lower, "-", "_")
+	if strings.Contains(normalized, "model_not_found") || strings.Contains(normalized, "unknown_model") {
+		return true
+	}
+	for _, prefix := range []string{"no such model", "unknown model"} {
+		if lower != prefix && !strings.HasPrefix(lower, prefix+" ") && !strings.HasPrefix(lower, prefix+":") {
+			continue
+		}
+		// Any remainder still names a model the host could not resolve —
+		// via host.model.* the only model in scope IS the target.
+		return true
+	}
+	for _, prefix := range []string{"the requested model", "requested model", "the model", "model"} {
+		if lower != prefix && !strings.HasPrefix(lower, prefix+" ") && !strings.HasPrefix(lower, prefix+":") {
+			continue
+		}
+		remainder := strings.TrimSpace(strings.TrimPrefix(lower, prefix))
+		remainder = strings.TrimSpace(strings.TrimPrefix(remainder, ":"))
+		return isMissingModelPhrase(remainder)
+	}
+	return false
+}
+
+// isMissingModelPhrase ports the host's missing-model tail phrases.
+func isMissingModelPhrase(value string) bool {
+	switch strings.Trim(value, " .!;\t\r\n") {
+	case "not found", "was not found", "could not be found", "does not exist",
+		"doesn't exist", "not exist", "is unknown",
+		"does not exist or you do not have access to it":
+		return true
+	default:
+		return false
+	}
+}
+
+// isModelSupportMessage reports whether msg contains one of the host's
+// model-support phrases (status-gated by the caller).
+func isModelSupportMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, pattern := range modelSupportPhrases {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractErrorMessage pulls the human-readable message out of an upstream
+// error document: {"error":"..."}, {"error":{"message":"..."}} or a bare
+// {"message":"..."}. Plain text passes through; a JSON document without a
+// usable message yields "" — the raw structure is never surfaced because
+// it can carry structured model_not_found markers the host would
+// re-classify (see targetResolutionStatusError).
+func extractErrorMessage(body string) string {
+	s := strings.TrimSpace(body)
+	if s == "" {
+		return ""
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(s), &doc); err != nil {
+		return s
+	}
+	return errorMessageFromJSON(doc)
+}
+
+// errorMessageFromJSON extracts a plain-text message from a decoded JSON
+// error document. A message that is itself JSON is refused: surfacing it
+// verbatim would let a double-encoded {"code":"model_not_found"} reach
+// the host's structured classifier and re-trigger the 12h cooldown.
+func errorMessageFromJSON(doc any) string {
+	m, ok := doc.(map[string]any)
+	if !ok {
+		return ""
+	}
+	msg := ""
+	if e, ok := m["error"]; ok {
+		switch ev := e.(type) {
+		case string:
+			msg = ev
+		case map[string]any:
+			if s, ok := ev["message"].(string); ok {
+				msg = s
+			}
+		}
+	}
+	if msg == "" {
+		if s, ok := m["message"].(string); ok {
+			msg = s
+		}
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return ""
+	}
+	var inner any
+	if json.Unmarshal([]byte(msg), &inner) == nil {
+		return ""
+	}
+	return msg
+}
+
+// targetResolutionStatusError builds the client-facing error for a
+// translated target-resolution failure: 503 + retryable + the ORIGINAL
+// upstream message (extracted to plain text — never the raw JSON
+// envelope, which would re-arm the host's model-not-found classifier).
+func targetResolutionStatusError(detail string) *executor.StatusError {
+	msg := extractErrorMessage(detail)
+	if msg == "" {
+		msg = "provider-hub: smart: target could not be resolved by the host (model/provider unavailable)"
+	}
+	return &executor.StatusError{
+		Code:       "upstream_unavailable",
+		Message:    msg,
+		HTTPStatus: http.StatusServiceUnavailable,
+		Retryable:  true,
+	}
 }
 
 // retryAfterFloor parses the Retry-After response header (delta-seconds
@@ -889,10 +1206,26 @@ func (r *Router) execOne(ctx context.Context, req executor.ExecRequest, doc *pay
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// Non-2xx on a success envelope carries headers — Retry-After is
-		// honored here (the error-envelope path drops it). The response
+		// honored here (the error-envelope path drops it). The body is the
+		// upstream error document: a target-resolution failure translates
+		// to 503 (P02-D2R2); other failures keep their status and now
+		// surface the real upstream message for debugging. The response
 		// (and its error body, which may still carry usage) is returned
 		// alongside the targetError; callers ignore resp when terr != nil.
-		te := classify(fmt.Errorf("target %s returned status %d", target.Model, resp.StatusCode), resp.StatusCode)
+		detail := string(resp.Body)
+		if isTargetResolutionError(resp.StatusCode, detail) {
+			te := targetError{
+				status:   http.StatusServiceUnavailable,
+				cooldown: defaultCooldown,
+				err:      targetResolutionStatusError(detail),
+			}
+			return &resp, &te
+		}
+		msg := fmt.Sprintf("target %s returned status %d", target.Model, resp.StatusCode)
+		if inner := extractErrorMessage(detail); inner != "" {
+			msg += ": " + inner
+		}
+		te := classify(errors.New(msg), resp.StatusCode)
 		if floor := retryAfterFloor(resp.Headers); floor > te.cooldown {
 			te.cooldown = floor
 		}
@@ -1226,9 +1559,40 @@ func (r *Router) resolve(req executor.ExecRequest, routing config.Routing, deps 
 	if alias == "" {
 		return nil, nil, false, nil
 	}
-	inst, err = r.opts.CheckBinding(req)
-	if err != nil {
-		return nil, nil, true, err
+	// P02 credential classification BEFORE binding: a signature-verified
+	// routing record has no instance/key, so CheckBinding can never
+	// serve it — it bypasses binding entirely but ONLY while independent
+	// mode is on, routing is enabled and the record is not disabled.
+	// Every other presentation (custom credential, forged/expired record,
+	// independent OFF) takes the ordinary binding path and fails closed.
+	var rec *auth.RoutingRecord
+	isRecord := false
+	if r.opts.RoutingRecordAuth != nil {
+		rec, isRecord = r.opts.RoutingRecordAuth(req)
+	}
+	if isRecord {
+		if rec == nil || rec.Disabled || !routing.Independent || !routing.Enabled {
+			return nil, nil, true, &executor.StatusError{
+				Code: "invalid_credential", HTTPStatus: http.StatusBadRequest,
+				Message: fmt.Sprintf("provider-hub: routing record credential %s is not active", req.AuthID),
+			}
+		}
+	} else {
+		var err error
+		inst, err = r.opts.CheckBinding(req)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		// P02 single-owner: under independent mode with a live alias set
+		// the routing record owns smart/* — a custom credential may not
+		// execute them. Rejected BEFORE the alias lookup so custom creds
+		// cannot enumerate alias state; OFF keeps the v0.9.1 behavior.
+		if routing.Independent && routing.Active() {
+			return nil, nil, true, &executor.StatusError{
+				Code: "routing_owned_by_record", HTTPStatus: http.StatusForbidden,
+				Message: fmt.Sprintf("provider-hub: smart model %q is owned by the routing record, not this credential", req.Model),
+			}
+		}
 	}
 	if !routing.Enabled {
 		return nil, nil, true, &executor.StatusError{
@@ -1262,6 +1626,17 @@ func (r *Router) resolve(req executor.ExecRequest, routing config.Routing, deps 
 // configured mode, fixed effort, per-target level support and the
 // enabled-target level intersection the runtime enforces).
 func Status(cfg config.Routing, r *Router) []map[string]any {
+	return StatusWithMeta(cfg, r, nil)
+}
+
+// StatusWithMeta is Status with an explicit per-target metadata resolver
+// (P03-R L1): the management layer passes a resolver bound to ONE
+// catalog view so every target of the render resolves against the same
+// metadata generation — and so the per-target lookup does not re-read
+// the live config snapshot through r.opts.MetaFor for every row. A nil
+// metaFor falls back to the router's wired MetaFor (status-path
+// fallback), preserving Status's exact behavior for direct callers.
+func StatusWithMeta(cfg config.Routing, r *Router, metaFor func(config.RouteTarget) modelmeta.Meta) []map[string]any {
 	aliases := make([]string, 0, len(cfg.VirtualModels))
 	for alias := range cfg.VirtualModels {
 		aliases = append(aliases, alias)
@@ -1283,7 +1658,7 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 		targets := make([]map[string]any, 0, len(vm.Targets))
 		metas := make([]modelmeta.Meta, 0, len(vm.Targets))
 		for _, t := range vm.Targets {
-			meta := statusTargetMeta(r, t)
+			meta := statusTargetMeta(r, t, metaFor)
 			if t.Enabled {
 				metas = append(metas, meta)
 			}
@@ -1353,10 +1728,15 @@ func Status(cfg config.Routing, r *Router) []map[string]any {
 	return out
 }
 
-// statusTargetMeta resolves the displayed metadata for one target via
-// the wired resolver; with none it surfaces only explicit per-target
-// overrides — the status view never guesses values.
-func statusTargetMeta(r *Router, t config.RouteTarget) modelmeta.Meta {
+// statusTargetMeta resolves the displayed metadata for one target. An
+// explicit metaFor (StatusWithMeta — one catalog view per render) wins;
+// otherwise the router's wired MetaFor answers; with neither it surfaces
+// only explicit per-target overrides — the status view never guesses
+// values.
+func statusTargetMeta(r *Router, t config.RouteTarget, metaFor func(config.RouteTarget) modelmeta.Meta) modelmeta.Meta {
+	if metaFor != nil {
+		return metaFor(t)
+	}
 	if r != nil && r.opts.MetaFor != nil {
 		return r.opts.MetaFor(t)
 	}

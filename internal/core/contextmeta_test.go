@@ -24,6 +24,10 @@ func (f metadaterSource) ModelMeta(instID, upstream string) catalog.ModelInfo {
 // devin/swe-2-1 resolves purely from the embedded spec; the commandcode
 // target takes its runtime-discovered context while the spec table fills
 // the max output the upstream did not publish.
+//
+// P03: commandcode must be a configured INSTANCE for the discovery leg
+// to apply — an unconfigured "commandcode/…" target is now classified
+// native (provider not an instance) and bypasses Metadater entirely.
 func TestMetaForSources(t *testing.T) {
 	src := metadaterSource{
 		Source: catalog.Static{},
@@ -35,6 +39,19 @@ func TestMetaForSources(t *testing.T) {
 		},
 	}
 	s := New(newFakeHost(t), "test", Options{Catalog: src, SkipMint: true})
+	// Declare commandcode as an instance so "commandcode/…" targets
+	// classify custom (instance wins) and the discovery leg applies.
+	if err := s.Configure([]byte(`enabled: true
+instances:
+  commandcode:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:1"
+    allow-private-upstream: true
+    keys: ["k"]
+    models: ["m1"]
+`), false); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
 
 	// Spec-only target: 262144/65536 tagged spec.
 	got := s.MetaFor(config.RouteTarget{Model: "devin/swe-2-1", Enabled: true})

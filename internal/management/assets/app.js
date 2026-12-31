@@ -81,6 +81,7 @@ function stopAll() {
   stopRoutePoll();
   stopUsagePoll();
   hub.routing = null; hub.routingLoaded = false; hub.routingError = null;
+  hub.rtStatus = null; hub.rtStatusBusy = false;
   hub.modelIds = null; hub.modelIdsAt = 0; hub.modelIdsBusy = false;
   hub.modelDefs = null; hub.modelDefsAt = 0; hub.modelDefsBusy = false;
   hub.usageLoading = false; hub.usageErr = null; hub.usageStale = false;
@@ -640,6 +641,50 @@ var I18N = {
     "rt.evName.context_overflow": "Context overflow",
     "rt.reasonUnknown": "Upstream error (no details)",
     "rt.masterOff": "Smart routing is off — virtual models are not served.",
+    "rt.sync.step.saved": "Saved",
+    "rt.sync.step.syncing": "Syncing",
+    "rt.sync.step.published": "Published",
+    "rt.sync.step.ready": "Targets ready",
+    "rt.sync.step.saved.title": "Configuration is committed to the overlay file.",
+    "rt.sync.step.saved.titleDirty": "Configuration saved but durability on disk is not confirmed yet.",
+    "rt.sync.step.syncing.title": "The routing record mirrors the current config on the host.",
+    "rt.sync.step.syncing.titleActive": "The routing record is being synced to the host (background worker).",
+    "rt.sync.step.published.title": "smart/* aliases are registered on the host by the routing record.",
+    "rt.sync.step.ready.title": "Every target has metadata — routing and reasoning levels are resolved.",
+    "rt.sync.step.ready.titleLoading": "Native provider metadata is still loading — this can take a few minutes after startup.",
+    "rt.sync.banner.conflict": "Routing record conflict",
+    "rt.sync.banner.conflictBody": "The file “provider-hub.routing.json” exists but is not recognized as plugin-owned — the plugin cannot publish smart/* aliases and will never overwrite or remove it. Back up that file if needed, then move it out of the auth directory; the next sync re-creates the routing record automatically (no restart needed).",
+    "rt.sync.banner.saveFailed": "Routing record write failed",
+    "rt.sync.banner.saveFailedBody": "The host could not write the routing record. Check the auth directory is writable and retry — the sync worker retries automatically.",
+    "rt.sync.banner.authDir": "Credential directory unknown",
+    "rt.sync.banner.authDirBody": "No credential has been written yet, so the host auth directory is unknown and smart/* aliases cannot be published. Connect a native credential (add an instance or sign in) — the routing record follows automatically on the next sync.",
+    "rt.sync.banner.secretUnbound": "Secret not persisted yet",
+    "rt.sync.banner.secretUnboundBody": "The signing secret is not bound to a persisted file yet, so the routing record cannot be signed durably. This usually resolves on its own once the first credential write lands — wait for the next sync.",
+    "rt.sync.banner.persistUnconfirmed": "Config save not yet confirmed on disk",
+    "rt.sync.banner.persistUnconfirmedBody": "The overlay rename landed but durability was never verified — a restart could lose the last change. Keep the app running and check free disk space; the next successful save clears this.",
+    "rt.sync.banner.overlayCorrupt": "Overlay file needs attention",
+    "rt.sync.banner.overlayCorruptBody": "The overlay file is missing, corrupt or unreadable — managed changes may not survive a restart. Run a small save (e.g. toggle an alias) to rewrite it, or inspect the file.",
+    "rt.sync.banner.independentOff": "smart/* is still published per instance",
+    "rt.sync.banner.independentOffBody": "Independent publishing is off: every enabled credential publishes the aliases. To let the plugin own publishing through a single routing record, set “routing.independent: true” in the base config file and save it — the host picks up config changes automatically. This cannot be enabled from the UI.",
+    "rt.sync.banner.syncing": "Syncing routing configuration…",
+    "rt.sync.banner.syncingBody": "The background worker is applying the committed config to the host — smart/* publishing converges within a few seconds.",
+    "rt.sync.banner.syncError": "Last sync pass failed",
+    "rt.sync.banner.syncErrorBody": "The last background sync reported an error — publishing may be stale. The worker retries automatically.",
+    "rt.sync.banner.notSynced": "Waiting for the first sync",
+    "rt.sync.banner.notSyncedBody": "The routing record has not been synced yet — the background worker picks it up within a few seconds.",
+    "rt.sync.native.loading": "loading",
+    "rt.sync.native.error": "failed",
+    "rt.sync.native.empty": "no credential",
+    "rt.sync.native.unsupported": "unsupported",
+    "rt.sync.metaWait": "Native metadata is loading for {providers} — this can take a few minutes after startup. Reasoning levels and context limits appear automatically when it is ready.",
+    "rt.sync.metaWaitErr": "Native metadata for {providers} is not ready yet — this is common right after startup and recovers on its own within a few minutes. Routing uses spec fallbacks until then. If it persists, the provider may be missing a credential.",
+    "rt.sync.chipWait": "Metadata is loading — can take a few minutes after startup",
+    "rt.sync.catalog.loading": "Loading native metadata…",
+    "rt.sync.catalog.empty-no-credential": "Native metadata not ready — possibly no credential for this provider, possibly still syncing after startup",
+    "rt.sync.catalog.error-timeout": "Metadata fetch timed out",
+    "rt.sync.catalog.error-rpc": "Metadata fetch failed",
+    "rt.sync.catalog.pending": "Waiting to load native metadata",
+    "rt.sync.catalog.unsupported-callback": "The host cannot provide native metadata",
     "rt.alias": "Alias",
     "rt.aliasHint": "Lowercase letters, digits and “-”. Clients call it as <instance>/smart/<alias>.",
     "rt.aliasLocked": "The alias can't change after creation.",
@@ -1338,6 +1383,50 @@ var I18N = {
     "rt.evName.context_overflow": "Tràn context",
     "rt.reasonUnknown": "Lỗi upstream (không có chi tiết)",
     "rt.masterOff": "Định tuyến thông minh đang tắt — model ảo không được phục vụ.",
+    "rt.sync.step.saved": "Đã lưu",
+    "rt.sync.step.syncing": "Đang đồng bộ",
+    "rt.sync.step.published": "Đã công bố",
+    "rt.sync.step.ready": "Target sẵn sàng",
+    "rt.sync.step.saved.title": "Cấu hình đã ghi vào file overlay.",
+    "rt.sync.step.saved.titleDirty": "Cấu hình đã lưu nhưng độ bền trên đĩa chưa được xác nhận.",
+    "rt.sync.step.syncing.title": "Routing record trên host đã khớp cấu hình hiện tại.",
+    "rt.sync.step.syncing.titleActive": "Routing record đang đồng bộ lên host (worker nền).",
+    "rt.sync.step.published.title": "Các alias smart/* đã đăng ký trên host qua routing record.",
+    "rt.sync.step.ready.title": "Mọi target đã có metadata — routing và mức reasoning đã được phân giải.",
+    "rt.sync.step.ready.titleLoading": "Metadata của provider native vẫn đang nạp — có thể mất vài phút sau khởi động.",
+    "rt.sync.banner.conflict": "Routing record bị xung đột",
+    "rt.sync.banner.conflictBody": "File “provider-hub.routing.json” đã tồn tại nhưng không được nhận diện là của plugin — plugin không thể công bố alias smart/* và tuyệt đối không ghi đè hay xóa nó. Sao lưu file đó nếu cần, rồi di chuyển nó ra khỏi thư mục auth; lần đồng bộ tiếp theo sẽ tự tạo lại routing record (không cần khởi động lại host).",
+    "rt.sync.banner.saveFailed": "Không ghi được routing record",
+    "rt.sync.banner.saveFailedBody": "Host không ghi được routing record. Kiểm tra thư mục auth có quyền ghi và thử lại — worker đồng bộ tự thử lại.",
+    "rt.sync.banner.authDir": "Chưa biết thư mục credential",
+    "rt.sync.banner.authDirBody": "Chưa có credential nào được ghi nên host chưa biết thư mục auth và alias smart/* chưa thể công bố. Kết nối một credential native (thêm instance hoặc đăng nhập) — routing record sẽ tự theo sau ở lần đồng bộ tiếp theo.",
+    "rt.sync.banner.secretUnbound": "Khóa ký chưa được lưu bền",
+    "rt.sync.banner.secretUnboundBody": "Khóa ký chưa gắn với file lưu bền nên routing record chưa thể ký bền vững. Thường tự hết khi lần ghi credential đầu tiên hoàn tất — chờ lần đồng bộ tiếp theo.",
+    "rt.sync.banner.persistUnconfirmed": "Việc lưu cấu hình chưa xác nhận trên đĩa",
+    "rt.sync.banner.persistUnconfirmedBody": "File overlay đã đổi tên nhưng độ bền chưa được xác minh — khởi động lại có thể mất thay đổi cuối. Giữ app chạy và kiểm tra dung lượng đĩa; lần lưu thành công tiếp theo sẽ xóa trạng thái này.",
+    "rt.sync.banner.overlayCorrupt": "File overlay cần xử lý",
+    "rt.sync.banner.overlayCorruptBody": "File overlay bị thiếu, hỏng hoặc không đọc được — thay đổi quản lý có thể không giữ được sau khởi động lại. Lưu một thay đổi nhỏ (ví dụ bật/tắt alias) để ghi lại file, hoặc kiểm tra file trực tiếp.",
+    "rt.sync.banner.independentOff": "smart/* vẫn công bố theo từng instance",
+    "rt.sync.banner.independentOffBody": "Chế độ công bố độc lập đang tắt: mọi credential đang bật đều công bố alias. Để plugin làm chủ việc công bố qua một routing record duy nhất, đặt “routing.independent: true” trong file config gốc rồi lưu file — host tự nạp lại cấu hình. Không thể bật từ giao diện này.",
+    "rt.sync.banner.syncing": "Đang đồng bộ cấu hình routing…",
+    "rt.sync.banner.syncingBody": "Worker nền đang áp cấu hình đã commit lên host — việc công bố smart/* hội tụ trong vài giây.",
+    "rt.sync.banner.syncError": "Lần đồng bộ cuối thất bại",
+    "rt.sync.banner.syncErrorBody": "Lần đồng bộ nền cuối báo lỗi — việc công bố có thể đang cũ. Worker tự thử lại.",
+    "rt.sync.banner.notSynced": "Đang chờ lần đồng bộ đầu tiên",
+    "rt.sync.banner.notSyncedBody": "Routing record chưa được đồng bộ — worker nền sẽ xử lý trong vài giây.",
+    "rt.sync.native.loading": "đang nạp",
+    "rt.sync.native.error": "lỗi",
+    "rt.sync.native.empty": "thiếu credential",
+    "rt.sync.native.unsupported": "không hỗ trợ",
+    "rt.sync.metaWait": "Đang nạp metadata native của {providers} — có thể mất vài phút sau khởi động. Mức reasoning và giới hạn context tự hiện khi sẵn sàng.",
+    "rt.sync.metaWaitErr": "Metadata native của {providers} chưa sẵn sàng — thường gặp ngay sau khởi động và tự phục hồi trong vài phút. Routing dùng spec dự phòng trong lúc đó. Nếu kéo dài, provider có thể thiếu credential.",
+    "rt.sync.chipWait": "Metadata đang nạp — có thể mất vài phút sau khởi động",
+    "rt.sync.catalog.loading": "Đang nạp metadata native…",
+    "rt.sync.catalog.empty-no-credential": "Metadata native chưa sẵn sàng — có thể thiếu credential, có thể vẫn đang đồng bộ sau khởi động",
+    "rt.sync.catalog.error-timeout": "Nạp metadata bị hết thời gian chờ",
+    "rt.sync.catalog.error-rpc": "Nạp metadata thất bại",
+    "rt.sync.catalog.pending": "Đang chờ nạp metadata native",
+    "rt.sync.catalog.unsupported-callback": "Host không cung cấp được metadata native",
     "rt.alias": "Alias",
     "rt.err.aliasExists": "Đã có model ảo dùng alias này.",
     "rt.err.modelField": "Chọn model cho target này.",
@@ -2701,6 +2790,16 @@ function listRow(inst) {
 /* ---------- dropdown menu ---------- */
 
 // Position a floating menu near its anchor (viewport-flipping).
+// Focus without scrolling — plain focus() scrolls the element into view,
+// and the capture scroll listener reads that as "the page moved" and
+// closes the menu instantly (flaky: depended on the anchor's viewport
+// position). Menus are always opened fully clamped inside the viewport,
+// so no scroll is ever needed for the focus itself.
+function focusNoScroll(node) {
+  if (!node || !node.focus) return;
+  try { node.focus({ preventScroll: true }); }
+  catch (e) { try { node.focus(); } catch (e2) {} }
+}
 function positionMenu(m, anchor) {
   document.body.appendChild(m);
   var r = anchor.getBoundingClientRect();
@@ -2712,6 +2811,12 @@ function positionMenu(m, anchor) {
   if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
   // never slide under the host chrome when framed
   if (y < chromeTop + 6) y = chromeTop + 6;
+  // Final clamp: on short viewports neither below nor above the anchor
+  // may fit — the flip above can still overflow the bottom edge and push
+  // menu items outside the clickable area. Cap the bottom, then re-apply
+  // the top bound (a menu taller than the viewport is out of scope here).
+  var maxY = window.innerHeight - mh - 8;
+  if (y > maxY) y = Math.max(chromeTop + 6, maxY);
   m.style.left = x + "px"; m.style.top = y + "px";
 }
 function showMenu(m, anchor) {
@@ -2721,7 +2826,7 @@ function showMenu(m, anchor) {
   menuEl = m; menuAnchor = anchor;
   anchor.setAttribute("aria-expanded", "true");
   anchor.setAttribute("aria-controls", m.id);
-  var first = m.querySelector(".menu-item"); if (first) first.focus();
+  focusNoScroll(m.querySelector(".menu-item"));
 }
 function menuItem(icon, label, danger, cb) {
   var b = document.createElement("button");
@@ -2761,7 +2866,11 @@ function openTopMenu(anchor) {
   m.appendChild(menuItem("power", t("header.disconnect"), true, doDisconnect));
   showMenu(m, anchor);
 }
-function closeMenu() {
+function closeMenu(opts) {
+  var refocus = !opts || opts.refocus !== false;
+  var fromRender = !!(opts && opts.fromRender);
+  var routingMenu = !!(menuAnchor && menuAnchor.closest &&
+    menuAnchor.closest("#rtBody"));
   if (menuEl) {
     if (menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
     removeLayer(menuEl);
@@ -2769,18 +2878,29 @@ function closeMenu() {
   if (menuAnchor) {
     menuAnchor.setAttribute("aria-expanded", "false");
     menuAnchor.removeAttribute("aria-controls");
-    try { menuAnchor.focus(); } catch (e) {}
+    // Refocus restores keyboard continuity — but NEVER scroll (the close
+    // often happens BECAUSE of a scroll/outside interaction, and scrolling
+    // back would fight the user) and skip it entirely when the close was
+    // triggered by pointer interaction outside the menu: the pointer's
+    // click target should receive focus, not the anchor.
+    if (refocus) focusNoScroll(menuAnchor);
   }
   menuEl = null; menuAnchor = null;
+  // Routing-poll completions defer their re-render while a routing menu is
+  // open (rebuilding #rtBody would otherwise close the menu right after
+  // the click — the flaky-menu vector). Apply the deferred render when the
+  // menu closes; the sig check makes it a no-op when nothing changed.
+  // Skipped when this close IS the rebuild, which would recurse.
+  if (!fromRender && routingMenu && hub.view === "routing") renderRouting();
 }
 document.addEventListener("pointerdown", function(e) {
   // Clicking the anchor is handled by its own click (toggle), not as "outside".
   if (menuEl && !menuEl.contains(e.target) &&
-      !(menuAnchor && menuAnchor.contains(e.target))) closeMenu();
+      !(menuAnchor && menuAnchor.contains(e.target))) closeMenu({ refocus: false });
 });
 // fixed-position menu would detach from its anchor — close instead of drift
-window.addEventListener("scroll", function() { if (menuEl) closeMenu(); }, true);
-window.addEventListener("resize", function() { if (menuEl) closeMenu(); });
+window.addEventListener("scroll", function() { if (menuEl) closeMenu({ refocus: false }); }, true);
+window.addEventListener("resize", function() { if (menuEl) closeMenu({ refocus: false }); });
 document.addEventListener("keydown", function(e) {
   if (!menuEl) return;
   var items = menuEl.querySelectorAll(".menu-item");
@@ -3557,7 +3677,7 @@ function renderModelRows(inst, p) {
     row.appendChild(ic); row.appendChild(names);
     var ctxVal = ctx[upstream] || ctx[pub];
     if (typeof ctxVal === "number" && ctxVal > 0) {
-      row.appendChild(el("span", "model-ctx", fmtNum(ctxVal) + " ctx"));
+      row.appendChild(el("span", "model-ctx", fmtNumCompact(ctxVal) + " ctx"));
     }
     var copy = document.createElement("button");
     copy.className = "btn icon copy-btn"; copy.type = "button";
@@ -3598,7 +3718,11 @@ function renderModelRows(inst, p) {
     }
   }
 }
-function fmtNum(n) {
+// Compact token-count format for the models tab ("262k", "1.5M"). Kept
+// separate from the locale-aware fmtNum below — a second top-level
+// `function fmtNum` here would silently shadow it in sloppy mode and is a
+// hard SyntaxError under module/strict parsing.
+function fmtNumCompact(n) {
   if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
   if (n >= 1000) return Math.round(n / 1000) + "k";
   return String(n);
@@ -4863,6 +4987,8 @@ var hub = {
   eventsOpen: false,
   pubOpen: {},             // per-alias "Public model ID" disclosure state
   routingSig: null,        // skip list rebuilds when poll data is unchanged
+  rtStatus: null,          // extracted routing-relevant /status surface (P04)
+  rtStatusBusy: false,
   pubIds: loadPubIds(),    // last known public IDs per alias
   oc: {                    // OpenCode export drawer state
     alias: "",
@@ -4990,6 +5116,178 @@ function rtTick() {
   if (hub.view !== "routing" || !app.authed) { stopRoutePoll(); return; }
   if (menuEl) return; // keep an open overflow menu anchored — poll next tick
   fetchRouting(true);
+  fetchRouteStatus();
+}
+
+/* ---------- routing sync status surface (P04) ----------
+   GET /routing/status is the slim routing-only payload: routing.record
+   (state+reason+published), the sync worker flag, overlay durability,
+   per-provider native-catalog state and bare instance ids — WITHOUT the
+   per-instance views, so the 5s poll never triggers host.auth.list scans
+   or per-key upstream quota RPCs (P04-R M1). The full /status stays the
+   source for the other tabs. The fetch rides the routing poll cadence
+   (5s, never faster): it is kicked in parallel with every fetchRouting
+   call and guarded against overlap. */
+function fetchRouteStatus() {
+  if (!app.authed || hub.rtStatusBusy) return;
+  hub.rtStatusBusy = true;
+  api("/routing/status").then(function(st) {
+    hub.rtStatusBusy = false;
+    hub.rtStatus = rtStatusExtract(st || {});
+    // Deferred while a routing menu is open: a sig-changing rebuild would
+    // destroy the anchor and close the menu right after the user's click
+    // (closeMenu applies the deferred render when the menu closes).
+    if (hub.view === "routing" && !menuEl) renderRouting();
+  }).catch(function(e) {
+    hub.rtStatusBusy = false;
+    if (isAuthErr(e)) { stopRoutePoll(); return; }
+    // Silent: the strip simply keeps the last snapshot — it is advisory.
+  });
+}
+
+// Extract only the routing-relevant branches of the (slim) status payload
+// and normalize them into plain scalars/arrays so the view signature
+// compares cheaply and missing branches stay distinguishable from empty
+// ones. `instances` arrives as a bare id list on /routing/status (and as
+// full view objects on the legacy /status shape) — both normalize to
+// instIds for native/custom target classification.
+function rtStatusExtract(st) {
+  var routing = st && st.routing && typeof st.routing === "object" ? st.routing : null;
+  var rec = routing && routing.record && typeof routing.record === "object"
+    ? routing.record : null;
+  var instIds = [];
+  var instRaw = st && st.instances;
+  if (Array.isArray(instRaw)) {
+    instRaw.forEach(function(it) {
+      var id = typeof it === "string" ? it : (it && typeof it === "object" ? it.id : "");
+      if (typeof id === "string" && id) instIds.push(id);
+    });
+  }
+  var out = {
+    instIds: instIds,
+    record: rec ? {
+      state: typeof rec.state === "string" ? rec.state : "",
+      reason: typeof rec.reason === "string" ? rec.reason : "",
+      published: Array.isArray(rec.published)
+        ? rec.published.filter(function(a) { return typeof a === "string"; }) : [],
+      file: typeof rec.file === "string" ? rec.file : ""
+    } : null,
+    sync: st && st.sync && typeof st.sync === "object" ? {
+      pending: !!st.sync.pending,
+      lastError: typeof st.sync.last_error === "string" ? st.sync.last_error : ""
+    } : { pending: false, lastError: "" },
+    overlay: st && st.overlay && typeof st.overlay === "object" ? {
+      state: typeof st.overlay.state === "string" ? st.overlay.state : "",
+      unconfirmed: !!st.overlay.unconfirmed,
+      lastPersistError: typeof st.overlay.last_persist_error === "string"
+        ? st.overlay.last_persist_error : ""
+    } : { state: "", unconfirmed: false, lastPersistError: "" },
+    catalog: {}
+  };
+  var cat = st && st.catalog_native && typeof st.catalog_native === "object"
+    ? st.catalog_native : null;
+  if (cat) {
+    Object.keys(cat).forEach(function(p) {
+      var c = cat[p];
+      if (!c || typeof c !== "object") return;
+      out.catalog[p] = {
+        state: typeof c.state === "string" ? c.state : "",
+        models: typeof c.models === "number" ? c.models : 0,
+        error: typeof c.error === "string" ? c.error : ""
+      };
+    });
+  }
+  return out;
+}
+
+// Independent mode inference: the backend only surfaces routing.record when
+// independent is ON or a record was previously seen. The true OFF signal is
+// reason==="independent_off" — state==="disabled" ALSO occurs while
+// independent is ON but every alias is disabled (the record converges to
+// disabled with an empty reason), so keying on state alone would show the
+// "bật independent" banner to users who already enabled it (P04-R L1). A
+// missing record object means OFF with no record history (fresh install).
+function rtIndependentOn(s) {
+  if (!s || !s.record) return false;
+  if (s.record.reason === "independent_off") return false;
+  return true;
+}
+
+// Native catalog lookup for one routing target: the provider pin wins; an
+// unpinned "prov/model" id derives the key from its leading segment — the
+// exact derivation NativeProviders applies on the backend, including the
+// instance-id exclusion (a pin/segment naming a configured instance is a
+// custom target, never native). Instance ids come from the slim status
+// payload's bare id list (fresh every poll), falling back to the last full
+// /status snapshot only while it has not landed yet. Returns null for
+// targets that carry no native signal.
+function rtNativeKeyOf(tgt) {
+  if (!tgt || typeof tgt !== "object") return null;
+  var inst = {};
+  // instIds is authoritative once present — an EMPTY list means "zero
+  // configured instances" and must not fall back to a stale /status
+  // snapshot; only a missing field (pre-first-poll) falls back.
+  var ids = (hub.rtStatus && hub.rtStatus.instIds) || null;
+  if (ids === null) {
+    var list = (app.status && app.status.instances) || [];
+    ids = [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) ids.push(String(list[i].id));
+    }
+  }
+  for (var j = 0; j < ids.length; j++) inst[ids[j]] = true;
+  var pin = String(tgt.provider || "").trim();
+  if (pin && pin !== "provider-hub") {
+    return inst[pin] ? null : pin.toLowerCase();
+  }
+  var model = String(tgt.model || "").trim();
+  var slash = model.indexOf("/");
+  if (slash > 0) {
+    var seg = model.slice(0, slash);
+    // Backend parity (P04-R L2): nativeProviderSet rejects a target when
+    // the model is "smart/..." OR contains "/smart/" at ANY position —
+    // not just a leading "smart" segment.
+    if (seg.toLowerCase() === "smart" ||
+        model.toLowerCase().indexOf("/smart/") !== -1) return null;
+    if (seg === "provider-hub") return null;
+    if (inst[seg]) return null;
+    return seg.toLowerCase();
+  }
+  return null;
+}
+
+// Metadata-load verdict for one target, or null when nothing is pending:
+// kind wait (fetching/pending/never-fetched) | error (fetch failed) |
+// empty (no credential) | unsupported. Only fires while the target's own
+// reasoning state reports missing metadata — a resolved target needs no
+// explanation.
+function rtNativeWait(tgt) {
+  var s = hub.rtStatus;
+  var state = String(tgt && tgt.reasoning_state || "").trim();
+  if (state !== "missing_data" && state !== "") return null;
+  var key = rtNativeKeyOf(tgt);
+  if (!key) return null;
+  var c = s && s.catalog && s.catalog[key];
+  if (!c) return { key: key, kind: "wait", label: t("rt.sync.catalog.loading") };
+  switch (c.state) {
+    case "ok":
+      return null;
+    case "fetching":
+    case "pending":
+      return { key: key, kind: "wait", label: t("rt.sync.catalog." + c.state) };
+    case "empty-no-credential":
+      return { key: key, kind: "empty", label: t("rt.sync.catalog.empty-no-credential") };
+    case "unsupported-callback":
+      return { key: key, kind: "unsupported", label: t("rt.sync.catalog.unsupported-callback") };
+    case "error-timeout":
+    case "error-rpc":
+      // With last-known-good data the backend resolves the target anyway —
+      // reaching here means there is no data, so the error explains the gap.
+      return { key: key, kind: "error",
+        label: t("rt.sync.catalog." + c.state) + (c.error ? " — " + c.error : "") };
+    default:
+      return null;
+  }
 }
 
 // API-SHAPE: verify — landed shape: GET /routing → {enabled,
@@ -5018,13 +5316,17 @@ function fetchRouting(silent) {
     hub.routingLoaded = true;
     hub.routingError = null;
     fetchRouteModels();
-    if (hub.view === "routing") renderRouting();
+    // Deferred while a menu is open — see fetchRouteStatus.
+    if (hub.view === "routing" && !menuEl) renderRouting();
   }).catch(function(e) {
     hub.routingBusy = false;
     if (isAuthErr(e)) { stopRoutePoll(); return; }
     hub.routingError = e && e.message ? String(e.message) : t("rt.fetchFail");
-    if (hub.view === "routing") renderRouting();
+    if (hub.view === "routing" && !menuEl) renderRouting();
   });
+  // The status surface rides the same cadence — silent + advisory, never
+  // faster than the routing poll itself.
+  fetchRouteStatus();
 }
 
 // API-SHAPE: verified contract — GET /routing/models →
@@ -5431,6 +5733,116 @@ function restoreFocusToken(root, tk) {
   }
 }
 
+/* Derivation + rendering of the routing sync surface (P04): a compact
+   4-stage strip (Saved → Syncing → Published → Targets ready) plus at most
+   one attention banner carrying the concrete reason and remediation.
+   States derive from /status only — routing.record (state+reason), the
+   sync worker flags, overlay durability and the native-catalog states. */
+function rtSyncSurface(rt, aliases) {
+  var s = hub.rtStatus;
+  if (!s || !aliases.length) return null;
+  var rec = s.record;
+  var independent = rtIndependentOn(s);
+  var routingOn = rt.enabled !== false;
+  var anyEnabled = aliases.some(function(vm) { return vm && vm.enabled !== false; });
+
+  // --- stage verdicts: done | active | warn | off ---
+  var overlayBad = s.overlay.unconfirmed || !!s.overlay.lastPersistError;
+  var savedSt = overlayBad ? "warn" : "done";
+
+  var syncSt = "off", pubSt = "off";
+  if (independent) {
+    if (rec && rec.state === "synced") syncSt = "done";
+    else if (rec && (rec.state === "conflict" || rec.reason === "save_failed")) syncSt = "warn";
+    else syncSt = "active";
+    if (!routingOn || !anyEnabled) pubSt = "off";
+    else if (rec && rec.state === "synced" && rec.published.length) pubSt = "done";
+    else pubSt = "active";
+  }
+
+  // Targets-ready: scan enabled targets for metadata gaps and classify
+  // them — waiting on native metadata (fetching/pending/never fetched) is
+  // a transient "active", a gap with no pending load is a real "warn".
+  var anyWait = false, anyMissing = false;
+  aliases.forEach(function(vm) {
+    if (!vm || vm.enabled === false) return;
+    (Array.isArray(vm.targets) ? vm.targets : []).forEach(function(tgt) {
+      if (!tgt || tgt.enabled === false) return;
+      var st = String(tgt.reasoning_state || "").trim();
+      if (st !== "missing_data" && st !== "") return;
+      if (rtNativeWait(tgt)) anyWait = true;
+      else anyMissing = true;
+    });
+  });
+  var readySt = anyWait ? "active" : anyMissing ? "warn" : "done";
+
+  // --- strip ---
+  var strip = el("div", "rt-sync");
+  strip.setAttribute("role", "status");
+  var cells = [
+    { key: "saved", st: savedSt,
+      title: t(overlayBad ? "rt.sync.step.saved.titleDirty" : "rt.sync.step.saved.title") },
+    { key: "syncing", st: syncSt,
+      title: t(syncSt === "active" ? "rt.sync.step.syncing.titleActive" : "rt.sync.step.syncing.title") },
+    { key: "published", st: pubSt, title: t("rt.sync.step.published.title") },
+    { key: "ready", st: readySt,
+      title: t(readySt === "active" ? "rt.sync.step.ready.titleLoading" : "rt.sync.step.ready.title") }
+  ];
+  cells.forEach(function(c, i) {
+    if (i) {
+      var sep = el("span", "rt-sync-sep"); sep.innerHTML = ICONS.chevRight;
+      strip.appendChild(sep);
+    }
+    var cell = el("span", "rt-sync-cell rt-sync-" + c.st);
+    cell.appendChild(el("span", "rt-sync-dot"));
+    cell.appendChild(document.createTextNode(
+      c.st === "off" ? t("rt.sync.step." + c.key) + " —" : t("rt.sync.step." + c.key)));
+    cell.title = c.title;
+    strip.appendChild(cell);
+  });
+
+  // --- attention banner: first matching problem wins; severity picks the
+  // tone (warn = action needed soon, info = transient or guidance). ---
+  var sel = null;
+  function pick(kind, key, detail) { if (!sel) sel = { kind: kind, key: key, detail: detail }; }
+  var reason = rec ? String(rec.reason || "") : "";
+  if (rec && rec.state === "conflict") pick("warn", "conflict", rec.file || "");
+  if (rec && rec.state === "pending" && reason === "save_failed") pick("warn", "saveFailed", "");
+  if (s.overlay.state === "corrupt" || s.overlay.state === "read_error" ||
+      s.overlay.state === "missing") pick("warn", "overlayCorrupt", "");
+  if (overlayBad) pick("warn", "persistUnconfirmed", s.overlay.lastPersistError);
+  if (rec && rec.state === "pending" && reason === "auth_dir_unknown") pick("info", "authDir", "");
+  if (rec && rec.state === "pending" && reason === "secret_unbound") pick("info", "secretUnbound", "");
+  if (s.sync.lastError) pick("warn", "syncError", s.sync.lastError);
+  if (independent && rec && rec.state === "pending" && !sel) {
+    pick("info", s.sync.pending ? "syncing" : "notSynced", "");
+  } else if (independent && s.sync.pending && !sel) {
+    pick("info", "syncing", "");
+  }
+  if (!independent) pick("info", "independentOff", "");
+
+  var banner = null;
+  if (sel) {
+    banner = el("div", "rt-note rt-note-" + sel.kind);
+    banner.setAttribute("role", "status");
+    var ic = el("span", "rt-note-ic");
+    ic.innerHTML = sel.kind === "warn" ? ICONS.warn : ICONS.info;
+    banner.appendChild(ic);
+    var txt = el("div", "rt-note-txt");
+    var head = el("div", "rt-note-title", t("rt.sync.banner." + sel.key));
+    txt.appendChild(head);
+    var body = el("div", "rt-note-body", t("rt.sync.banner." + sel.key + "Body"));
+    txt.appendChild(body);
+    if (sel.detail) {
+      var det = el("div", "rt-note-detail", String(sel.detail));
+      det.title = String(sel.detail);
+      txt.appendChild(det);
+    }
+    banner.appendChild(txt);
+  }
+  return { strip: strip, banner: banner };
+}
+
 function renderRouting() {
   if (hub.view !== "routing") return;
   var p = $("rtBody");
@@ -5451,12 +5863,13 @@ function renderRouting() {
   // without a new event. Language/view are part of the signature.
   var sig = viewSig({
     lang: LANG, loaded: hub.routingLoaded, busy: hub.routingBusy,
-    err: hub.routingError, rt: rt, min: Math.floor(Date.now() / 60000)
+    err: hub.routingError, rt: rt, sts: hub.rtStatus,
+    min: Math.floor(Date.now() / 60000)
   });
   if (sig === hub.routingSig && p.childNodes.length) return;
   hub.routingSig = sig;
   var tk = captureFocusToken(p);
-  if (menuEl && p.contains(menuAnchor)) { closeMenu(); tk = captureFocusToken(p); }
+  if (menuEl && p.contains(menuAnchor)) { closeMenu({ fromRender: true }); tk = captureFocusToken(p); }
   clear(p);
 
   // --- Header: master switch + count + refresh ---
@@ -5522,6 +5935,15 @@ function renderRouting() {
     offNote.appendChild(offIc);
     offNote.appendChild(el("span", null, t("rt.masterOff")));
     p.appendChild(offNote);
+  }
+
+  // --- Sync status surface (P04): the 4-stage strip plus, when something
+  // needs attention, one banner with the reason and concrete remediation.
+  // Everything is derived from the /status poll — no extra host calls.
+  var syncSurf = rtSyncSurface(rt, aliases);
+  if (syncSurf) {
+    p.appendChild(syncSurf.strip);
+    if (syncSurf.banner) p.appendChild(syncSurf.banner);
   }
 
   // --- Body states ---
@@ -5739,6 +6161,35 @@ function aliasCard(vm, rt) {
       wc.title = w;
       ctxMeta.appendChild(wc);
     });
+  }
+  // Cold start / native metadata pending: the alias may sit in missing_data
+  // for minutes after boot. Explain WHY instead of leaving "missing
+  // metadata" unexplained — one note line listing the providers still
+  // loading, or in error (empty-no-credential/fetch failure).
+  if (!vmOff) {
+    var waitKeys = {}, errKeys = {};
+    targets.forEach(function(tgt) {
+      if (!tgt || tgt.enabled === false) return;
+      var w = rtNativeWait(tgt);
+      if (!w) return;
+      if (w.kind === "error" || w.kind === "empty") errKeys[w.key] = 1;
+      else if (w.kind === "wait") waitKeys[w.key] = 1;
+    });
+    var waitList = Object.keys(waitKeys).sort().join(", ");
+    var errList = Object.keys(errKeys).sort().join(", ");
+    if (errList) {
+      var mw = el("div", "rt-metawait rt-metawait-err");
+      var mwIc = el("span", "rt-note-ic"); mwIc.innerHTML = ICONS.warn;
+      mw.appendChild(mwIc);
+      mw.appendChild(el("span", null, t("rt.sync.metaWaitErr", { providers: errList })));
+      ctxMeta.appendChild(mw);
+    } else if (waitList) {
+      var mw2 = el("div", "rt-metawait");
+      var mwIc2 = el("span", "rt-note-ic"); mwIc2.innerHTML = ICONS.info;
+      mw2.appendChild(mwIc2);
+      mw2.appendChild(el("span", null, t("rt.sync.metaWait", { providers: waitList })));
+      ctxMeta.appendChild(mw2);
+    }
   }
   // Capability policy is a separate gate (legacy|safe|adaptive). Older
   // backends omit it — then the whole badge disappears instead of
@@ -6594,8 +7045,14 @@ function rtReasonTargetLevels(tgt, vm) {
   var mode = rtReasonEffectiveMode(vm);
   var box = el("span", "rt-lvls");
   if (state === "missing_data" || (state === "" && !levels)) {
-    var q = el("span", "chip-id rt-lvl rt-lvl-q", "?");
-    q.title = t("rt.reason.levelsMissing");
+    // Missing metadata splits into "waiting on the native catalog load"
+    // (transient — cold start can take minutes) vs a real gap (no load in
+    // flight). The wait chip is dimmer and explains itself in the title.
+    var wait = rtNativeWait(tgt);
+    var q = el("span", "chip-id rt-lvl rt-lvl-q" + (wait ? " rt-lvl-wait" : ""), "?");
+    q.title = wait
+      ? t("rt.sync.chipWait") + " — " + wait.label
+      : t("rt.reason.levelsMissing");
     box.appendChild(q);
     return box;
   }

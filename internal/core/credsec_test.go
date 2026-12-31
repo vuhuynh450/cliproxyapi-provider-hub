@@ -24,30 +24,30 @@ func TestModelsForAuthDisabledOrDeleted(t *testing.T) {
 	s := newManagedService(t, host)
 	storage := []byte(`{"type":"provider-hub","instance":"ollama-cloud","upstream_key":"oc-key-9"}`)
 
-	if res := s.ModelsForAuth(nil, nil, storage); len(res.Models) == 0 {
+	if res := s.ModelsForAuth(nil, nil, "", storage); len(res.Models) == 0 {
 		t.Fatal("enabled instance published no models (baseline broken)")
 	}
 	if _, err := s.SetInstanceDisabled("ollama-cloud", true); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
-	if res := s.ModelsForAuth(nil, nil, storage); len(res.Models) != 0 {
+	if res := s.ModelsForAuth(nil, nil, "", storage); len(res.Models) != 0 {
 		t.Fatalf("disabled instance still publishes %d models", len(res.Models))
 	}
 	if _, err := s.SetInstanceDisabled("ollama-cloud", false); err != nil {
 		t.Fatalf("enable: %v", err)
 	}
-	if res := s.ModelsForAuth(nil, nil, storage); len(res.Models) == 0 {
+	if res := s.ModelsForAuth(nil, nil, "", storage); len(res.Models) == 0 {
 		t.Fatal("re-enabled instance did not resume publishing")
 	}
 
 	// Deleted instance: unsigned file claiming a removed instance stays on
 	// disk (foreign file) but must publish zero models.
 	del := []byte(`{"type":"provider-hub","instance":"ui-gone","upstream_key":"orphan"}`)
-	if res := s.ModelsForAuth(nil, nil, del); len(res.Models) != 0 {
+	if res := s.ModelsForAuth(nil, nil, "", del); len(res.Models) != 0 {
 		t.Fatalf("deleted instance published %d models", len(res.Models))
 	}
 	// Same via attributes (generic auth carries metadata).
-	res := s.ModelsForAuth(nil, map[string]string{"instance": "ui-gone"}, nil)
+	res := s.ModelsForAuth(nil, map[string]string{"instance": "ui-gone"}, "", nil)
 	if len(res.Models) != 0 {
 		t.Fatalf("deleted instance via attributes published %d models", len(res.Models))
 	}
@@ -86,7 +86,7 @@ func TestDeletedInstanceCredentialCannotServe(t *testing.T) {
 	if err := os.WriteFile(orphan, signedDoc, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.reconcileAuths(s.current().Config)
+	s.reconcileAuthsFor(s.current().Config)
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatal("signed orphan of deleted instance survived reconcile")
 	}
@@ -102,7 +102,7 @@ func TestDeletedInstanceCredentialCannotServe(t *testing.T) {
 	if err != nil || handled || parsed != nil {
 		t.Fatalf("orphan parse: handled=%v parsed=%v err=%v", handled, parsed, err)
 	}
-	if res := s.ModelsForAuth(nil, map[string]string{"instance": "ui-del"}, []byte(foreign)); len(res.Models) != 0 {
+	if res := s.ModelsForAuth(nil, map[string]string{"instance": "ui-del"}, "", []byte(foreign)); len(res.Models) != 0 {
 		t.Fatalf("orphan credential published %d models", len(res.Models))
 	}
 	_, err = s.Execute(t.Context(), ExecRequest{
@@ -115,7 +115,7 @@ func TestDeletedInstanceCredentialCannotServe(t *testing.T) {
 	}
 	// The foreign file itself is NOT deleted by reconcile (not ours to
 	// remove) — but it stays inert.
-	s.reconcileAuths(s.current().Config)
+	s.reconcileAuthsFor(s.current().Config)
 	if _, err := os.Stat(orphan); err != nil {
 		t.Fatal("foreign orphan file removed by reconcile (should be left alone)")
 	}
@@ -182,7 +182,7 @@ func TestReconcilePrunesCorruptMinted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.reconcileAuths(s.current().Config)
+	s.reconcileAuthsFor(s.current().Config)
 	for _, p := range []string{corruptPath, brokenPath} {
 		// The corrupt file must be gone — either pruned outright or
 		// replaced by a valid fresh mint; assert the content is valid.

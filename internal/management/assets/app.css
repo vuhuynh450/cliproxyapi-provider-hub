@@ -1481,6 +1481,59 @@ body:not(.authed) #connPill { display: none; }
 }
 .rt-master-off svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
 .rt-master-off b { font-weight: 650; }
+
+/* --- routing sync surface (P04): 4-stage strip + attention banner --- */
+.rt-sync {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  margin: 0 0 var(--sp-3); padding: 8px 12px;
+  border: 1px solid var(--border-color); border-radius: var(--radius-md);
+  background: var(--bg-card); font-size: var(--fs-meta);
+}
+.rt-sync-cell {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 600; color: var(--text-secondary); white-space: nowrap;
+}
+.rt-sync-dot {
+  width: 8px; height: 8px; flex: none; border-radius: 50%;
+  background: var(--text-quaternary);
+}
+.rt-sync-cell.rt-sync-done .rt-sync-dot { background: var(--success-strong); }
+.rt-sync-cell.rt-sync-active { color: var(--amber-text); }
+.rt-sync-cell.rt-sync-active .rt-sync-dot { background: var(--amber-color); }
+.rt-sync-cell.rt-sync-warn { color: var(--warning-text); }
+.rt-sync-cell.rt-sync-warn .rt-sync-dot { background: var(--error-color); }
+.rt-sync-cell.rt-sync-off { color: var(--text-quaternary); font-weight: 500; }
+.rt-sync-sep { display: inline-flex; color: var(--text-quaternary); }
+.rt-sync-sep svg { width: 10px; height: 10px; }
+.rt-note {
+  display: flex; gap: 9px; align-items: flex-start;
+  border-radius: var(--radius-md); padding: 9px 11px; margin-bottom: var(--sp-3);
+  font-size: var(--fs-meta);
+}
+.rt-note.rt-note-warn {
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg); color: var(--warning-text);
+}
+.rt-note.rt-note-info {
+  border: 1px solid var(--border-primary);
+  background: var(--bg-tertiary); color: var(--text-secondary);
+}
+.rt-note-ic { flex: none; display: inline-flex; margin-top: 1px; }
+.rt-note-ic svg { width: 14px; height: 14px; }
+.rt-note-txt { min-width: 0; }
+.rt-note-title { font-weight: 650; }
+.rt-note-body { margin-top: 2px; overflow-wrap: anywhere; }
+.rt-note-detail {
+  margin-top: 4px; font-family: var(--font-mono); font-size: var(--fs-label);
+  opacity: .9; overflow-wrap: anywhere;
+}
+.rt-metawait {
+  display: flex; gap: 6px; align-items: flex-start;
+  flex-basis: 100%; margin-top: 2px;
+  font-size: var(--fs-label); color: var(--text-secondary); line-height: 1.45;
+}
+.rt-metawait.rt-metawait-err { color: var(--amber-text); }
+.rt-lvl.rt-lvl-wait { border-style: dashed; opacity: .85; }
 /* Route drawer sections: General / Chain / Advanced. */
 .rt-sec { margin-bottom: var(--sp-4); }
 .rt-sec > .sec-label { margin: 0 0 2px; }

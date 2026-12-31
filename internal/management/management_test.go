@@ -19,6 +19,7 @@ func errRaw(msg string) error { return errors.New(msg) }
 type fakeBackend struct {
 	status        map[string]any
 	instances     map[string]any
+	routingStatus map[string]any
 	calls         []string
 	err           error
 	view          map[string]any
@@ -104,6 +105,13 @@ func (f *fakeBackend) RefreshInstancePlan(ctx context.Context, id string) (map[s
 }
 func (f *fakeBackend) RoutingPayload() map[string]any {
 	f.calls = append(f.calls, "routing:get")
+	return f.view
+}
+func (f *fakeBackend) RoutingStatusPayload() map[string]any {
+	f.calls = append(f.calls, "routing:status")
+	if f.routingStatus != nil {
+		return f.routingStatus
+	}
 	return f.view
 }
 func (f *fakeBackend) SetRoutingEnabled(enabled bool) (map[string]any, error) {
@@ -236,6 +244,7 @@ func TestRoutesRegistration(t *testing.T) {
 		"POST " + InstanceConnectCancelPath: "",
 		"POST " + InstancePlanRefreshPath:   "",
 		"GET " + RoutingPath:                "",
+		"GET " + RoutingStatusPath:          "",
 		"PUT " + RoutingPath:                "",
 		"POST " + RoutingAliasesPath:        "",
 		"PUT " + RoutingAliasesPath:         "",
@@ -1038,6 +1047,26 @@ func TestRoutingEndpoints(t *testing.T) {
 	for _, m := range []string{http.MethodPost, http.MethodDelete} {
 		if resp = Handle(context.Background(), m, base+RoutingPath, nil, nil, newBackend()); resp.StatusCode != http.StatusMethodNotAllowed {
 			t.Fatalf("%s routing: status = %d", m, resp.StatusCode)
+		}
+	}
+
+	// GET /routing/status → the slim sync surface, dispatched BEFORE the
+	// generic /routing suffix; non-GET methods are refused.
+	b = newBackend()
+	b.routingStatus = map[string]any{"routing": map[string]any{"record": map[string]any{"state": "synced"}}, "sync": map[string]any{}}
+	resp = Handle(context.Background(), http.MethodGet, base+RoutingStatusPath, nil, nil, b)
+	if resp.StatusCode != http.StatusOK || len(b.calls) != 1 || b.calls[0] != "routing:status" {
+		t.Fatalf("GET routing/status: status=%d calls=%v", resp.StatusCode, b.calls)
+	}
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		t.Fatalf("GET routing/status body: %s", resp.Body)
+	}
+	if _, ok := doc["routing"].(map[string]any)["record"]; !ok {
+		t.Fatalf("routing/status lost the record branch: %s", resp.Body)
+	}
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		if resp = Handle(context.Background(), m, base+RoutingStatusPath, nil, nil, newBackend()); resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s routing/status: status = %d", m, resp.StatusCode)
 		}
 	}
 

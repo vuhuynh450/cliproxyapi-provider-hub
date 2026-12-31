@@ -294,6 +294,86 @@ func TestInterceptReasoningLevels(t *testing.T) {
 	}
 }
 
+// TestInterceptOMPReasoningFields: OMP v19.9.0 auto-discovery reads
+// supported_reasoning_levels (top-level string list) and
+// metadata.reasoning from /v1/models entries — the plugin mirrors the
+// SAME verified intersection it already publishes under
+// capabilities.reasoning_levels, and nothing else. Entries without
+// publishable levels (legacy-override, missing-data) get neither key;
+// foreign entries keep whatever they carry byte-identical.
+func TestInterceptOMPReasoningFields(t *testing.T) {
+	s, _ := reasoningService(t, reasoningRouting())
+	foreign := `{"id":"foreign/model","object":"model","supported_reasoning_levels":["low","high"],"metadata":{"reasoning":true,"other":1}}`
+	body := []byte(`{"object":"list","data":[` +
+		`{"id":"smart/auto","object":"model"},` +
+		`{"id":"smart/fixed","object":"model"},` +
+		`{"id":"smart/pol","object":"model"},` +
+		`{"id":"smart/lgovr","object":"model"},` +
+		`{"id":"smart/missing","object":"model"},` +
+		foreign +
+		`]}`)
+
+	out := s.InterceptResponse("model_list", "openai", body)
+	if out == nil {
+		t.Fatal("expected rewritten body")
+	}
+	_, entries := catalogEntries(t, out)
+	if len(entries) != 6 {
+		t.Fatalf("entries = %d, want 6", len(entries))
+	}
+
+	assertOMPFields := func(name string, entry map[string]any, want []string) {
+		t.Helper()
+		raw, ok := entry["supported_reasoning_levels"].([]any)
+		if !ok {
+			t.Fatalf("%s: supported_reasoning_levels missing: %v", name, entry)
+		}
+		got := make([]string, 0, len(raw))
+		for _, v := range raw {
+			s, _ := v.(string)
+			got = append(got, s)
+		}
+		if !equalStrs(got, want) {
+			t.Fatalf("%s: supported_reasoning_levels = %v, want %v", name, got, want)
+		}
+		md, _ := entry["metadata"].(map[string]any)
+		if md["reasoning"] != true {
+			t.Fatalf("%s: metadata.reasoning = %v, want true", name, md)
+		}
+		// The OMP list must mirror capabilities.reasoning_levels exactly.
+		if !equalStrs(levelsOf(t, capsOf(t, entry)), want) {
+			t.Fatalf("%s: capabilities.reasoning_levels diverged from OMP list", name)
+		}
+	}
+	assertNoOMPFields := func(name string, entry map[string]any) {
+		t.Helper()
+		if _, ok := entry["supported_reasoning_levels"]; ok {
+			t.Fatalf("%s: unexpected supported_reasoning_levels: %v", name, entry["supported_reasoning_levels"])
+		}
+		if md, ok := entry["metadata"].(map[string]any); ok {
+			if _, has := md["reasoning"]; has {
+				t.Fatalf("%s: unexpected metadata.reasoning: %v", name, md)
+			}
+		}
+	}
+
+	// auto + fixed + policy alias (auto effective): intersection [high].
+	assertOMPFields("auto", interceptEntry(t, entries[0]), []string{"high"})
+	assertOMPFields("fixed", interceptEntry(t, entries[1]), []string{"high"})
+	assertOMPFields("pol", interceptEntry(t, entries[2]), []string{"high"})
+
+	// Legacy-override alias: never publishes levels -> no OMP keys.
+	assertNoOMPFields("lgovr", interceptEntry(t, entries[3]))
+	// Missing-data auto alias: managed but nothing verified -> no keys
+	// (absent means unknown, never an empty/misleading ladder).
+	assertNoOMPFields("missing", interceptEntry(t, entries[4]))
+
+	// Foreign entry: byte-identical — its own OMP fields are not ours.
+	if !bytes.Equal(entries[5], json.RawMessage(foreign)) {
+		t.Fatalf("foreign entry changed: %s", entries[5])
+	}
+}
+
 // TestInterceptReasoningEviction: when the intersection loses its last
 // verified level (metadata refresh drops thinking), the reasoning keys
 // must disappear from the rewritten output — stale levels are never
@@ -360,6 +440,10 @@ func TestInterceptReasoningEvictionEmptyMeta(t *testing.T) {
 	if acaps["reasoning"] != true || !equalStrs(levelsOf(t, acaps), []string{"high"}) {
 		t.Fatalf("pre-eviction auto caps = %v", acaps)
 	}
+	// OMP-facing fields are published alongside the capabilities pair.
+	if _, ok := interceptEntry(t, entries[0])["supported_reasoning_levels"]; !ok {
+		t.Fatal("pre-eviction missing supported_reasoning_levels")
+	}
 
 	// Refresh: m2 loses its record -> auto's intersection degrades to
 	// missing_data; the alias has no policy metadata, so after eviction
@@ -382,9 +466,24 @@ func TestInterceptReasoningEvictionEmptyMeta(t *testing.T) {
 	if _, ok := acaps["reasoning_levels"]; ok {
 		t.Fatalf("stale reasoning_levels survived empty-meta eviction: %v", acaps)
 	}
+	// The OMP-facing keys must be evicted under the same rule — a stale
+	// supported_reasoning_levels would keep advertising a dead ladder.
+	if _, ok := auto["supported_reasoning_levels"]; ok {
+		t.Fatalf("stale supported_reasoning_levels survived eviction: %v", auto["supported_reasoning_levels"])
+	}
+	if md, ok := auto["metadata"].(map[string]any); ok {
+		if _, has := md["reasoning"]; has {
+			t.Fatalf("stale metadata.reasoning survived eviction: %v", md)
+		}
+	}
 	// The emptied capabilities object is dropped entirely.
 	if _, ok := auto["capabilities"]; ok {
 		t.Fatalf("empty capabilities object kept: %v", auto["capabilities"])
+	}
+	// Same for metadata: the plugin-created {"reasoning":true} object is
+	// dropped once its only key is evicted.
+	if _, ok := auto["metadata"]; ok {
+		t.Fatalf("empty metadata object kept: %v", auto["metadata"])
 	}
 	// Foreign entry: byte-identical — its own reasoning keys are not
 	// ours to touch.

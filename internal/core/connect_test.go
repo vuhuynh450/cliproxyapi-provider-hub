@@ -144,16 +144,26 @@ func TestConnectSessionLifecycle(t *testing.T) {
 	// Account extras must NOT be here — the host drops them on save.
 	name := auth.FileName("cc-1", "user_testkey_abcdef")
 	path := filepath.Join(host.authDir, name)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("credential file missing: %v (files=%v)", err, host.fileNames())
-	}
+	// The catalog push is async on the sync worker (P01a): its sweep may
+	// be mid-rewrite of this file when the callback returns — poll until
+	// a complete JSON document is readable instead of asserting on a
+	// potentially torn write.
+	var raw []byte
+	var cred map[string]any
+	waitForCond(t, "credential file to settle after async catalog push", func() bool {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		var c map[string]any
+		if json.Unmarshal(b, &c) != nil {
+			return false
+		}
+		raw, cred = b, c
+		return true
+	})
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("credential mode = %o", fi.Mode().Perm())
-	}
-	var cred map[string]any
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		t.Fatal(err)
 	}
 	if cred["sig"] != nil && cred["sig"] != "" {
 		t.Fatalf("connect credential must be unsigned: %s", raw)
@@ -357,6 +367,13 @@ func TestDisconnectLifecycle(t *testing.T) {
 	callback, state := ccCallbackParts(t, doc["authorize_url"].(string))
 	resp := postCallback(t, callback, validCB(state, "user_disc_1"))
 	resp.Body.Close()
+	// ccSaveCredential enqueues a catalog push job (fire-and-forget) that
+	// re-saves every cc-1 credential with a bumped catalog_rev — including
+	// the ad-hoc file just written. DisconnectInstance's pre-check scan
+	// (ccAdHocFiles) must not run while that push is mid-write: a torn
+	// read would classify the file as unparseable and answer a spurious
+	// no_adhoc_credential (P05-A1 flake). Drain the worker first.
+	swregDrainSync(t, s)
 	adHoc := auth.FileName("cc-1", "user_disc_1")
 	if _, err := os.Stat(filepath.Join(host.authDir, adHoc)); err != nil {
 		t.Fatalf("ad-hoc file missing: %v", err)

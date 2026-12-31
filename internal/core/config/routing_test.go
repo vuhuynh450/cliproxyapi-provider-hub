@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -276,5 +277,55 @@ func TestRoutingSpecRoundTrip(t *testing.T) {
 		vs.Targets[0].Provider != "xai" || vs.Targets[0].Reasoning != "low" ||
 		!vs.Targets[1].Disabled {
 		t.Fatalf("spec round-trip: %+v", vs)
+	}
+}
+
+// TestRoutingSpecIndependentRoundTrip pins the fingerprint contract for
+// routing.independent: SpecOf MUST keep emitting the flag —
+// syncworker.routingFingerprint hashes SpecOf output, so dropping the key
+// would make an independent toggle fingerprint-identical and skip the
+// catalog republish that hands smart/* back to custom credentials (or
+// takes it away under single-owner mode). The overlay WRITE path strips
+// the key separately (Service.persistRoutingSpec) so the persisted spec
+// never carries it — see TestMgmtOverlayRoutingIndependentBaseOnly.
+func TestRoutingSpecIndependentRoundTrip(t *testing.T) {
+	cfg, _, err := Parse([]byte(`enabled: true
+instances:
+  inst-a:
+    adapter: openai-chat
+    base-url: "http://127.0.0.1:9901"
+    allow-private-upstream: true
+    keys: ["ka-1"]
+    models: ["m1"]
+routing:
+  enabled: true
+  independent: true
+  virtual-models:
+    a:
+      targets:
+        - {model: "inst-a/m1"}
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !cfg.Routing.Independent {
+		t.Fatal("independent not parsed from base YAML")
+	}
+	spec := SpecOf(cfg.Routing)
+	if spec == nil || spec.Independent == nil || !*spec.Independent {
+		t.Fatalf("SpecOf must carry independent for fingerprint fidelity: %+v", spec)
+	}
+	raw, _ := json.Marshal(spec)
+	if !strings.Contains(string(raw), `"independent":true`) {
+		t.Fatalf("spec JSON missing independent: %s", raw)
+	}
+	// BuildRouting still honors the spec flag (the base-YAML parse path
+	// feeds it through routingSpecFromRaw).
+	rt, _, err := BuildRouting(spec, &cfg)
+	if err != nil {
+		t.Fatalf("BuildRouting: %v", err)
+	}
+	if !rt.Independent {
+		t.Fatal("BuildRouting dropped independent")
 	}
 }

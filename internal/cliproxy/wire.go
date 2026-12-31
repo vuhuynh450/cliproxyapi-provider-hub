@@ -61,6 +61,12 @@ const (
 	// (shared host-wire table); this aliases it for the dispatch boundary.
 	MethodHostAuthModels = upstream.MethodHostAuthModels
 
+	// host.model.catalog (host v8.1.40+): the published model catalog
+	// with per-model metadata — backs the P03 native-catalog cache
+	// (internal/core/catalog.NativeCatalog). The canonical name lives in
+	// internal/core/upstream; this aliases it for the dispatch boundary.
+	MethodHostModelCatalog = upstream.MethodHostModelCatalog
+
 	// host.model.* executes a request against a REAL model through the
 	// host conductor (auth selection, cooldown, quota, retry). Used by the
 	// smart-routing virtual model path (internal/core/router). The

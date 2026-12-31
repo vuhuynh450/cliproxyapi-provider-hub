@@ -100,7 +100,9 @@ func dispatch(method string, request []byte) (any, error) {
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, err
 		}
-		return svc.ModelsForAuth(req.Metadata, req.Attributes, req.StorageJSON), nil
+		// P02.1 F3: req.AuthID is the host credential identity (auth file
+		// rel-path) — required for canonical routing-record ownership.
+		return svc.ModelsForAuth(req.Metadata, req.Attributes, req.AuthID, req.StorageJSON), nil
 
 	case MethodExecutorIdentifier:
 		return identifierResponse{Identifier: core.ProviderID}, nil

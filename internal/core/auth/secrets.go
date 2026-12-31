@@ -98,15 +98,39 @@ func (s *Secrets) Verify(instance, key, sig string) bool {
 	return VerifySig(s.All(), instance, key, sig)
 }
 
+// SignRouting signs canonical routing-record content with the active
+// secret (P02 record mint).
+func (s *Secrets) SignRouting(canonical []byte) string {
+	return SignRouting(s.Active(), canonical)
+}
+
+// VerifyRouting reports whether a routing-record sig verifies under any
+// ring entry.
+func (s *Secrets) VerifyRouting(canonical, sig []byte) bool {
+	return VerifyRoutingSig(s.All(), canonical, sig)
+}
+
 // NoteAuthDir records auth-dir learned from a successful host.auth.save
 // response path and binds the ring (cheap second call: authDir is set).
 func (s *Secrets) NoteAuthDir(path string) {
 	if path == "" {
 		return
 	}
+	s.NoteDir(filepath.Dir(path))
+}
+
+// NoteDir records auth-dir learned from any source (host.auth.list
+// entries, probes) and binds the ring. Needed on paths where no
+// host.auth.save ever reveals the directory — e.g. the P02 routing
+// record on a zero-instance config: without it the ring stays
+// undiscovered and Bound() never becomes true.
+func (s *Secrets) NoteDir(dir string) {
+	if dir == "" {
+		return
+	}
 	s.mu.Lock()
 	if s.authDir == "" {
-		s.authDir = filepath.Dir(path)
+		s.authDir = dir
 	}
 	s.mu.Unlock()
 	s.Ensure()

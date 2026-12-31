@@ -100,6 +100,12 @@ const (
 	// connect session (POST ?id=) — frees the loopback listener port;
 	// stored credentials are never touched.
 	InstanceConnectCancelPath = InstancesPath + "/connect-cancel"
+	// RoutingStatusPath renders (GET) the slim routing-sync status surface
+	// consumed by the routing tab's 5s poll: routing.record + sync +
+	// overlay + catalog_native + bare instance ids — WITHOUT the
+	// per-instance views (no AuthList/quota RPCs). /status stays the full
+	// payload for the other tabs.
+	RoutingStatusPath = RoutingPath + "/status"
 	// RoutingPath renders (GET) the smart-routing config+live state and
 	// toggles (PUT {"enabled":bool}) the whole routing section.
 	RoutingPath = routePrefix + "/routing"
@@ -439,6 +445,11 @@ type Backend interface {
 	// RoutingPayload renders GET /routing: enabled flag, per-alias views
 	// (targets + live cooldown state) and recent route events.
 	RoutingPayload() map[string]any
+	// RoutingStatusPayload renders GET /routing/status: the slim
+	// routing-sync surface (routing.record, sync, overlay, catalog_native,
+	// instance ids) WITHOUT instance views — safe for the routing tab's
+	// 5s poll because it performs no AuthList/quota upstream calls.
+	RoutingStatusPayload() map[string]any
 	// SetRoutingEnabled toggles the whole routing section and returns the
 	// updated routing view.
 	SetRoutingEnabled(enabled bool) (map[string]any, error)
@@ -493,6 +504,7 @@ func Routes() Registration {
 			{Method: http.MethodPost, Path: InstanceConnectCancelPath, Description: "abort the in-flight browser connect session (?id=)"},
 			{Method: http.MethodPost, Path: InstancePlanRefreshPath, Description: "force account plan refresh (?id=, commandcode)"},
 			{Method: http.MethodGet, Path: RoutingPath, Description: "smart-routing config + live target state"},
+			{Method: http.MethodGet, Path: RoutingStatusPath, Description: "slim routing sync status (no instance views/quota)"},
 			{Method: http.MethodPut, Path: RoutingPath, Description: "toggle smart routing ({\"enabled\":bool})"},
 			{Method: http.MethodPost, Path: RoutingAliasesPath, Description: "create a virtual-model alias"},
 			{Method: http.MethodPut, Path: RoutingAliasesPath, Description: "update an alias (?alias=)"},
@@ -531,6 +543,9 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 		// swallowed by the generic "/status" suffix match below.
 		"/usage/virtual-models", "/usage/timeseries", "/usage/summary",
 		"/usage/requests", "/usage/export", "/usage/status", "/usage/models",
+		// "/routing/status" MUST precede "/status": the path literally ends
+		// with "/status", so the generic status candidate would swallow it.
+		"/routing/status",
 		"/instances/disable", "/instances/enable", "/instances/plan-refresh",
 		"/instances/refresh", "/instances/quota", "/instances/models",
 		"/instances/keys", "/instances/connect-status",
@@ -780,6 +795,12 @@ func Handle(ctx context.Context, method, path string, query url.Values, body []b
 			return errResp(err)
 		}
 		return JSON(http.StatusOK, view)
+
+	case suffix == "/routing/status":
+		if !isMethod(method, http.MethodGet) {
+			return errResp(Err(http.StatusMethodNotAllowed, "method_not_allowed", "GET only"))
+		}
+		return JSON(http.StatusOK, b.RoutingStatusPayload())
 
 	case suffix == "/routing":
 		switch {

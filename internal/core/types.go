@@ -43,6 +43,7 @@ type (
 // Trust levels re-exported for the executor tests.
 const (
 	TrustSigned          = auth.TrustSigned
+	TrustKeyDropped      = auth.TrustKeyDropped
 	TrustConfigured      = auth.TrustConfigured
 	TrustAdHoc           = auth.TrustAdHoc
 	TrustForeignKey      = auth.TrustForeignKey

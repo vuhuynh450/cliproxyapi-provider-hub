@@ -174,7 +174,14 @@ func (r *Router) resolveReasoning(vm *config.VirtualModel, doc *payloadDoc) (*re
 	needIntersection := mode == config.ReasoningModeFixed || present
 	var intersection modelmeta.LevelResult
 	if needIntersection {
-		intersection = modelmeta.IntersectLevels(levelInputs(vm, r.metaFor()))
+		// One resolver instance per resolution: MetaForView binds a
+		// single catalog generation so the intersection cannot straddle
+		// a native-catalog refresh (P03 contract §2.4).
+		var metaFor func(config.RouteTarget) modelmeta.Meta
+		if factory := r.metaFor(); factory != nil {
+			metaFor = factory()
+		}
+		intersection = modelmeta.IntersectLevels(levelInputs(vm, metaFor))
 		d.intersection = intersection
 	}
 
@@ -250,12 +257,20 @@ func (r *Router) resolveReasoning(vm *config.VirtualModel, doc *payloadDoc) (*re
 	}
 }
 
-// metaFor is the wired per-target metadata resolver (nil-safe).
-func (r *Router) metaFor() func(config.RouteTarget) modelmeta.Meta {
+// metaFor returns the per-resolution metadata resolver factory.
+// MetaForView (P03) wins: it binds ONE catalog generation per call so
+// every target of one intersection sees the same snapshot. MetaFor is
+// the legacy fallback — it re-reads live state per target, kept for
+// the status path and tests. Nil means "no metadata" (missing data,
+// never a guess).
+func (r *Router) metaFor() func() func(config.RouteTarget) modelmeta.Meta {
+	if r.opts.MetaForView != nil {
+		return r.opts.MetaForView
+	}
 	if r.opts.MetaFor == nil {
 		return nil
 	}
-	return r.opts.MetaFor
+	return func() func(config.RouteTarget) modelmeta.Meta { return r.opts.MetaFor }
 }
 
 // reasoningConflictError is the 400 for a request naming two different

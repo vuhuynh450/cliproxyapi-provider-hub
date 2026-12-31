@@ -1,6 +1,7 @@
 package management
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -218,5 +219,197 @@ func TestReasoningModeUIComposed(t *testing.T) {
 		if !strings.Contains(cssAsset, want) {
 			t.Fatalf("app.css missing reasoning style %q", want)
 		}
+	}
+}
+
+// TestRoutingSyncSurfaceUI guards the P04 routing sync-status surface:
+// the 4-stage strip (saved/syncing/published/ready) + attention banners
+// with concrete remediation, the cold-start metadata explanation, and the
+// /status consumption contract — all read-only, no extra host calls beyond
+// the existing 5s poll cadence.
+func TestRoutingSyncSurfaceUI(t *testing.T) {
+	for _, want := range []string{
+		// /status consumption + extraction of the routing-relevant branches.
+		`function fetchRouteStatus() {`,
+		`function rtStatusExtract(st) {`,
+		`st.routing`,
+		`st.catalog_native`,
+		`st.overlay`,
+		`st.sync`,
+		`st.sync.last_error`,
+		`st.overlay.last_persist_error`,
+		// The status fetch rides the routing poll — never its own faster loop.
+		`fetchRouting(true);
+  fetchRouteStatus();`,
+		// Derivation + rendering entry point, included in the view signature
+		// so a status change rebuilds and an unchanged poll does not.
+		`function rtSyncSurface(rt, aliases) {`,
+		`sts: hub.rtStatus`,
+		`rtIndependentOn`,
+		// Native-catalog cold-start classification.
+		`function rtNativeWait(tgt) {`,
+		`function rtNativeKeyOf(tgt) {`,
+		`"empty-no-credential"`,
+		`"unsupported-callback"`,
+		`"error-timeout"`,
+		`"error-rpc"`,
+		`"fetching"`,
+		// The record conflict/pending reasons the banners key on.
+		`reason === "save_failed"`,
+		`reason === "auth_dir_unknown"`,
+		`reason === "secret_unbound"`,
+		`rec.state === "conflict"`,
+		// Cold-start card note + wait-differentiated missing chip.
+		`rt-metawait`,
+		`rt.sync.metaWait`,
+		`rt-lvl-wait`,
+		`rt.sync.chipWait`,
+	} {
+		if !strings.Contains(jsAsset, want) {
+			t.Fatalf("app.js missing sync-surface marker %q", want)
+		}
+	}
+	// The independent-off guidance must be a manual-config hint — the flag
+	// string may only appear inside i18n copy, never in executable code
+	// (no UI affordance flips routing.independent: contract forbids it).
+	for _, bad := range []string{
+		`independent: true })`,
+		`independent: true})`,
+		`body.independent`,
+		`"independent"`,
+	} {
+		if strings.Contains(jsAsset, bad) {
+			t.Fatalf("app.js appears to mutate routing.independent from the UI: %q", bad)
+		}
+	}
+	for _, key := range []string{
+		`"rt.sync.step.saved": "`,
+		`"rt.sync.step.syncing": "`,
+		`"rt.sync.step.published": "`,
+		`"rt.sync.step.ready": "`,
+		`"rt.sync.banner.conflict": "`,
+		`"rt.sync.banner.authDirBody": "`,
+		`"rt.sync.banner.secretUnboundBody": "`,
+		`"rt.sync.banner.saveFailedBody": "`,
+		`"rt.sync.banner.persistUnconfirmedBody": "`,
+		`"rt.sync.banner.independentOffBody": "`,
+		`"rt.sync.metaWait": "`,
+		`"rt.sync.metaWaitErr": "`,
+		`"rt.sync.chipWait": "`,
+		`"rt.sync.catalog.empty-no-credential": "`,
+	} {
+		if !strings.Contains(jsAsset, key) {
+			t.Fatalf("app.js missing i18n key %q", key)
+		}
+	}
+	// EN/VI parity for the new keys: the vi block must carry every one.
+	vi := jsAsset[strings.Index(jsAsset, "vi: {"):]
+	for _, key := range []string{
+		`"rt.sync.step.saved": "`,
+		`"rt.sync.step.ready": "`,
+		`"rt.sync.banner.conflict": "`,
+		`"rt.sync.banner.authDirBody": "`,
+		`"rt.sync.banner.independentOffBody": "`,
+		`"rt.sync.metaWait": "`,
+		`"rt.sync.catalog.empty-no-credential": "`,
+	} {
+		if !strings.Contains(vi, key) {
+			t.Fatalf("vi locale missing %q", key)
+		}
+	}
+	for _, want := range []string{
+		".rt-sync", ".rt-sync-cell", ".rt-sync-dot", ".rt-sync-warn",
+		".rt-note", ".rt-note-info", ".rt-note-warn", ".rt-metawait",
+		".rt-lvl-wait",
+	} {
+		if !strings.Contains(cssAsset, want) {
+			t.Fatalf("app.css missing sync-surface style %q", want)
+		}
+	}
+}
+
+// TestMenuClampAndFocus guards the overflow-menu reliability fixes (P04
+// browser lane): the open path must never scroll (focus-induced scroll hit
+// the capture scroll-close listener and flaked the menu shut), the vertical
+// position must clamp inside the viewport even when neither below nor above
+// the anchor fits, and pointer/scroll/resize closes must not steal focus
+// back to the anchor.
+func TestMenuClampAndFocus(t *testing.T) {
+	for _, want := range []string{
+		// preventScroll focus helper used on both the first item and the
+		// anchor refocus path.
+		`function focusNoScroll(node) {`,
+		`node.focus({ preventScroll: true })`,
+		`focusNoScroll(m.querySelector(".menu-item"))`,
+		`if (refocus) focusNoScroll(menuAnchor)`,
+		// closeMenu takes an opts object; pointer-outside, scroll and resize
+		// closes pass refocus:false so the user's scroll/click target wins.
+		`function closeMenu(opts) {`,
+		`closeMenu({ refocus: false })`,
+		// Final bottom clamp after the flip — covers short viewports where
+		// neither side of the anchor has room.
+		`var maxY = window.innerHeight - mh - 8;`,
+		`if (y > maxY) y = Math.max(chromeTop + 6, maxY);`,
+		// In-flight completion race fix: poll completions defer their render
+		// while a menu is open, and the close applies the deferred render.
+		`if (hub.view === "routing" && !menuEl) renderRouting();`,
+		`if (!fromRender && routingMenu && hub.view === "routing") renderRouting();`,
+		`closeMenu({ fromRender: true })`,
+	} {
+		if !strings.Contains(jsAsset, want) {
+			t.Fatalf("app.js missing menu fix marker %q", want)
+		}
+	}
+	// The unguarded focus() calls on the menu paths must be gone: a plain
+	// first.focus() re-introduces the scroll-close race.
+	if strings.Contains(jsAsset, `var first = m.querySelector(".menu-item"); if (first) first.focus();`) {
+		t.Fatal("menu open still uses plain focus() — scroll-close race")
+	}
+	if strings.Contains(jsAsset, `try { menuAnchor.focus(); } catch (e) {}`) {
+		t.Fatal("closeMenu still refocuses without preventScroll")
+	}
+	// i18n copy for the native-catalog ambiguity must stay honest about the
+	// empty state being a startup race OR a missing credential — it may not
+	// flatly claim the credential is missing.
+	vi := jsAsset[strings.Index(jsAsset, "vi: {"):]
+	for _, key := range []string{
+		`"rt.sync.metaWaitErr": "`,
+		`"rt.sync.catalog.empty-no-credential": "`,
+	} {
+		if !strings.Contains(jsAsset, key) {
+			t.Fatalf("app.js missing i18n key %q", key)
+		}
+		if !strings.Contains(vi, key) {
+			t.Fatalf("vi locale missing %q", key)
+		}
+	}
+}
+
+// TestJSNoDuplicateTopLevelDecls guards against the sloppy-mode duplicate
+// declaration trap that bit fmtNum: app.js once carried two top-level
+// `function fmtNum` bodies — the later one silently won for every caller,
+// so the models-tab compact format ("262k") rendered locale-formatted
+// ("262,000") with no error anywhere. A second declaration of the same
+// top-level name is also a hard SyntaxError under module/strict parsing.
+// Scans column-0 declarations only; nested redeclarations inside function
+// bodies are legal and out of scope.
+func TestJSNoDuplicateTopLevelDecls(t *testing.T) {
+	decl := regexp.MustCompile(`(?m)^(?:function\s+|var\s+)([A-Za-z_$][A-Za-z0-9_$]*)`)
+	seen := map[string]int{}
+	for _, m := range decl.FindAllStringSubmatch(jsAsset, -1) {
+		seen[m[1]]++
+	}
+	for name, n := range seen {
+		if n > 1 {
+			t.Fatalf("app.js declares top-level %q %d times — later decl silently wins in sloppy mode", name, n)
+		}
+	}
+	// The two fmtNum formats must stay distinct: compact for the models
+	// tab, locale-aware for stat tiles/quota/usage.
+	if !strings.Contains(jsAsset, "function fmtNumCompact(") {
+		t.Fatal("app.js missing compact formatter fmtNumCompact")
+	}
+	if strings.Count(jsAsset, "function fmtNum(") != 1 {
+		t.Fatal("app.js must declare function fmtNum exactly once")
 	}
 }

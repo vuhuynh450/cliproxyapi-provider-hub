@@ -25,8 +25,17 @@ type fakeHost struct {
 	authDir string
 	logs    []string
 	saves   int
-	saveErr error // when set, AuthSave fails (connect retry-path tests)
-	listErr error // when set, AuthList fails (transient scan-failure tests)
+	// saveNames counts AuthSave calls per file name — tests asserting
+	// "exactly one record mint" isolate record traffic from credential
+	// mints and catalog pushes.
+	saveNames map[string]int
+	// plainSaves counts AuthSave calls whose doc carries NO catalog_rev —
+	// credential mints and ad-hoc writes. Catalog pushes and disabled-
+	// flag rewrites always stamp catalog_rev, so plainSaves isolates
+	// mint traffic from push traffic (P01a: every full sync pass pushes).
+	plainSaves int
+	saveErr    error // when set, AuthSave fails (connect retry-path tests)
+	listErr    error // when set, AuthList fails (transient scan-failure tests)
 	// modelCall answers host.model.* callbacks for smart-routing tests;
 	// nil means "no host transport" (router reports upstream_unavailable).
 	modelCall upstream.Caller
@@ -47,11 +56,29 @@ var canonicalAuthFields = map[string]bool{
 	"catalog_rev": true, "key_label": true,
 }
 
+// authDocHasCatalogRev reports whether the auth.save payload carries the
+// push stamp — minted credentials never do, catalog pushes always do.
+func authDocHasCatalogRev(doc json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(doc, &m) != nil {
+		return false
+	}
+	_, ok := m["catalog_rev"]
+	return ok
+}
+
 // canonicalizeAuthDoc drops every field outside canonicalAuthFields —
 // the same filter the real host applies inside host.auth.save.
+// Numbers decode via UseNumber: catalog_rev is a ~1.8e18 uint64 that
+// float64 cannot represent exactly (spacing 256 at that magnitude), so a
+// plain map[string]any round-trip would round adjacent revisions onto the
+// same value — the file watcher would then see identical content and drop
+// the re-save (P05-A1). json.Number marshals back the original literal.
 func canonicalizeAuthDoc(doc json.RawMessage) json.RawMessage {
 	var fields map[string]any
-	if json.Unmarshal(doc, &fields) != nil {
+	dec := json.NewDecoder(strings.NewReader(string(doc)))
+	dec.UseNumber()
+	if dec.Decode(&fields) != nil {
 		return doc
 	}
 	for k := range fields {
@@ -98,6 +125,13 @@ func (h *fakeHost) AuthSave(name string, doc json.RawMessage) (string, error) {
 		return "", h.saveErr
 	}
 	h.saves++
+	if h.saveNames == nil {
+		h.saveNames = map[string]int{}
+	}
+	h.saveNames[name]++
+	if !authDocHasCatalogRev(doc) {
+		h.plainSaves++
+	}
 	if h.canonical {
 		doc = canonicalizeAuthDoc(doc)
 	}
@@ -123,6 +157,40 @@ func (h *fakeHost) fileNames() []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+// saveCount reports the total AuthSave calls — mutex-guarded read for
+// tests asserting publish behavior (P03-R).
+func (h *fakeHost) saveCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.saves
+}
+
+// saveCountFor reports AuthSave calls for one file name.
+func (h *fakeHost) saveCountFor(name string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.saveNames[name]
+}
+
+// logLines returns a copy of captured host.Log lines ("level: msg"),
+// mutex-guarded for assertions from the test goroutine while the sync
+// worker may still be logging.
+func (h *fakeHost) logLines() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.logs...)
+}
+
+// hasLog reports whether any captured log line contains substr.
+func (h *fakeHost) hasLog(substr string) bool {
+	for _, l := range h.logLines() {
+		if strings.Contains(l, substr) {
+			return true
+		}
+	}
+	return false
 }
 
 // fakeUpstream records requests and returns a canned response.
@@ -328,8 +396,10 @@ func TestReconcileMintsAndPrunes(t *testing.T) {
 	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
 		t.Fatal(err)
 	}
-	if host.saves != 3 {
-		t.Fatalf("expected 3 mints, got %d", host.saves)
+	// plainSaves counts mint writes only — every full sync pass also
+	// pushes catalogs (catalog_rev-stamped saves) by design (P01a).
+	if host.plainSaves != 3 {
+		t.Fatalf("expected 3 mints, got %d", host.plainSaves)
 	}
 	names := host.fileNames()
 	var minted int
@@ -357,13 +427,14 @@ func TestReconcileMintsAndPrunes(t *testing.T) {
 	if err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("secret file: %v mode=%v", err, st)
 	}
-	// Second configure over the same dir mints nothing (keepers found).
-	before := host.saves
+	// Second configure over the same dir mints nothing (keepers found) —
+	// count mint saves only; catalog pushes re-save every pass by design.
+	before := host.plainSaves
 	if err := s.Configure([]byte(testConfigYAML), false); err != nil {
 		t.Fatal(err)
 	}
-	if host.saves != before {
-		t.Fatalf("re-minted %d files over persisted secret", host.saves-before)
+	if host.plainSaves != before {
+		t.Fatalf("re-minted %d files over persisted secret", host.plainSaves-before)
 	}
 }
 
@@ -430,15 +501,15 @@ func TestSecretPersistAcrossBoot(t *testing.T) {
 	// New service, same auth dir: the persisted secret must validate the
 	// old signature (reconcile also leaves the file untouched).
 	s2 := newService(t, host, &fakeUpstream{}, false)
-	savesBefore := host.saves
+	savesBefore := host.plainSaves
 	if err := s2.Configure([]byte(testConfigYAML), false); err != nil {
 		t.Fatal(err)
 	}
 	if s2.Classify(auth.InstanceOf(mintedDoc), auth.KeyOf(mintedDoc), auth.SigOf(mintedDoc)) != auth.TrustSigned {
 		t.Fatal("minted file from previous boot not signed-trusted")
 	}
-	if host.saves != savesBefore {
-		t.Fatalf("second boot re-minted %d files", host.saves-savesBefore)
+	if host.plainSaves != savesBefore {
+		t.Fatalf("second boot re-minted %d files", host.plainSaves-savesBefore)
 	}
 }
 

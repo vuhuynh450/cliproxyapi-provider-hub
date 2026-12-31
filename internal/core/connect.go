@@ -231,20 +231,37 @@ func (s *Service) DisconnectInstance(id string) (map[string]any, error) {
 	}
 	s.connMu.Unlock()
 
-	removed := s.removeAdHocAuthsForInstance(inst)
-	if removed == 0 {
+	// Pre-check for the 404 paths: the worker performs the actual
+	// removal, but the endpoint must still distinguish "no ad-hoc
+	// credential" (only configured/signed files remain) from "no
+	// credential at all". The same scan snapshots the file names the
+	// removal job may delete — a credential connected after this request
+	// is never retracted (P01a M4).
+	adHoc := s.ccAdHocFiles(inst)
+	if len(adHoc) == 0 {
 		if files, _ := s.ccCredentialFiles(inst); len(files) > 0 {
 			return nil, management.Err(http.StatusNotFound, "no_adhoc_credential",
 				"credential configured via instance keys — remove via instance settings")
 		}
 		return nil, management.Err(http.StatusNotFound, "no_credential", "no connect credential for instance "+id)
 	}
+	adHocNames := make(map[string]bool, len(adHoc))
+	for _, f := range adHoc {
+		adHocNames[f.name] = true
+	}
+
+	// Ad-hoc credential removal runs on the sync worker (P01a): every
+	// auth-file mutation is serialized there. The worker re-scans at run
+	// time but only deletes names from this snapshot.
+	w := s.enqueueAdHocRemove(inst, adHocNames)
 	// The credential is gone — drop the session record so connect-status
 	// stops reporting a stale "connected".
 	s.connMu.Lock()
 	delete(s.connections, id)
 	s.connMu.Unlock()
-	s.pushCatalogModels(id) // remaining files bump catalog_rev
+	pw := s.enqueueCatalogPush(id) // remaining files bump catalog_rev
+	s.waitSync(w)                  // preserve the synchronous disconnect contract
+	s.waitSync(pw)                 // …including the catalog push's file rewrites
 	return map[string]any{"id": id, "connected": false}, nil
 }
 
@@ -535,7 +552,7 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 	if err != nil {
 		return err
 	}
-	s.sec.NoteAuthDir(savedPath)
+	s.noteAuthPath(savedPath)
 
 	// Sidecar meta — the fields canonicalization strips. Written 0600 via
 	// tmp+rename; a failure is logged, not fatal (the credential already
@@ -555,7 +572,9 @@ func (s *Service) ccSaveCredential(ctx context.Context, inst *config.Instance, c
 	if werr := s.writeCCMeta(filepath.Dir(savedPath), meta); werr != nil {
 		s.logf("warn", "provider-hub: connect meta write for %s failed: %v", inst.ID, werr)
 	}
-	s.pushCatalogModels(inst.ID)
+	// The catalog push runs on the sync worker (P01a); the AuthSave
+	// above stays synchronous because the HTTP callback needs its result.
+	s.enqueueCatalogPush(inst.ID)
 	return nil
 }
 
@@ -841,22 +860,33 @@ func (s *Service) ccAdHocFiles(inst *config.Instance) []ccCredFile {
 // removeAdHocAuthsForInstance deletes only the instance's ad-hoc connect
 // credential files (unsigned + key outside the config keyset) plus their
 // ccmeta sidecars, drops the credential's in-memory account caches, and
-// returns how many credentials were removed.
-// Signed/configured credentials are left alone.
-func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance) int {
-	removed := 0
+// returns an aggregate error for the file deletions that failed —
+// retryable I/O, so the worker pass retries with backoff (P01a). Signed/
+// configured credentials are left alone.
+//
+// onlyNames, when non-nil, restricts deletion to the file names captured
+// at enqueue time (P01a M4): a credential connected AFTER the disconnect
+// request — present on disk at run time but absent from the snapshot —
+// is never retracted. A same-name rewrite is still removed: the file
+// name is derived from (instance, key), so a rewrite of a snapshotted
+// name IS the same credential slot the disconnect targets.
+func (s *Service) removeAdHocAuthsForInstance(inst *config.Instance, onlyNames map[string]bool) error {
+	var errs []error
 	for _, f := range s.ccAdHocFiles(inst) {
-		if err := removeFile(f.path); err != nil {
-			s.logf("warn", "provider-hub: disconnect %s: remove %s: %v", inst.ID, f.name, err)
+		if onlyNames != nil && !onlyNames[f.name] {
 			continue
 		}
-		removed++
+		if err := removeFile(f.path); err != nil {
+			s.logf("warn", "provider-hub: disconnect %s: remove %s: %v", inst.ID, f.name, err)
+			errs = append(errs, fmt.Errorf("remove %s: %w", f.name, err))
+			continue
+		}
 		s.dropCredentialCaches(inst.ID, inst, f.key)
 		if err := s.removeCCMeta(filepath.Dir(f.path), auth.KeyShortID(f.key)); err != nil {
 			s.logf("warn", "provider-hub: disconnect %s: remove meta for %s: %v", inst.ID, f.name, err)
 		}
 	}
-	return removed
+	return errors.Join(errs...)
 }
 
 // ---- connect meta sidecar ----------------------------------------------------

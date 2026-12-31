@@ -38,7 +38,9 @@ func (m interceptMeta) empty() bool {
 // enriched on their canonical "smart/<alias>" id: policy aliases get the
 // resolved context/capability metadata, and auto/fixed aliases get the
 // verified reasoning-level intersection (capabilities.reasoning +
-// capabilities.reasoning_levels). Legacy aliases never get levels — the
+// capabilities.reasoning_levels, mirrored top-level as
+// supported_reasoning_levels for OMP auto-discovery, plus
+// metadata.reasoning). Legacy aliases never get levels — the
 // client cannot control per-target overrides. Every other model entry is
 // left byte-identical, and an unrecognized body yields nil so the host
 // keeps its current response.
@@ -69,7 +71,7 @@ func (s *Service) InterceptResponse(kind, sourceFormat string, body []byte) (out
 	}
 	_ = sourceFormat
 
-	allow := interceptAllowlist(cfg, s.catalog)
+	allow := interceptAllowlist(cfg, s.metaView(cfg))
 	if len(allow) == 0 {
 		return nil
 	}
@@ -299,24 +301,64 @@ func injectInterceptMeta(entry map[string]any, meta interceptMeta) bool {
 		// "none supported".
 		caps["reasoning_levels"] = append([]string(nil), meta.levels...)
 		changed = true
-	} else if meta.reasoningManaged && caps != nil {
+
+		// OMP v19.9.0 auto-discovery (openai-models-list) reads the
+		// top-level supported_reasoning_levels string list — the same
+		// verified intersection, mirrored verbatim — and treats
+		// metadata.reasoning as the reasoning marker. Both are additive:
+		// clients that do not read them are unaffected. metadata.reasoning
+		// is only set when absent so a host-provided value (true OR
+		// false) is never overwritten; a non-object metadata is left
+		// alone entirely.
+		entry["supported_reasoning_levels"] = append([]string(nil), meta.levels...)
+		if md, ok := entry["metadata"].(map[string]any); ok {
+			if _, has := md["reasoning"]; !has {
+				md["reasoning"] = true
+				entry["metadata"] = md
+			}
+		} else if _, has := entry["metadata"]; !has {
+			entry["metadata"] = map[string]any{"reasoning": true}
+		}
+	} else if meta.reasoningManaged {
 		// Eviction: a managed-mode alias that no longer advertises
 		// levels must not leave stale reasoning keys behind — the entry
 		// may carry them from a previous intercept (metadata refresh,
 		// target edit, fixed effort lost membership). Only the keys this
 		// plugin owns are removed; every other capability survives, and
 		// an emptied capabilities object is dropped entirely. Entries
-		// that never carried the keys are left untouched.
-		_, hadReasoning := caps["reasoning"]
-		_, hadLevels := caps["reasoning_levels"]
-		if hadReasoning || hadLevels {
-			delete(caps, "reasoning")
-			delete(caps, "reasoning_levels")
-			if len(caps) == 0 {
-				delete(entry, "capabilities")
-				caps = nil
-			}
+		// that never carried the keys are left untouched. The OMP-facing
+		// keys follow the same rule: supported_reasoning_levels is
+		// plugin-owned outright (only this intercept writes it on
+		// smart/*), while metadata.reasoning is removed only while it is
+		// still `true` — a surviving `false`/non-boolean value is
+		// host-provided and stays (the plugin never writes those).
+		if _, stale := entry["supported_reasoning_levels"]; stale {
+			delete(entry, "supported_reasoning_levels")
 			changed = true
+		}
+		if md, ok := entry["metadata"].(map[string]any); ok {
+			if v, isBool := md["reasoning"].(bool); isBool && v {
+				delete(md, "reasoning")
+				if len(md) == 0 {
+					delete(entry, "metadata")
+				} else {
+					entry["metadata"] = md
+				}
+				changed = true
+			}
+		}
+		if caps != nil {
+			_, hadReasoning := caps["reasoning"]
+			_, hadLevels := caps["reasoning_levels"]
+			if hadReasoning || hadLevels {
+				delete(caps, "reasoning")
+				delete(caps, "reasoning_levels")
+				if len(caps) == 0 {
+					delete(entry, "capabilities")
+					caps = nil
+				}
+				changed = true
+			}
 		}
 	}
 	if caps != nil {

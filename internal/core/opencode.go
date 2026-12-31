@@ -61,7 +61,7 @@ func (s *Service) OpenCodeExport(alias, provider, baseURL string) (*management.O
 
 	canonical := config.VirtualModelCanonicalID(alias)
 	displayName := strings.TrimSpace(vm.DisplayName)
-	meta := catalog.VirtualMeta(vm, s.catalog)
+	meta := catalog.VirtualMeta(vm, s.metaView(snap.Config))
 	advertised := vm.ContextPolicy != ""
 	ctxKnown := meta.ContextSource != modelmeta.SourceUnknown && meta.ContextWindow > 0
 	outKnown := meta.MaxOutputSource != modelmeta.SourceUnknown && meta.MaxOutput > 0

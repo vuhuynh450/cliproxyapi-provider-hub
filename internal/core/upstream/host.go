@@ -43,6 +43,19 @@ const (
 // and plugin-published models alike).
 const MethodHostAuthModels = "host.auth.models"
 
+// MethodHostModelCatalog (host v8.1.40, pluginapi/types.go
+// HostModelCatalogRequest/Response) returns the host's currently
+// published model catalog with per-model metadata (context length,
+// completion limit, modalities, supported parameters, thinking levels).
+// The plugin->host request is {model?, provider?}; the result is
+// {models: [HostModelCatalogEntry]}. Verified against host v8.1.40
+// (internal/pluginhost/model_catalog_callbacks.go): the provider filter
+// is lowercased host-side, the model filter is an exact id match, and a
+// negative answer is an empty models list — never an error. Hosts that
+// predate the callback fail the RPC with an "unsupported host callback"
+// host_call_failed envelope.
+const MethodHostModelCatalog = "host.model.catalog"
+
 // Caller performs one plugin->host RPC and returns the result payload of
 // the host's success envelope (internal/cliproxy provides the cgo impl).
 type Caller func(method string, payload any) (json.RawMessage, error)

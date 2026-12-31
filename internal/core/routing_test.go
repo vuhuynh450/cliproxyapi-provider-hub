@@ -35,7 +35,7 @@ func TestSmartModelsPublished(t *testing.T) {
 	if err := s.Configure([]byte(testRoutingYAML), false); err != nil {
 		t.Fatal(err)
 	}
-	res := s.ModelsForAuth(nil, map[string]string{"instance": "inst-a"},
+	res := s.ModelsForAuth(nil, map[string]string{"instance": "inst-a"}, "",
 		[]byte(`{"type":"provider-hub","instance":"inst-a","upstream_key":"ka-1"}`))
 	var ids []string
 	for _, m := range res.Models {

@@ -78,6 +78,21 @@ type Routing struct {
 	// present it defaults to true (writing virtual-models is intent);
 	// absent entirely means off.
 	Enabled bool `json:"enabled"`
+	// Independent is the P02 experimental flag: when true the plugin
+	// mints a single plugin-owned routing record
+	// (provider-hub.routing.json, kind="routing") that becomes the sole
+	// publisher/executor-owner of smart/* — custom credentials stop
+	// publishing aliases and may not execute them. Default OFF preserves
+	// the v0.9.1 per-instance publish.
+	//
+	// Deployment-level: settable ONLY via the base YAML `routing:`
+	// section. The overlay spec never persists it (stripped at the
+	// persist boundary) and mergeOverlay always restores the base value,
+	// so UI mutations can neither pin it ON nor silently clear it
+	// (P05-FIX2). SpecOf still emits it because routingFingerprint
+	// hashes SpecOf output — an independent toggle must change the
+	// fingerprint or the catalog republish is skipped.
+	Independent bool `json:"independent,omitempty"`
 	// VirtualModels maps alias -> config. Slice order inside Targets is
 	// the fallback priority.
 	VirtualModels map[string]*VirtualModel `json:"virtual_models,omitempty"`
@@ -134,7 +149,12 @@ type RouteTarget struct {
 // Enabled is a pointer so "absent" (default-on semantics inside a
 // routing: section) is distinguishable from an explicit false.
 type RoutingSpec struct {
-	Enabled       *bool                       `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	// Independent is honored on the base-YAML parse path
+	// (routingSpecFromRaw) and in SpecOf output for fingerprinting, but
+	// the overlay never persists it: persistRoutingSpec strips the key
+	// and mergeOverlay restores the base value (P05-FIX2).
+	Independent   *bool                       `json:"independent,omitempty"`
 	VirtualModels map[string]VirtualModelSpec `json:"virtual_models,omitempty"`
 }
 
@@ -161,13 +181,28 @@ type RouteTargetSpec struct {
 	Disabled      bool   `json:"disabled,omitempty"`
 }
 
-// SpecOf renders the declarative spec for a built Routing (overlay
-// persistence / management view round-trip).
+// SpecOf renders the declarative spec for a built Routing. Two consumers
+// with different contracts share this renderer:
+//
+//   - syncworker.routingFingerprint hashes the marshaled spec — the
+//     output MUST reflect every publish-relevant field, including
+//     Independent (an independent toggle changes what custom credentials
+//     publish, so it must force a republish).
+//   - Service.persistRoutingSpec strips Independent before writing the
+//     overlay: the flag is deployment-level (base YAML only) and must
+//     never be persisted into the UI-managed spec (P05-FIX2).
 func SpecOf(r Routing) *RoutingSpec {
 	if len(r.VirtualModels) == 0 && !r.Enabled {
 		return nil
 	}
 	spec := &RoutingSpec{Enabled: boolPtr(r.Enabled)}
+	// Independent is emitted only when true: false is the default and an
+	// absent key round-trips to the same built value, keeping spec
+	// documents free of noise for pre-P02 configs. Emission here serves
+	// the fingerprint consumer; the overlay write path removes the key.
+	if r.Independent {
+		spec.Independent = boolPtr(true)
+	}
 	if len(r.VirtualModels) > 0 {
 		spec.VirtualModels = map[string]VirtualModelSpec{}
 	}
@@ -203,6 +238,7 @@ func boolPtr(v bool) *bool { return &v }
 // snake_case sub-keys like the rest of the config surface.
 type rawRouting struct {
 	Enabled       *bool                      `yaml:"enabled"`
+	Independent   *bool                      `yaml:"independent"`
 	VirtualModels map[string]rawVirtualModel `yaml:"virtual-models"`
 	VirtualSnake  map[string]rawVirtualModel `yaml:"virtual_models"`
 }
@@ -253,10 +289,10 @@ func routingSpecFromRaw(r rawRouting) *RoutingSpec {
 	for alias, vm := range r.VirtualModels {
 		merged[alias] = vm // kebab-case wins
 	}
-	if len(merged) == 0 && !r.hasEntries() {
+	if len(merged) == 0 && !r.hasEntries() && r.Independent == nil {
 		return nil
 	}
-	spec := &RoutingSpec{Enabled: r.Enabled, VirtualModels: map[string]VirtualModelSpec{}}
+	spec := &RoutingSpec{Enabled: r.Enabled, Independent: r.Independent, VirtualModels: map[string]VirtualModelSpec{}}
 	for alias, vm := range merged {
 		vs := VirtualModelSpec{
 			DisplayName:   vm.DisplayName,
@@ -340,6 +376,7 @@ func BuildRouting(spec *RoutingSpec, cfg *Config) (Routing, []Issue, error) {
 	if spec.Enabled != nil {
 		out.Enabled = *spec.Enabled
 	}
+	out.Independent = spec.Independent != nil && *spec.Independent
 
 	for rawAlias, vm := range spec.VirtualModels {
 		alias := strings.TrimSpace(rawAlias)
@@ -515,6 +552,21 @@ func firstSegment(model string) string {
 		return model[:i]
 	}
 	return model
+}
+
+// RoutingActive reports whether smart routing can actually serve: the
+// section is enabled AND at least one alias is enabled. P02 uses it to
+// decide when the routing record is the single owner of smart/*.
+func (r Routing) Active() bool {
+	if !r.Enabled {
+		return false
+	}
+	for _, vm := range r.VirtualModels {
+		if vm != nil && vm.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // EnabledAliases returns the set of enabled virtual-model aliases.

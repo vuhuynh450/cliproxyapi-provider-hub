@@ -273,10 +273,7 @@ var specIndex = func() map[string]specEntry {
 // its own id produced), so an unrelated provider serving a same-named
 // upstream must not inherit its effort-level set — levels now drive
 // validation (intersection/fixed-effort), and fabricating them would
-// publish levels the target never advertised. Context/output/tools/
-// vision keep flowing through the fallback: those fields only feed
-// display and context gating, where a best-effort spec value beats an
-// empty one (pre-existing behavior, unchanged).
+// publish levels the target never advertised.
 func SpecFor(provider, model string) Meta {
 	e, ok := specIndex[provider+"/"+model]
 	exact := ok
@@ -286,6 +283,36 @@ func SpecFor(provider, model string) Meta {
 	if !ok {
 		return Meta{Confidence: "unknown"}
 	}
+	return specMeta(e, exact)
+}
+
+// SpecForScoped is SpecFor with an explicit scope flag. When
+// nativeScoped is true the caller KNOWS the provider is a native
+// host-catalog key (P03), so only an exact "provider/model" spec hit
+// counts — a bare model-name match against a spec entry verified for a
+// DIFFERENT provider must not leak context, output, modalities or
+// levels across native providers (contract §3.2). When false the
+// behavior is identical to SpecFor (custom targets: provider is an
+// instance id and the model-only fallback still applies).
+func SpecForScoped(nativeScoped bool, provider, model string) Meta {
+	if !nativeScoped {
+		return SpecFor(provider, model)
+	}
+	e, ok := specIndex[provider+"/"+model]
+	if !ok {
+		return Meta{Confidence: "unknown"}
+	}
+	return specMeta(e, true)
+}
+
+// specMeta renders one spec entry into Meta. exact=false (a model-only
+// fallback hit) withholds Levels/LevelsSource: the entry was verified
+// for a different provider, so its effort-level set must not leak
+// across providers. Context/output/tools/vision keep flowing through
+// the fallback: those fields only feed display and context gating,
+// where a best-effort spec value beats an empty one (pre-existing
+// behavior, unchanged).
+func specMeta(e specEntry, exact bool) Meta {
 	m := Meta{
 		Tools:        e.tools,
 		ToolsSource:  SourceSpec,
