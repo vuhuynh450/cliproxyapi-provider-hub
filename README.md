@@ -223,9 +223,42 @@ shared giữa mọi alias). Chi tiết đầy đủ: `docs/SMART_ROUTING.md`.
   ⚠️ **File export chứa key là secret thật**: không commit, không share, xóa
   hoặc bảo vệ quyền truy cập sau khi dùng; key không bao giờ gửi lên management
   API hay lưu trong plugin.
+- **Independent mode — experimental, mặc định OFF (v0.10.0+)**: cờ
+  `routing.independent` trong **config gốc của host** (section plugin,
+  không phải section `routing:` top-level của conductor):
+
+  ```yaml
+  plugins:
+    configs:
+      provider-hub:
+        routing:
+          enabled: true
+          independent: true        # experimental, mặc định OFF (vắng = false)
+  ```
+
+  Khi ON, alias `smart/*` publish qua canonical routing record
+  `provider-hub.routing.json` trong auth-dir (plugin sở hữu, ký HMAC) —
+  hỗ trợ **0 custom instance** với auth native hợp lệ, không cần thêm
+  instance trùng. File record không xác minh được ownership **không bao
+  giờ bị plugin ghi đè/xóa** — báo conflict và chờ operator (quy trình
+  khôi phục: backup → move file xung đột → sync mint lại → verify trước
+  khi mở traffic). Overlay cũ trên đĩa có thể còn key `independent` —
+  giá trị đó bị bỏ qua, cờ chỉ lấy từ YAML gốc và key bị loại khỏi
+  overlay khi plugin lưu lại. Cold start: metadata catalog có thể mất
+  khoảng 4 phút sau boot (TTL cadence, có spec fallback trong khoảng
+  chờ). ⚠️ **Upgrade/rollback**: khôi phục backup cũ có thể làm sống
+  lại quyền đã bị thu hồi sau backup — đối soát và áp lại thu hồi
+  trước khi mở traffic; hạ về v0.9.1 mất khả năng publish alias khi
+  0 custom instance. Chi tiết vận hành:
+  [docs/SMART_ROUTING_OPERATIONS.md](docs/SMART_ROUTING_OPERATIONS.md);
+  giới hạn: [docs/LIMITATIONS.md](docs/LIMITATIONS.md) §Smart routing;
+  mẫu OMP (Oh My Pi):
+  [examples/models-omp-provider-hub.yml](examples/models-omp-provider-hub.yml).
 - API (dưới `/v0/management/plugins/provider-hub`, cần management key):
   - `GET /routing` — đọc trạng thái routing (alias, target, reasoning state,
     context policy); `PUT /routing` — bật/tắt routing.
+  - `GET /routing/status` — trạng thái đồng bộ record slim cho polling UI
+    (v0.10.0+).
   - `POST /routing/aliases` — tạo alias; `PUT /routing/aliases` — sửa;
     `DELETE /routing/aliases` — xóa.
   - `POST /routing/aliases/preview` — xem trước validation/intersection không lưu.
@@ -261,6 +294,7 @@ Kết quả integration đầy đủ: 62 PASS / 0 FAIL / 2 SKIP —
 | `docs/UI_EMBED_LAYOUT.md` | Sửa layout nhúng CPAMC: scroll owner, host-chrome offset, full-width; verify thật trên 8317 |
 | `docs/LEGACY_VIRTUAL_MODEL_REMOVAL.md` | Bỏ legacy `<inst>/smart/<alias>`: canonical-only model IDs, migration client, normalize usage history |
 | `docs/SMART_ROUTING.md` | Virtual model aliases: reasoning modes auto/fixed/legacy, intersection, cooldown/quota, migration & rollback 0.9.0 |
+| `docs/SMART_ROUTING_OPERATIONS.md` | Vận hành independent mode: bật/tắt, bootstrap, cold start, recovery conflict, rollback, ownership/ACL |
 | `docs/SMART_ROUTING_REASONING_CLOSEOUT_RESULTS.md` | Evidence nghiệm thu reasoning: unit/race/host-level/browser + giới hạn |
 | `docs/PROVIDER_GUIDE.md` | Thêm instance qua UI/API; viết adapter mới |
 | `docs/PLUGIN_STORE_RELEASE.md` | Phân phối public qua GitHub Plugin Store, release pipeline, rollback, security audit |
@@ -269,5 +303,5 @@ Kết quả integration đầy đủ: 62 PASS / 0 FAIL / 2 SKIP —
 | `docs/ARCHITECTURE.md` | Kiến trúc & luồng dữ liệu |
 | `docs/DECISIONS.md` | Quyết định thiết kế D1–D24 |
 | `docs/RESEARCH.md` (+ `research/`) | Research host internals & Ollama Cloud API |
-| `examples/` | `config.example.yaml`, `.env.example`, `curl-examples.sh` |
+| `examples/` | `config.example.yaml`, `.env.example`, `curl-examples.sh`, `models-omp-provider-hub.yml` (mẫu OMP cho smart aliases) |
 | `poc/README.md` | POC harness (`run_poc.sh`, mocks, integration tests) |

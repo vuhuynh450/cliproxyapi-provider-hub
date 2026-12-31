@@ -4,10 +4,100 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.1] - Unreleased
+## [0.10.0] - Unreleased
 
-> Trạng thái: ứng viên phát hành, chưa công bố. Ngày phát hành sẽ được
-> điền khi tag/release chính thức.
+> Trạng thái: ứng viên phát hành, chưa công bố.
+
+### Added
+
+- **Independent Smart Routing — experimental, mặc định OFF.** Chế độ
+  routing mới qua cờ `routing.independent` trong config gốc của host
+  (section plugin `plugins.configs.provider-hub.routing`, KHÔNG phải
+  section `routing:` top-level của conductor). Khi OFF (mặc định),
+  alias tiếp tục publish qua credential custom instance như các bản
+  trước. Khi ON:
+  - Alias `smart/*` publish qua canonical routing record
+    `provider-hub.routing.json` trong auth-dir — một auth-anchor duy
+    nhất do plugin sở hữu, ký HMAC domain-separated với secret ring
+    `.provider-hub-secret` (0600, rotation ≤8 entries) thay vì phụ
+    thuộc credential custom instance.
+  - **Hỗ trợ 0 custom instance**: alias hoạt động với auth native hợp
+    lệ (OAuth/API key của host) và nơi lưu credential tin cậy — không
+    cần thêm instance Devin trùng lặp.
+  - Bootstrap: khi chưa xác định được auth-dir (chưa có credential nào
+    được ghi), record ở trạng thái chờ và tự hoàn thiện ở sync pass kế
+    sau khi có credential — không cần restart.
+  - Trạng thái đồng bộ hiển thị trên Hub UI (strip + banner): synced /
+    syncing / conflict / pending kèm hướng dẫn xử lý.
+  - **Fail-closed canonical file protection**: file tại canonical path
+    không xác minh được là của plugin (JSON hỏng, sig sai, nội dung lạ)
+    **không bao giờ bị plugin ghi đè/xóa/nhận quản lý** — báo
+    `conflict`/`foreign_file` và chờ operator xử lý. File hợp lệ thuộc
+    plugin bị host mất entry → re-sync idempotent bounded đúng một lần.
+    Symlink/thư mục/không đọc được → `pending`/`record_unverified`
+    (trạng thái khác với conflict), không bao giờ ghi. Cam kết trên là
+    về hành vi plugin — host v8.1.x vẫn có thể giữ đăng ký cũ và ghi
+    lại record theo cơ chế co-ownership của host (xem Changed); không
+    có cam kết tuyệt đối ở cấp filesystem. Quy trình khôi phục: backup
+    → di chuyển file xung đột ra khỏi auth-dir → sync pass mint lại →
+    verify trước khi mở traffic
+    ([docs/SMART_ROUTING_OPERATIONS.md](docs/SMART_ROUTING_OPERATIONS.md) §8).
+  - Symlink/copy record đổi tên hoặc đặt subdir trong auth-dir inert —
+    không serve model, không bị đụng.
+  - Cold start: metadata catalog native có thể mất **khoảng 4 phút**
+    sau boot/restart trước khi đầy đủ (đo trên fixture test — là TTL
+    cadence, không phải độ trễ cố định). Trong khoảng đó model có
+    embedded spec vẫn resolve đúng qua spec fallback; model chưa có
+    spec tạm `missing_data`/`pending` rồi tự đầy đủ khi catalog
+    populate — chat vẫn hoạt động ngay.
+  - Cờ `independent` chỉ lấy giá trị từ YAML gốc: overlay cũ trên đĩa
+    có thể còn key này (do chỉnh tay hoặc phiên bản cũ) — giá trị đó
+    **bị bỏ qua**, bị loại khỏi overlay khi plugin lưu lại (strip khi
+    persist, merge khôi phục giá trị base); UI không mutate cờ này.
+- **Native model catalog**: khám phá metadata model native (context
+  window, max output, reasoning levels, modalities) với TTL cache,
+  spec fallback và writeback stamps `catalog_rev` có kiểm soát
+  (idempotent, không write-loop).
+- **Discovery fields cho OMP (Oh My Pi)**: `/v1/models` cho smart
+  aliases emit thêm `supported_reasoning_levels` và `metadata.reasoning`
+  — đã kiểm chứng trên OMP v19.9.0, client resolve đúng effort selector.
+  Lưu ý: `contextWindow`, `maxTokens` và `input` cần khai explicit trong
+  `models.yml` của client theo mẫu — OMP không tự nhận đủ các trường này
+  qua discovery. Các field trên thuộc response chuẩn OpenAI-compatible
+  nên client khác cũng đọc được, nhưng chỉ có OMP được kiểm chứng
+  end-to-end trong release này.
+- **`GET /routing/status` endpoint** (slim): trạng thái đồng bộ record
+  nhẹ cho polling UI — không gây upstream RPC khi idle.
+- **Unconfirmed credential holds** (`persist_unconfirmed`): khi overlay
+  commit chưa xác nhận được độ bền (rename đã land nhưng dirsync chưa
+  fsync xong), việc thu hồi quyền có hiệu lực **ngay** trong RAM —
+  credential liên quan bị reject ở mọi đường dùng — còn xóa vật lý file
+  credential được **hoãn** tới khi độ bền overlay được xác nhận, tránh
+  mất credential trong kịch bản overlay cũ phục hồi sau mất điện.
+- Mẫu cấu hình OMP đã kiểm chứng end-to-end:
+  [examples/models-omp-provider-hub.yml](examples/models-omp-provider-hub.yml)
+  (effort selector, fallback chains, context/maxTokens per alias,
+  discovery-mode notes).
+
+### Changed
+
+- **Upgrade/rollback phải đối soát và áp lại thu hồi trước khi mở
+  traffic**: khi nâng lên 0.10.0 hoặc hạ về ≤0.9.1, quyền của credential
+  cũ thuộc chế độ kia có thể đã bị thu hồi theo ownership model mới.
+  Khôi phục backup cũ **có thể làm sống lại quyền đã bị thu hồi sau
+  backup** — bắt buộc đối soát và áp lại các thu hồi trước khi mở
+  traffic. Lưu ý riêng khi hạ về v0.9.1: mất khả năng publish alias
+  trong cấu hình **0 custom instance** (0.9.1 không có independent
+  mode). Quy trình drill đầy đủ:
+  [docs/SMART_ROUTING_OPERATIONS.md](docs/SMART_ROUTING_OPERATIONS.md).
+- **Phân biệt rõ trách nhiệm host/plugin về file record**: host v8.1.x
+  có thể giữ registration cũ sau parse fail và persist writeback
+  (usage/model states) vào file plugin-owned theo cơ chế co-ownership —
+  đây là hành vi host, không phải plugin ghi đè. Cam kết của plugin:
+  không bao giờ tự ghi đè file không xác minh được ownership
+  ([docs/LIMITATIONS.md](docs/LIMITATIONS.md) §Smart routing).
+
+## [0.9.1] - 2026-12-29
 
 ### Fixed
 
